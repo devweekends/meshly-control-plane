@@ -203,10 +203,12 @@ type WorkloadView struct {
 	WorkloadRequest
 	ID        string         `json:"id"`
 	State     string         `json:"state"`
+	URL       string         `json:"url,omitempty"` // services: the public address visitors use
 	Instances []InstanceView `json:"instances"`
 }
 
 type RouteView struct {
 	Endpoint string   `json:"endpoint"`
 	Machines []string `json:"machines"`
+	URL      string   `json:"url,omitempty"`
 }

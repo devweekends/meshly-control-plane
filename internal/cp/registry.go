@@ -46,7 +46,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var uses int
 	var exp int64
-	err = tx.QueryRow(`SELECT uses_left, expires_at FROM keys WHERE key = ?`, req.Key).Scan(&uses, &exp)
+	var orgID string // set for an organization's key (portal)
+	err = tx.QueryRow(`SELECT uses_left, expires_at, org_id FROM keys WHERE key = ?`, req.Key).Scan(&uses, &exp, &orgID)
 	if errors.Is(err, sql.ErrNoRows) || uses <= 0 || exp < nowMS() {
 		fail(w, http.StatusForbidden, "enrollment key is unknown, used up or expired")
 		return
@@ -60,16 +61,28 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	now := nowMS()
 	tx.Exec(`UPDATE keys SET uses_left = uses_left - 1 WHERE key = ?`, req.Key)
-	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,cpu_milli,mem_mb,host_free_cpu,host_free_mem,status,last_seen,version,created_at)
-VALUES(?,?,?,?,?,?,?,'online',?,1,?)`, id, req.Name, hashToken(token), req.CPUMilli, req.MemMB, req.CPUMilli, req.MemMB, now, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,cpu_milli,mem_mb,host_free_cpu,host_free_mem,status,last_seen,version,created_at,org_id)
+VALUES(?,?,?,?,?,?,?,'online',?,1,?,?)`, id, req.Name, hashToken(token), req.CPUMilli, req.MemMB, req.CPUMilli, req.MemMB, now, now, orgID); err != nil {
 		fail(w, 500, err.Error())
 		return
+	}
+	// A server that joins with an organization's key belongs to it at once: it is
+	// cut into units of the organization's app size, all owned by the organization.
+	units, org := 0, ""
+	if orgID != "" && !s.meshly() {
+		if units, org, err = addOrgUnits(tx, id, orgID, req.CPUMilli, req.MemMB, now); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
 	log.Printf("machine %s (%s) enrolled: offers %d mCPU, %d MB", id, req.Name, req.CPUMilli, req.MemMB)
+	if org != "" {
+		log.Printf("machine %s belongs to organization %s: %d unit(s) created", id, org, units)
+	}
 	s.kickAssigner()
 	writeJSON(w, http.StatusOK, proto.EnrollResponse{MachineID: id, Token: token, Mode: s.cfg.Mode})
 }

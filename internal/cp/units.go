@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -21,6 +22,29 @@ func (s *Server) atriumOnly(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// addOrgUnits cuts a server that joined with an organization's key into as many
+// units of the organization's app size as its offer holds, all owned by the
+// organization (its slug is the owner). A server smaller than one unit becomes
+// a single unit of its whole offer.
+func addOrgUnits(tx *sql.Tx, machineID, orgID string, cpu, mem int, now int64) (int, string, error) {
+	var slug string
+	var unitCPU, unitMem int
+	if err := tx.QueryRow(`SELECT slug, unit_cpu, unit_mem FROM orgs WHERE id = ?`, orgID).Scan(&slug, &unitCPU, &unitMem); err != nil {
+		return 0, "", fmt.Errorf("organization of this key: %w", err)
+	}
+	n := min(cpu/unitCPU, mem/unitMem)
+	if n < 1 {
+		n, unitCPU, unitMem = 1, cpu, mem
+	}
+	for i := 0; i < n; i++ {
+		if _, err := tx.Exec(`INSERT INTO units(id, machine_id, cpu_milli, mem_mb, owner, created_at) VALUES(?,?,?,?,?,?)`,
+			newID("unit"), machineID, unitCPU, unitMem, slug, now+int64(i)); err != nil {
+			return 0, "", err
+		}
+	}
+	return n, slug, nil
 }
 
 func (s *Server) handleCreateUnits(w http.ResponseWriter, r *http.Request) {

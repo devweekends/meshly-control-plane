@@ -3,6 +3,7 @@ package cp
 import (
 	"net/http"
 	"sort"
+	"strings"
 
 	"fyp/internal/jwt"
 	"fyp/internal/proto"
@@ -20,6 +21,13 @@ func endpointsOf(insts []proto.InstanceSpec) []string {
 		}
 	}
 	return eps
+}
+
+// appURL is the public address of an endpoint. Piko takes the endpoint from the
+// first part of the host name, so a wildcard DNS name such as *.apps.example.com
+// pointing at Piko's proxy port gives every service its own address.
+func (s *Server) appURL(endpoint string) string {
+	return strings.ReplaceAll(s.cfg.AppURL, "{name}", endpoint)
 }
 
 // pikoToken signs the agent's tunnel token: it may serve only these endpoints.
@@ -44,7 +52,7 @@ WHERE w.kind = 'service' AND i.state = 'running' ORDER BY w.name`)
 	}
 	out := []proto.RouteView{}
 	for ep, ms := range by {
-		out = append(out, proto.RouteView{Endpoint: ep, Machines: ms})
+		out = append(out, proto.RouteView{Endpoint: ep, Machines: ms, URL: s.appURL(ep)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Endpoint < out[j].Endpoint })
 	writeJSON(w, 200, out)

@@ -13,11 +13,18 @@
 //	liveness.go  liveness monitor
 //	routes.go    route table and Piko tokens
 //	store.go     database
+//
+// The organization portal (Atrium only) adds:
+//
+//	accounts.go  people: sign-up, log-in, sessions
+//	orgs.go      organizations, their server keys, members and email invites
+//	portal.go    the portal's web page, its app API and the server installer
 package cp
 
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"regexp"
@@ -38,6 +45,17 @@ type Config struct {
 	OfflineAfter time.Duration // no sync for this long: machine offline
 	LostAfter    time.Duration // silent this long: its instances are lost
 	TokenTTL     time.Duration // Piko token lifetime, renewed on every sync
+
+	// Portal (Atrium)
+	PublicURL       string // how people and servers reach this control plane: invite links, installer
+	PikoUpstreamURL string // how servers reach Piko's upstream port
+	AppURL          string // a service's public address; "{name}" becomes its endpoint name
+	SMTPAddr        string // host:port for invitation emails; empty = the portal shows invite links instead
+	SMTPUser        string
+	SMTPPass        string
+	SMTPFrom        string
+	AgentBin        string // agent binary servers download from /download/agent
+	PikoBin         string // piko binary servers download from /download/piko
 }
 
 type Server struct {
@@ -48,6 +66,17 @@ type Server struct {
 }
 
 func New(cfg Config) (*Server, error) {
+	if cfg.PublicURL == "" {
+		cfg.PublicURL = "http://localhost:8080"
+	}
+	if cfg.PikoUpstreamURL == "" {
+		cfg.PikoUpstreamURL = "http://localhost:8001"
+	}
+	if cfg.AppURL == "" {
+		cfg.AppURL = "http://{name}.localhost:8000/"
+	}
+	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+	cfg.PikoUpstreamURL = strings.TrimRight(cfg.PikoUpstreamURL, "/")
 	db, err := openStore(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -58,6 +87,16 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) Run() error {
 	go s.assignLoop()
 	go s.livenessLoop()
+	log.Printf("control plane (%s mode) listening on %s", s.cfg.Mode, s.cfg.Addr)
+	if !s.meshly() {
+		log.Printf("portal: %s/", s.cfg.PublicURL)
+	}
+	srv := &http.Server{Addr: s.cfg.Addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	return srv.ListenAndServe()
+}
+
+// Handler serves the Agent API, the User API and, in Atrium, the portal.
+func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
@@ -75,9 +114,10 @@ func (s *Server) Run() error {
 	mux.HandleFunc("GET /v1/units", s.admin(s.atriumOnly(s.handleListUnits)))
 	mux.HandleFunc("POST /v1/units/{id}/assign", s.admin(s.atriumOnly(s.handleAssignUnit)))
 	mux.HandleFunc("POST /v1/units/{id}/revoke", s.admin(s.atriumOnly(s.handleRevokeUnit)))
-	log.Printf("control plane (%s mode) listening on %s", s.cfg.Mode, s.cfg.Addr)
-	srv := &http.Server{Addr: s.cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	return srv.ListenAndServe()
+	if !s.meshly() {
+		s.portalRoutes(mux)
+	}
+	return mux
 }
 
 // --- helpers
@@ -250,25 +290,42 @@ func codeOf(p *int) any {
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
+// imageRe accepts image references such as docker.io/library/nginx:1.27 or
+// ghcr.io/acme/api@sha256:…. It must start with a letter or digit: the image is
+// passed to `podman run` right after its options, where "-x" would be an option.
+var imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
+
+// workloadOrigin says who asked for a workload through the portal (empty for the CLI).
+type workloadOrigin struct{ orgID, app, createdBy string }
+
 func (s *Server) handleCreateWorkload(w http.ResponseWriter, r *http.Request) {
 	var req proto.WorkloadRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, 400, "bad body")
 		return
 	}
+	v, code, err := s.createWorkload(req, workloadOrigin{})
+	if err != nil {
+		fail(w, code, err.Error())
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+// createWorkload validates and saves a workload, then wakes the assigner. On
+// failure it returns the HTTP status that fits the error.
+func (s *Server) createWorkload(req proto.WorkloadRequest, o workloadOrigin) (proto.WorkloadView, int, error) {
 	switch {
 	case !nameRe.MatchString(req.Name):
-		fail(w, 400, "name must be lowercase letters, digits and dashes (it becomes the Piko endpoint)")
-		return
+		return proto.WorkloadView{}, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the Piko endpoint)")
 	case req.Image == "":
-		fail(w, 400, "image is required")
-		return
+		return proto.WorkloadView{}, 400, errors.New("image is required")
+	case !imageRe.MatchString(req.Image):
+		return proto.WorkloadView{}, 400, errors.New("that is not an image name, e.g. docker.io/library/nginx:1.27")
 	case req.Kind != proto.KindService && req.Kind != proto.KindJob:
-		fail(w, 400, "kind must be service or job")
-		return
-	case req.Kind == proto.KindService && req.Port <= 0:
-		fail(w, 400, "a service needs the container port to expose")
-		return
+		return proto.WorkloadView{}, 400, errors.New("kind must be service or job")
+	case req.Kind == proto.KindService && (req.Port <= 0 || req.Port > 65535):
+		return proto.WorkloadView{}, 400, errors.New("a service needs the container port to expose (1 to 65535)")
 	}
 	if req.CPUMilli <= 0 {
 		req.CPUMilli = 500
@@ -289,21 +346,22 @@ func (s *Server) handleCreateWorkload(w http.ResponseWriter, r *http.Request) {
 	if req.Kind == proto.KindJob {
 		state = "queued"
 	}
-	_, err := s.db.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,cpu_milli,mem_mb,replicas,retries,owner,state,created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID("w"), req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd),
-		req.CPUMilli, req.MemMB, req.Replicas, req.Retries, req.Owner, state, nowMS())
+	_, err := s.db.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,cpu_milli,mem_mb,replicas,retries,owner,state,created_at,org_id,app,created_by)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID("w"), req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd),
+		req.CPUMilli, req.MemMB, req.Replicas, req.Retries, req.Owner, state, nowMS(), o.orgID, o.app, o.createdBy)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			fail(w, 409, "a workload with that name already exists")
-			return
+			return proto.WorkloadView{}, 409, errors.New("a workload with that name already exists")
 		}
-		fail(w, 500, err.Error())
-		return
+		return proto.WorkloadView{}, 500, err
 	}
 	log.Printf("workload %s created: %s %s, owner %s", req.Name, req.Kind, req.Image, req.Owner)
 	s.kickAssigner()
-	v, _ := s.workloadView(req.Name)
-	writeJSON(w, 200, v)
+	v, err := s.workloadView(req.Name)
+	if err != nil {
+		return v, 500, err
+	}
+	return v, 200, nil
 }
 
 func (s *Server) workloadView(name string) (proto.WorkloadView, error) {
@@ -315,6 +373,9 @@ func (s *Server) workloadView(name string) (proto.WorkloadView, error) {
 		return v, err
 	}
 	v.Cmd = decodeCmd(cmd)
+	if v.Kind == proto.KindService {
+		v.URL = s.appURL(v.Name)
+	}
 	rows, err := s.db.Query(`SELECT i.id, m.name, i.unit_id, i.attempt, i.state, i.exit_code, i.output, i.error, i.updated_at
 FROM instances i JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at`, v.ID)
 	if err != nil {
@@ -359,16 +420,23 @@ func (s *Server) handleGetWorkload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteWorkload(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if code, err := s.removeWorkload(name); err != nil {
+		fail(w, code, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"removed": name})
+}
+
+// removeWorkload stops every instance of the workload and frees its name.
+func (s *Server) removeWorkload(name string) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		fail(w, 500, err.Error())
-		return
+		return 500, err
 	}
 	defer tx.Rollback()
 	var id string
 	if err := tx.QueryRow(`SELECT id FROM workloads WHERE name = ?`, name).Scan(&id); err != nil {
-		fail(w, 404, "no such workload")
-		return
+		return 404, errors.New("no such workload")
 	}
 	var machines []string
 	rows, _ := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND state IN `+active, id)
@@ -386,12 +454,11 @@ func (s *Server) handleDeleteWorkload(w http.ResponseWriter, r *http.Request) {
 		bumpVersion(tx, m)
 	}
 	if err := tx.Commit(); err != nil {
-		fail(w, 500, err.Error())
-		return
+		return 500, err
 	}
 	for _, m := range machines {
 		s.waits.wake(m)
 	}
 	log.Printf("workload %s removed", name)
-	writeJSON(w, 200, map[string]string{"removed": name})
+	return 200, nil
 }

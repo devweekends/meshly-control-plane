@@ -167,7 +167,7 @@ func routesCmd() error {
 	w := table()
 	fmt.Fprintln(w, "ENDPOINT\tSERVED BY\tOPEN")
 	for _, r := range rs {
-		fmt.Fprintf(w, "%s\t%s\thttp://%s.localhost:8000/\n", r.Endpoint, strings.Join(r.Machines, ", "), r.Endpoint)
+		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Endpoint, strings.Join(r.Machines, ", "), r.URL)
 	}
 	return w.Flush()
 }
@@ -195,8 +195,10 @@ func workloadCmd(kind string, args []string) error {
 	}
 	if kind == proto.KindService {
 		fmt.Printf("service %s created (%d cop%s)\n", name, v.Replicas, map[bool]string{true: "y", false: "ies"}[v.Replicas == 1])
-		fmt.Printf("open:  http://%s.localhost:8000/\n", name)
-		fmt.Printf("or:    curl -H 'x-piko-endpoint: %s' http://localhost:8000/\n", name)
+		fmt.Printf("open:  %s\n", v.URL)
+		if strings.Contains(v.URL, ".localhost:") {
+			fmt.Printf("or:    curl -H 'x-piko-endpoint: %s' http://localhost:8000/\n", name)
+		}
 	} else {
 		fmt.Printf("job %s queued (retries: %d). Check it with: fyp result %s\n", name, v.Retries, name)
 	}

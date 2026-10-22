@@ -42,6 +42,35 @@ CREATE INDEX IF NOT EXISTS instances_workload ON instances(workload_id, state);
 CREATE INDEX IF NOT EXISTS instances_unit ON instances(unit_id, state);
 CREATE TABLE IF NOT EXISTS heartbeats(
   machine_id TEXT NOT NULL, at INTEGER NOT NULL, cpu_busy_pct REAL NOT NULL, mem_avail_mb INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS users(
+  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS orgs(
+  id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  unit_cpu INTEGER NOT NULL, unit_mem INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS members(
+  org_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY(org_id, user_id));
+CREATE TABLE IF NOT EXISTS invites(
+  id TEXT PRIMARY KEY, org_id TEXT NOT NULL, email TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  invited_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+`
+
+// addedColumns came with the organization portal. ALTER TABLE adds them to
+// databases created before it, so existing machines and workloads keep working.
+var addedColumns = []struct{ table, column, decl string }{
+	{"keys", "org_id", "TEXT NOT NULL DEFAULT ''"},
+	{"machines", "org_id", "TEXT NOT NULL DEFAULT ''"},
+	{"workloads", "org_id", "TEXT NOT NULL DEFAULT ''"},
+	{"workloads", "app", "TEXT NOT NULL DEFAULT ''"},
+	{"workloads", "created_by", "TEXT NOT NULL DEFAULT ''"},
+}
+
+const orgIndexes = `
+CREATE INDEX IF NOT EXISTS machines_org ON machines(org_id);
+CREATE INDEX IF NOT EXISTS workloads_org ON workloads(org_id, state);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.
@@ -56,6 +85,18 @@ func openStore(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	for _, c := range addedColumns {
+		var n int
+		db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n)
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.decl); err != nil {
+				return nil, fmt.Errorf("schema: add %s.%s: %w", c.table, c.column, err)
+			}
+		}
+	}
+	if _, err := db.Exec(orgIndexes); err != nil {
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	return db, nil

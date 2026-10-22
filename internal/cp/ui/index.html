@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atrium</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f7a63'/%3E%3Cpath d='M8 23h16M10 23V12M16 23V9M22 23V12' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+/* Portal for organizations: a top bar (organization, sections, account) above one working page. */
+:root{
+  --bg:#f3f5f4; --panel:#ffffff; --sunk:#eef1f0; --ink:#17201d; --muted:#5d6b66; --line:#d5dcd9;
+  --accent:#0f7a63; --accent-ink:#ffffff; --accent-tint:#dcf0ea; --warn:#a15c00; --warn-tint:#fbeedb;
+  --bad:#b4342a; --bad-tint:#fbe3e0; --ok:#1f7a3b; --ok-tint:#e1f2e5;
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+  --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",ui-monospace,Consolas,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#101614; --panel:#18201d; --sunk:#131a17; --ink:#e3ebe8; --muted:#94a59f; --line:#2b3632;
+  --accent:#3fc1a0; --accent-ink:#06231b; --accent-tint:#123129; --warn:#e2a54f; --warn-tint:#33260f;
+  --bad:#ff8577; --bad-tint:#3a1b17; --ok:#6fd38c; --ok-tint:#14301d; color-scheme:dark;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.5 var(--ui)}
+a{color:var(--accent)}
+.top{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{font:700 19px/1 var(--display);letter-spacing:-.01em}
+.top select{max-width:240px}
+.tabs{display:flex;gap:4px}
+.tabs a{padding:7px 12px;border-radius:8px;font-weight:600;color:var(--muted);text-decoration:none}
+.tabs a[aria-current="true"]{background:var(--accent-tint);color:var(--ink)}
+.who{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px}
+main{max-width:1080px;margin:0 auto;padding:28px 24px 64px}
+h1{font:600 24px/1.2 var(--display);margin:0 0 4px;text-wrap:balance}
+h2{font:600 15px/1.3 var(--ui);margin:0 0 12px}
+.sub{color:var(--muted);margin:0 0 20px;max-width:72ch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px;min-width:0}
+.narrow{max-width:560px;margin:0 auto}
+.auth{max-width:440px;margin:48px auto}
+form{display:grid;gap:12px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.fields .wide{grid-column:span 2}
+label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
+label small{font-weight:400}
+input,select{font:400 14px var(--ui);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
+input[readonly]{opacity:.75}
+button{font:600 14px var(--ui);border-radius:8px;padding:9px 16px;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--ink)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+button.small{padding:4px 10px;font-size:12.5px}
+button.danger{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.err{color:var(--bad);font-size:12.5px;margin:0;min-height:1em}
+.hint{font-size:12.5px;color:var(--muted);margin:0 0 4px}
+.done{margin-top:14px;padding:12px 14px;border-radius:8px;background:var(--ok-tint)}
+.code{display:flex;gap:8px;align-items:flex-start;background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 12px}
+.code code{flex:1;font:400 12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font:600 11.5px var(--ui);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+.tw{overflow-x:auto}
+.empty{color:var(--muted)}
+.small{font-size:12.5px;color:var(--muted)}
+.mono{font-family:var(--mono);font-size:12.5px;word-break:break-all}
+.pill{display:inline-block;font:600 11.5px var(--ui);padding:2px 9px;border-radius:999px;background:var(--sunk);color:var(--muted);white-space:nowrap}
+.pill.ok{background:var(--ok-tint);color:var(--ok)} .pill.warn{background:var(--warn-tint);color:var(--warn)} .pill.bad{background:var(--bad-tint);color:var(--bad)}
+details{margin:4px 0 8px} summary{cursor:pointer;color:var(--muted);font-size:13px}
+[hidden]{display:none!important}
+@media (max-width:640px){.top{padding:10px 16px} main{padding:20px 16px 48px} .fields .wide{grid-column:auto} .who{margin-left:0}}
+</style>
+</head>
+<body>
+<header class="top" id="top" hidden>
+  <span class="brand">Atrium</span>
+  <select id="org-switch" aria-label="Organization"></select>
+  <nav class="tabs" id="tabs" aria-label="Sections"></nav>
+  <div class="who"><span id="who"></span><button type="button" class="small" id="logout">Log out</button></div>
+</header>
+<main id="main"></main>
+
+<script>
+"use strict";
+const $ = sel => document.querySelector(sel);
+const main = $("#main");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cores = m => String(+(m / 1000).toFixed(2));
+const size = mb => mb >= 1024 ? +(mb / 1024).toFixed(1) + " GB" : mb + " MB";
+const ago = ms => {
+  if (!ms) return "never";
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
+};
+const pillClass = {running: "ok", online: "ok", starting: "warn", waiting: "warn", failed: "bad", offline: "bad"};
+const pill = st => `<span class="pill ${pillClass[st] || ""}">${esc(st)}</span>`;
+const slugify = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 16).replace(/-+$/, "");
+const orgPath = org => "/orgs/" + encodeURIComponent(org.slug);
+const codeBox = text => `<div class="code"><code>${esc(text)}</code><button type="button" class="small" data-copy>Copy</button></div>`;
+
+let me = null;    // {user, orgs} of whoever is logged in
+let timer = null; // refreshes the open page
+
+// api calls the portal API; changes are always sent as JSON, as the server requires.
+async function api(method, path, body) {
+  const opts = {method, headers: {"Content-Type": "application/json"}};
+  if (method !== "GET") opts.body = JSON.stringify(body ?? {});
+  const r = await fetch("/portal/api" + path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const err = new Error(data.error || "HTTP " + r.status);
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+
+async function loadMe() {
+  try { me = await api("GET", "/me"); }
+  catch (e) { if (e.status !== 401) throw e; me = null; }
+  return me;
+}
+
+// every runs fn now and then every ms while the page is visible.
+function every(ms, fn) {
+  fn();
+  timer = setInterval(() => { if (!document.hidden) fn(); }, ms);
+}
+
+async function route() {
+  clearInterval(timer);
+  timer = null;
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  try {
+    if (parts[0] === "invite") return await showInvite(parts[1] || "");
+    await loadMe();
+    if (parts[0] === "login" || parts[0] === "signup") return me ? go("#/") : showAuth(parts[0]);
+    if (!me) return go("#/login");
+    if (parts[0] === "new") return showNewOrg(false);
+    if (parts[0] === "o" && parts[1]) return await showOrg(parts[1], parts[2] || "apps");
+    if (me.orgs.length) return go("#/o/" + me.orgs[0].slug + "/apps");
+    return showNewOrg(true);
+  } catch (e) {
+    if (e.status === 401) return go("#/login");
+    main.innerHTML = `<div class="card"><h2>Something went wrong</h2><p class="err">${esc(e.message)}</p></div>`;
+  }
+}
+
+function setTop(org, tab) {
+  $("#top").hidden = !me;
+  if (!me) return;
+  $("#who").textContent = me.user.name + " · " + me.user.email;
+  const sel = $("#org-switch");
+  sel.innerHTML = me.orgs.map(o => `<option value="${esc(o.slug)}">${esc(o.name)}</option>`).join("") +
+    `<option value="">+ New organization</option>`;
+  sel.value = org ? org.slug : "";
+  sel.onchange = () => go(sel.value ? "#/o/" + sel.value + "/apps" : "#/new");
+  const tabs = $("#tabs");
+  tabs.hidden = !org;
+  tabs.innerHTML = org ? ["apps", "servers", "members"].map(t =>
+    `<a href="#/o/${esc(org.slug)}/${t}" aria-current="${t === tab}">${t[0].toUpperCase() + t.slice(1)}</a>`).join("") : "";
+}
+
+$("#logout").onclick = async () => {
+  await api("POST", "/logout").catch(() => {});
+  me = null;
+  go("#/login");
+};
+
+// Copy buttons next to commands and links.
+main.addEventListener("click", async e => {
+  const btn = e.target.closest("[data-copy]");
+  if (!btn) return;
+  const code = btn.previousElementSibling;
+  try { await navigator.clipboard.writeText(code.textContent); }
+  catch (err) { // plain-HTTP pages have no clipboard API: select the text and copy it
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    document.execCommand("copy");
+  }
+  btn.textContent = "Copied";
+  setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+});
+
+// --- Log in and sign up. opts: {email (fixed, from an invitation), next (where to go after), title}
+function showAuth(mode, opts = {}) {
+  setTop(null, null);
+  const signup = mode === "signup";
+  main.innerHTML = `<div class="auth card">
+    <h1>${signup ? "Create your account" : "Log in"}</h1>
+    <p class="sub">${esc(opts.title || (signup ? "Deploy container images to your organization's servers and get a web address back." : "Welcome back to Atrium."))}</p>
+    <form id="f-form" novalidate>
+      ${signup ? `<label>Your name<input id="f-name" autocomplete="name"></label>` : ""}
+      <label>Email<input id="f-email" type="email" autocomplete="email" value="${esc(opts.email || "")}"${opts.email ? " readonly" : ""}></label>
+      <label>Password<input id="f-pass" type="password" autocomplete="${signup ? "new-password" : "current-password"}">${signup ? "<small>At least 8 characters.</small>" : ""}</label>
+      <button class="primary" type="submit">${signup ? "Create account" : "Log in"}</button>
+      <p class="err" id="f-err" role="alert"></p>
+    </form>
+    <p class="hint">${signup ? "Already have an account?" : "New to Atrium?"} <a href="#" id="f-switch">${signup ? "Log in" : "Create an account"}</a></p>
+  </div>`;
+  $("#f-switch").onclick = e => { e.preventDefault(); showAuth(signup ? "login" : "signup", opts); };
+  $("#f-form").onsubmit = async e => {
+    e.preventDefault();
+    const body = {email: $("#f-email").value, password: $("#f-pass").value};
+    if (signup) body.name = $("#f-name").value;
+    try {
+      await api("POST", signup ? "/signup" : "/login", body);
+      go(opts.next || "#/");
+    } catch (err) { $("#f-err").textContent = err.message; }
+  };
+  (signup ? $("#f-name") : opts.email ? $("#f-pass") : $("#f-email")).focus();
+}
+
+// --- An invitation link: #/invite/<secret>
+async function showInvite(token) {
+  await loadMe();
+  $("#top").hidden = true;
+  let inv;
+  try { inv = await api("GET", "/invites/" + encodeURIComponent(token)); }
+  catch (e) {
+    main.innerHTML = `<div class="auth card"><h1>Invitation</h1><p class="err">${esc(e.message)}</p><p><a href="#/">Go to Atrium</a></p></div>`;
+    return;
+  }
+  const here = "#/invite/" + token, title = "Join " + inv.org_name;
+  if (!me) {
+    main.innerHTML = `<div class="auth card"><h1>${esc(title)}</h1>
+      <p class="sub">You were invited as <strong>${esc(inv.email)}</strong>. Create an account with that email, or log in if you already have one.</p>
+      <button class="primary" id="i-signup">Create an account</button> <button id="i-login">Log in</button></div>`;
+    $("#i-signup").onclick = () => showAuth("signup", {email: inv.email, next: here, title});
+    $("#i-login").onclick = () => showAuth("login", {email: inv.email, next: here, title});
+    return;
+  }
+  if (me.user.email !== inv.email) {
+    main.innerHTML = `<div class="auth card"><h1>${esc(title)}</h1>
+      <p class="sub">This invitation is for <strong>${esc(inv.email)}</strong>, but you are logged in as ${esc(me.user.email)}.</p>
+      <button id="i-out">Log out and continue as ${esc(inv.email)}</button></div>`;
+    $("#i-out").onclick = async () => { await api("POST", "/logout").catch(() => {}); me = null; showInvite(token); };
+    return;
+  }
+  main.innerHTML = `<div class="auth card"><h1>${esc(title)}</h1>
+    <p class="sub">You were invited as ${esc(inv.email)}. As a member you can deploy apps to ${esc(inv.org_name)}'s servers.</p>
+    <button class="primary" id="i-accept">Join ${esc(inv.org_name)}</button>
+    <p class="err" id="i-err" role="alert"></p></div>`;
+  $("#i-accept").onclick = async () => {
+    try {
+      const r = await api("POST", "/invites/" + encodeURIComponent(token) + "/accept");
+      await loadMe();
+      go("#/o/" + r.slug + "/apps");
+    } catch (e) { $("#i-err").textContent = e.message; }
+  };
+}
+
+// --- A new organization
+function showNewOrg(first) {
+  setTop(null, null);
+  main.innerHTML = `<div class="narrow">
+    <h1>${first ? "Create your organization" : "New organization"}</h1>
+    <p class="sub">An organization owns servers and apps. You become its admin: you connect its servers and invite the people who deploy.${first ? " Were you invited to one? Open the link from your invitation instead." : ""}</p>
+    <div class="card"><form id="o-form" novalidate>
+      <label>Organization name<input id="o-name" placeholder="Acme Inc" autocomplete="organization"></label>
+      <label>Short name<input id="o-slug" placeholder="acme" maxlength="16" spellcheck="false">
+        <small>Ends every app's address, for example <span class="mono" id="o-example">api-acme</span>. 3 to 16 lowercase letters, digits or dashes.</small></label>
+      <label>App size<select id="o-size">
+        <option value="small">Small: 0.25 CPU and 256 MB per app</option>
+        <option value="medium" selected>Medium: 0.5 CPU and 512 MB per app</option>
+        <option value="large">Large: 1 CPU and 1 GB per app</option>
+      </select><small>Each server is cut into app slots of this size when it joins.</small></label>
+      <div><button class="primary" type="submit">Create organization</button></div>
+      <p class="err" id="o-err" role="alert"></p>
+    </form></div></div>`;
+  let typed = false;
+  const example = () => { $("#o-example").textContent = "api-" + ($("#o-slug").value || "acme"); };
+  $("#o-name").oninput = () => { if (!typed) $("#o-slug").value = slugify($("#o-name").value); example(); };
+  $("#o-slug").oninput = () => { typed = true; example(); };
+  $("#o-form").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const org = await api("POST", "/orgs", {name: $("#o-name").value, slug: $("#o-slug").value, size: $("#o-size").value});
+      await loadMe();
+      go("#/o/" + org.slug + "/servers");
+    } catch (err) { $("#o-err").textContent = err.message; }
+  };
+  $("#o-name").focus();
+}
+
+// --- An organization's pages
+async function showOrg(slug, tab) {
+  let org;
+  try { org = await api("GET", "/orgs/" + encodeURIComponent(slug)); }
+  catch (e) {
+    if (e.status !== 404) throw e;
+    setTop(null, null);
+    main.innerHTML = `<div class="card"><h2>No such organization</h2><p class="hint">It does not exist, or you are not a member. <a href="#/">Go back</a></p></div>`;
+    return;
+  }
+  setTop(org, tab);
+  if (tab === "servers") return showServers(org);
+  if (tab === "members") return showMembers(org);
+  return showApps(org);
+}
+
+function showApps(org) {
+  main.innerHTML = `<h1>Apps</h1>
+    <p class="sub">Deploy a container image to ${esc(org.name)}'s servers and get a web address for it. Each app runs with ${cores(org.app_cpu_milli)} CPU and ${size(org.app_mem_mb)}.</p>
+    <div class="card"><h2>Deploy an image</h2><form id="a-form" novalidate>
+      <div class="fields">
+        <label>App name<input id="a-name" placeholder="api" maxlength="20" autocomplete="off" spellcheck="false"></label>
+        <label class="wide">Image<input id="a-image" placeholder="docker.io/yourname/api:1.0" autocomplete="off" spellcheck="false"></label>
+        <label>Port inside the container<input id="a-port" type="number" min="1" max="65535" placeholder="8080"></label>
+      </div>
+      <p class="hint">Your program must listen on 0.0.0.0 (not 127.0.0.1) at that port. The server downloads the image the first time.</p>
+      <div><button class="primary" type="submit">Deploy</button></div>
+      <p class="err" id="a-err" role="alert"></p>
+    </form><div id="a-done" class="done" hidden></div></div>
+    <div class="card"><h2>${esc(org.name)}'s apps</h2><div class="tw"><table>
+      <thead><tr><th>App</th><th>Status</th><th>Address</th><th>Image</th><th></th></tr></thead>
+      <tbody id="a-rows"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div></div>`;
+  const refresh = async () => {
+    const apps = await api("GET", orgPath(org) + "/apps");
+    $("#a-rows").innerHTML = apps.length ? apps.map(a => `<tr>
+        <td><strong>${esc(a.name)}</strong><div class="small">by ${esc(a.created_by || "someone")}, ${ago(a.created)}</div></td>
+        <td>${pill(a.status)}${a.server ? `<div class="small">on ${esc(a.server)}</div>` : ""}${a.detail ? `<div class="small">${esc(a.detail)}</div>` : ""}</td>
+        <td><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a></td>
+        <td class="mono">${esc(a.image)}<div class="small">port ${esc(a.port)}</div></td>
+        <td><button type="button" class="small danger" data-delete="${esc(a.name)}">Delete</button></td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">No apps yet. Deploy one above.</td></tr>`;
+  };
+  $("#a-rows").onclick = async e => {
+    const name = e.target.dataset.delete;
+    if (!name || !confirm("Delete " + name + "? It stops at once and its address stops working.")) return;
+    try { await api("DELETE", orgPath(org) + "/apps/" + encodeURIComponent(name)); }
+    catch (err) { alert(err.message); }
+    refresh().catch(() => {});
+  };
+  $("#a-form").onsubmit = async e => {
+    e.preventDefault();
+    $("#a-err").textContent = "";
+    try {
+      const a = await api("POST", orgPath(org) + "/apps", {name: $("#a-name").value, image: $("#a-image").value, port: Number($("#a-port").value)});
+      const done = $("#a-done");
+      done.hidden = false;
+      done.innerHTML = `<strong>${esc(a.name)}</strong> is on its way. Its address: <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a>
+        <div class="small">It answers once its status below says running. The first start downloads the image, which can take a minute.</div>`;
+      $("#a-form").reset();
+      refresh().catch(() => {});
+    } catch (err) { $("#a-err").textContent = err.message; }
+  };
+  every(3000, () => refresh().catch(() => {}));
+}
+
+function showServers(org) {
+  const admin = org.role === "admin";
+  main.innerHTML = `<h1>Servers</h1>
+    <p class="sub">The machines that run ${esc(org.name)}'s apps. A server is cut into app slots of ${cores(org.app_cpu_milli)} CPU and ${size(org.app_mem_mb)} when it joins: one app per slot.</p>
+    ${admin ? `<div class="card"><h2>Connect a server</h2>
+      <p class="hint">On a Linux server (Ubuntu or Debian, x86-64), run this as root. It installs Podman and the agent, then joins the server to ${esc(org.name)}. Replace SERVER_NAME with a name for the server.</p>
+      ${codeBox(org.install_command)}
+      <details><summary>Or set it up by hand</summary>
+        <p class="hint">Install Podman, download <a href="${esc(org.agent_download)}">agent</a> and <a href="${esc(org.piko_download)}">piko</a> (put piko on the PATH), then run as root:</p>
+        ${codeBox(org.agent_command)}
+      </details>
+      <p class="hint">The key in these commands adds servers to ${esc(org.name)}: keep it secret. A new key stops the old one from adding servers; connected servers keep running.
+        <button type="button" class="small" id="s-rotate">Make a new key</button></p>
+      <p class="err" id="s-err" role="alert"></p></div>` : ""}
+    <div class="card"><h2>Connected servers</h2><div class="tw"><table>
+      <thead><tr><th>Server</th><th>Status</th><th>Offers</th><th>App slots in use</th><th>Last check-in</th></tr></thead>
+      <tbody id="s-rows"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody></table></div></div>`;
+  if (admin) $("#s-rotate").onclick = async () => {
+    if (!confirm("Make a new key? The current key stops working for new servers. Connected servers keep running.")) return;
+    try { await api("POST", orgPath(org) + "/key"); showOrg(org.slug, "servers"); }
+    catch (err) { $("#s-err").textContent = err.message; }
+  };
+  const refresh = async () => {
+    const list = await api("GET", orgPath(org) + "/servers");
+    $("#s-rows").innerHTML = list.length ? list.map(m => `<tr>
+        <td><strong>${esc(m.name)}</strong></td><td>${pill(m.status)}</td>
+        <td>${cores(m.cpu_milli)} CPU, ${size(m.mem_mb)}</td>
+        <td>${m.units_used} of ${m.units}</td><td>${ago(m.last_seen)}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">No servers yet. ${admin ? "Run the command above on a server." : "Ask an admin of " + esc(org.name) + " to connect one."}</td></tr>`;
+  };
+  every(4000, () => refresh().catch(() => {}));
+}
+
+function showMembers(org) {
+  const admin = org.role === "admin";
+  main.innerHTML = `<h1>Members</h1>
+    <p class="sub">The people in ${esc(org.name)}. Every member can deploy and delete apps; admins also connect servers and invite people.</p>
+    ${admin ? `<div class="card"><h2>Invite someone</h2><form id="m-form" novalidate>
+      <div class="fields"><label class="wide">Email<input id="m-email" type="email" placeholder="name@example.com" autocomplete="off"></label></div>
+      <div><button class="primary" type="submit">Invite</button></div>
+      <p class="err" id="m-err" role="alert"></p></form><div id="m-done" class="done" hidden></div></div>` : ""}
+    <div class="card"><h2>Members</h2><div class="tw"><table>
+      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Joined</th><th></th></tr></thead>
+      <tbody id="m-rows"></tbody></table></div></div>
+    ${admin ? `<div class="card"><h2>Pending invitations</h2><div class="tw"><table>
+      <thead><tr><th>Email</th><th>Invited by</th><th>Expires</th><th></th></tr></thead>
+      <tbody id="m-invites"></tbody></table></div></div>` : ""}`;
+  const refresh = async () => {
+    const people = await api("GET", orgPath(org) + "/members");
+    $("#m-rows").innerHTML = people.map(p => `<tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.email)}</td>
+      <td>${esc(p.role)}</td><td>${ago(p.joined)}</td>
+      <td>${admin && p.id !== me.user.id ? `<button type="button" class="small danger" data-remove="${esc(p.id)}" data-name="${esc(p.name)}">Remove</button>` : ""}</td></tr>`).join("");
+    if (!admin) return;
+    const invites = await api("GET", orgPath(org) + "/invites");
+    $("#m-invites").innerHTML = invites.length ? invites.map(i => `<tr><td>${esc(i.email)}</td><td>${esc(i.invited_by)}</td>
+      <td>${esc(new Date(i.expires_at).toLocaleDateString())}</td>
+      <td><button type="button" class="small danger" data-revoke="${esc(i.id)}">Revoke</button></td></tr>`).join("")
+      : `<tr><td colspan="4" class="empty">No pending invitations.</td></tr>`;
+  };
+  $("#m-rows").onclick = async e => {
+    const id = e.target.dataset.remove;
+    if (!id || !confirm("Remove " + e.target.dataset.name + " from " + org.name + "? Their apps keep running.")) return;
+    try { await api("DELETE", orgPath(org) + "/members/" + encodeURIComponent(id)); }
+    catch (err) { alert(err.message); }
+    refresh().catch(() => {});
+  };
+  if (admin) {
+    $("#m-invites").onclick = async e => {
+      const id = e.target.dataset.revoke;
+      if (!id) return;
+      try { await api("DELETE", orgPath(org) + "/invites/" + encodeURIComponent(id)); }
+      catch (err) { alert(err.message); }
+      refresh().catch(() => {});
+    };
+    $("#m-form").onsubmit = async e => {
+      e.preventDefault();
+      $("#m-err").textContent = "";
+      try {
+        const inv = await api("POST", orgPath(org) + "/invites", {email: $("#m-email").value});
+        const done = $("#m-done");
+        done.hidden = false;
+        done.innerHTML = (inv.emailed ? `Invitation emailed to <strong>${esc(inv.email)}</strong>. You can also send them this link:`
+          : `Send <strong>${esc(inv.email)}</strong> this link to join (it works for 7 days):`) +
+          (inv.note ? `<div class="small">${esc(inv.note)}</div>` : "") + codeBox(inv.link);
+        $("#m-form").reset();
+        refresh().catch(() => {});
+      } catch (err) { $("#m-err").textContent = err.message; }
+    };
+  }
+  refresh().catch(err => { $("#m-rows").innerHTML = `<tr><td colspan="5" class="err">${esc(err.message)}</td></tr>`; });
+}
+
+window.addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>
