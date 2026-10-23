@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -85,14 +86,26 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Run() error {
+	// An IPv4 address (e.g. 0.0.0.0:8080) gets an IPv4-only socket. Go otherwise
+	// opens a dual-stack one, and WSL then sometimes forwards only [::1] to Windows.
+	network := "tcp"
+	if host, _, err := net.SplitHostPort(s.cfg.Addr); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+			network = "tcp4"
+		}
+	}
+	ln, err := net.Listen(network, s.cfg.Addr)
+	if err != nil {
+		return err
+	}
 	go s.assignLoop()
 	go s.livenessLoop()
-	log.Printf("control plane (%s mode) listening on %s", s.cfg.Mode, s.cfg.Addr)
+	log.Printf("control plane (%s mode) listening on %s (%s)", s.cfg.Mode, s.cfg.Addr, network)
 	if !s.meshly() {
 		log.Printf("portal: %s/", s.cfg.PublicURL)
 	}
-	srv := &http.Server{Addr: s.cfg.Addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	return srv.ListenAndServe()
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	return srv.Serve(ln)
 }
 
 // Handler serves the Agent API, the User API and, in Atrium, the portal.

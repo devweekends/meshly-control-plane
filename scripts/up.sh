@@ -26,7 +26,9 @@ start() { # name, command...; each process gets its own process group
 }
 
 start piko piko server --upstream.auth.hmac-secret-key "$SECRET" --admin.bind-addr 127.0.0.1:8002
-start controlplane $BIN/controlplane -mode "$MODE" -db "$RUN/$MODE.db" -piko-secret "$SECRET" \
+# 0.0.0.0 (IPv4), not ":8080": with a dual-stack listener, WSL sometimes forwards
+# only [::1] to Windows after a restart, and apps using 127.0.0.1 can't connect.
+start controlplane $BIN/controlplane -addr 0.0.0.0:8080 -mode "$MODE" -db "$RUN/$MODE.db" -piko-secret "$SECRET" \
   -admin-token "$ADMIN" -member-token "$MEMBER" \
   -hold "${HOLD:-8s}" -offline-after "${OFFLINE_AFTER:-20s}" -lost-after "${LOST_AFTER:-40s}"
 echo "$MODE" > "$RUN/up.mode"
