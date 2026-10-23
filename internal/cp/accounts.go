@@ -18,20 +18,26 @@ import (
 	"unicode/utf8"
 )
 
-// Accounts: the people who use the portal. A password is kept only as a salted
-// PBKDF2-SHA256 hash. Logging in creates a random session token: the browser
-// keeps it in an HttpOnly cookie, the database keeps only its hash.
+// Accounts: everyone who uses Meshly, whether they share a laptop (provider),
+// run apps (consumer), or both. A password is kept only as a salted
+// PBKDF2-SHA256 hash. Logging in creates a random session token: the web app
+// keeps it in an HttpOnly cookie, the desktop app in its settings file (it
+// sends it as a Bearer token), and the database keeps only its hash.
 
 const (
-	sessionCookie = "atrium_session"
+	sessionCookie = "meshly_session"
 	sessionTTL    = 30 * 24 * time.Hour
 	passwordIters = 600_000 // OWASP's figure for PBKDF2-HMAC-SHA256
+	// desktopClient marks requests from the desktop app: log-in answers them
+	// with the session token, since they have no cookie jar to keep it in.
+	desktopClient = "X-Meshly-Client"
 )
 
 type account struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
-	Name  string `json:"name"`
+	ID      string `json:"id"`
+	Email   string `json:"email"`
+	Name    string `json:"name"`
+	IsAdmin bool   `json:"is_admin"`
 }
 
 var emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
@@ -40,8 +46,7 @@ func normEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
 
 func validEmail(e string) bool { return len(e) <= 254 && emailRe.MatchString(e) }
 
-// plainText accepts one short line: names of people and organizations. It has
-// no control characters, so a name can never break an email header.
+// plainText accepts one short line, such as a person's name: no control characters.
 func plainText(s string, max int) bool {
 	if s == "" || utf8.RuneCountInString(s) > max {
 		return false
@@ -85,6 +90,13 @@ type credentials struct {
 	Password string `json:"password"`
 }
 
+// sessionReply is what sign-up and log-in answer: the person, and for the
+// desktop app the session token.
+type sessionReply struct {
+	User  account `json:"user"`
+	Token string  `json:"token,omitempty"`
+}
+
 func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	var c credentials
 	if !readJSON(w, r, &c) {
@@ -107,9 +119,10 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	// The first person to sign up runs this Meshly: they become its admin.
 	u := account{ID: newID("u"), Email: c.Email, Name: c.Name}
-	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, created_at) VALUES(?,?,?,?,?)`,
-		u.ID, u.Email, u.Name, hash, nowMS()); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, created_at, is_admin)
+VALUES(?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, u.ID, u.Email, u.Name, hash, nowMS()); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			fail(w, 409, "an account with this email already exists: log in instead")
 			return
@@ -117,9 +130,9 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	log.Printf("portal: %s signed up", u.Email)
-	s.startSession(w, u.ID)
-	writeJSON(w, 200, u)
+	s.db.QueryRow(`SELECT is_admin FROM users WHERE id = ?`, u.ID).Scan(&u.IsAdmin)
+	log.Printf("accounts: %s signed up (admin: %v)", u.Email, u.IsAdmin)
+	s.replySession(w, r, u)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -129,71 +142,90 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var u account
 	var hash string
-	err := s.db.QueryRow(`SELECT id, email, name, pass_hash FROM users WHERE email = ?`, normEmail(c.Email)).
-		Scan(&u.ID, &u.Email, &u.Name, &hash)
+	err := s.db.QueryRow(`SELECT id, email, name, is_admin, pass_hash FROM users WHERE email = ?`, normEmail(c.Email)).
+		Scan(&u.ID, &u.Email, &u.Name, &u.IsAdmin, &hash)
 	if err != nil || !passwordMatches(hash, c.Password) {
 		fail(w, 401, "wrong email or password")
 		return
 	}
 	s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMS())
-	s.startSession(w, u.ID)
-	writeJSON(w, 200, u)
+	s.replySession(w, r, u)
+}
+
+// replySession starts a session: a cookie for the web app, the token itself
+// for the desktop app.
+func (s *Server) replySession(w http.ResponseWriter, r *http.Request, u account) {
+	token := newSecret()
+	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?,?,?)`,
+		hashToken(token), u.ID, time.Now().Add(sessionTTL).UnixMilli())
+	reply := sessionReply{User: u}
+	if r.Header.Get(desktopClient) == "desktop" {
+		reply.Token = token
+	} else {
+		http.SetCookie(w, cookie(r, token, int(sessionTTL.Seconds())))
+	}
+	writeJSON(w, 200, reply)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hashToken(c.Value))
+	if t := sessionToken(r); t != "" {
+		s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hashToken(t))
 	}
-	http.SetCookie(w, s.cookie("", -1))
+	http.SetCookie(w, cookie(r, "", -1))
 	writeJSON(w, 200, map[string]string{"logged_out": "ok"})
 }
 
-type orgSummary struct {
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-	Role string `json:"role"`
-}
-
-// handleMe tells the page who is logged in and which organizations they belong to.
-func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
-	rows, err := s.db.Query(`SELECT o.slug, o.name, m.role FROM members m JOIN orgs o ON o.id = m.org_id
-WHERE m.user_id = ? ORDER BY o.name`, u.ID)
+// handleMakeAdmin (CLI, admin token) lets a person see every laptop and app.
+func (s *Server) handleMakeAdmin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string `json:"email"`
+		Admin *bool  `json:"admin"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, 400, "bad body")
+		return
+	}
+	admin := req.Admin == nil || *req.Admin
+	res, err := s.db.Exec(`UPDATE users SET is_admin = ? WHERE email = ?`, admin, normEmail(req.Email))
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	defer rows.Close()
-	orgs := []orgSummary{}
-	for rows.Next() {
-		var o orgSummary
-		rows.Scan(&o.Slug, &o.Name, &o.Role)
-		orgs = append(orgs, o)
+	if n, _ := res.RowsAffected(); n == 0 {
+		fail(w, 404, "no account with that email: they sign up first")
+		return
 	}
-	writeJSON(w, 200, map[string]any{"user": u, "orgs": orgs})
-}
-
-func (s *Server) startSession(w http.ResponseWriter, userID string) {
-	token := newSecret()
-	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?,?,?)`,
-		hashToken(token), userID, time.Now().Add(sessionTTL).UnixMilli())
-	http.SetCookie(w, s.cookie(token, int(sessionTTL.Seconds())))
+	log.Printf("accounts: %s admin=%v", normEmail(req.Email), admin)
+	writeJSON(w, 200, map[string]any{"email": normEmail(req.Email), "admin": admin})
 }
 
 // cookie keeps the session token out of reach of page scripts, sends it only to
-// this site, and, when the portal is served over HTTPS, never over plain HTTP.
-func (s *Server) cookie(value string, maxAge int) *http.Cookie {
+// this site, and over HTTPS (nginx says so in X-Forwarded-Proto) never over plain HTTP.
+func cookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	return &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Secure: strings.HasPrefix(s.cfg.PublicURL, "https://")}
+		SameSite: http.SameSiteLaxMode, Secure: secure}
+}
+
+// sessionToken is the session cookie, or the desktop app's Bearer token.
+func sessionToken(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		return c.Value
+	}
+	if r.Header.Get(desktopClient) == "desktop" {
+		return bearer(r)
+	}
+	return ""
 }
 
 func (s *Server) currentUser(r *http.Request) (account, bool) {
 	var u account
-	c, err := r.Cookie(sessionCookie)
-	if err != nil || c.Value == "" {
+	t := sessionToken(r)
+	if t == "" {
 		return u, false
 	}
-	err = s.db.QueryRow(`SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
-WHERE s.token_hash = ? AND s.expires_at > ?`, hashToken(c.Value), nowMS()).Scan(&u.ID, &u.Email, &u.Name)
+	err := s.db.QueryRow(`SELECT u.id, u.email, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
+WHERE s.token_hash = ? AND s.expires_at > ?`, hashToken(t), nowMS()).Scan(&u.ID, &u.Email, &u.Name, &u.IsAdmin)
 	return u, err == nil
 }
 
@@ -203,6 +235,17 @@ func (s *Server) signedIn(h func(http.ResponseWriter, *http.Request, account)) h
 		u, ok := s.currentUser(r)
 		if !ok {
 			fail(w, 401, "please log in")
+			return
+		}
+		h(w, r, u)
+	})
+}
+
+// adminOnly runs h for a logged-in admin.
+func (s *Server) adminOnly(h func(http.ResponseWriter, *http.Request, account)) http.HandlerFunc {
+	return s.signedIn(func(w http.ResponseWriter, r *http.Request, u account) {
+		if !u.IsAdmin {
+			fail(w, 403, "only an admin can do that")
 			return
 		}
 		h(w, r, u)

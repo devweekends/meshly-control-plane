@@ -1,17 +1,16 @@
-// Package proto holds the JSON contract shared by the control plane, the agent and the CLI.
+// Package proto holds the JSON contract shared by the control plane, the agent,
+// the desktop app and the CLI.
 //
 // Words used throughout:
-//   - workload: what a user asked for (a service or a job)
+//   - workload: what a consumer asked for (a service with a URL, or a job)
 //   - instance: one running copy (or one attempt) of a workload on one machine
-//   - unit:     Atrium only, a fixed slice of a server (CPU + RAM) given to an owner;
-//     an instance runs inside a unit and takes the unit's size. Meshly has no units.
+//   - device:   the whole computer as its own OS sees it (Windows on a laptop),
+//     as opposed to the WSL virtual machine the agent runs in
 package proto
 
-// Product modes. One code base, one control plane per mode.
-const (
-	ModeMeshly = "meshly" // consumer laptops: live spare capacity, owner always comes first
-	ModeAtrium = "atrium" // organization servers: capacity handed out as units
-)
+// Mode is still sent to agents: agents built before Meshly became the only
+// product turn the owner's protection on only when they see it.
+const ModeMeshly = "meshly"
 
 // Instance states. "assigned", "starting" and "running" are active: they hold
 // capacity and appear in the machine's desired state.
@@ -21,14 +20,14 @@ const (
 	StateRunning  = "running"
 	StateExited   = "exited"  // a job finished (see exit code)
 	StateFailed   = "failed"  // could not start, or a service kept crashing
-	StateLost     = "lost"    // its machine went silent
-	StateEvicted  = "evicted" // Meshly: removed because the owner needed the memory
-	StateStopped  = "stopped" // removed by the user or its unit was revoked
+	StateLost     = "lost"    // its machine went silent, broke or was removed
+	StateEvicted  = "evicted" // removed because the owner needed the memory
+	StateStopped  = "stopped" // removed by its consumer
 )
 
 // Workload kinds.
 const (
-	KindService = "service" // long-running, reachable through Piko
+	KindService = "service" // long-running, reachable through Piko at its URL
 	KindJob     = "job"     // runs to completion, returns exit code and output
 )
 
@@ -50,17 +49,39 @@ type InstanceReport struct {
 	ID       string `json:"id"`
 	State    string `json:"state"`
 	ExitCode *int   `json:"exit_code,omitempty"`
-	Output   string `json:"output,omitempty"`
+	Output   string `json:"output,omitempty"` // logs: a job's output, or a service's recent lines
 	Error    string `json:"error,omitempty"`
+}
+
+// DeviceReport is the whole computer as its own OS measures it. On Windows the
+// desktop app reads it and hands it to the agent, because inside WSL the agent
+// only sees its virtual machine.
+type DeviceReport struct {
+	CPUBusyPct float64 `json:"cpu_busy_pct"`
+	MemTotalMB int     `json:"mem_total_mb"`
+	MemAvailMB int     `json:"mem_avail_mb"`
+	At         int64   `json:"at"` // when it was measured (ms)
 }
 
 // HostReport comes from the agent's host reporter on every sync.
 type HostReport struct {
-	CPUBusyPct   float64 `json:"cpu_busy_pct"`   // whole machine, owner included
-	MemTotalMB   int     `json:"mem_total_mb"`   // whole machine
-	MemAvailMB   int     `json:"mem_avail_mb"`   // what the kernel says is available
-	FreeCPUMilli int     `json:"free_cpu_milli"` // usable for new work after the owner's reserve
-	FreeMemMB    int     `json:"free_mem_mb"`    // usable for new work after the owner's reserve
+	CPUBusyPct   float64       `json:"cpu_busy_pct"`     // the agent's machine (WSL), owner included
+	MemTotalMB   int           `json:"mem_total_mb"`     // the agent's machine
+	MemAvailMB   int           `json:"mem_avail_mb"`     // what its kernel says is available
+	FreeCPUMilli int           `json:"free_cpu_milli"`   // usable for new work after the owner's reserve
+	FreeMemMB    int           `json:"free_mem_mb"`      // usable for new work after the owner's reserve
+	Device       *DeviceReport `json:"device,omitempty"` // the whole computer, when the desktop app reports it
+}
+
+// Sample is one metrics reading. Instance "" is the whole device, "*" is all of
+// Meshly's containers together, anything else one instance.
+type Sample struct {
+	At         int64   `json:"at"`
+	Instance   string  `json:"instance"`
+	CPUPct     float64 `json:"cpu_pct"`   // share of the whole device's CPU, 0 to 100
+	CPUMilli   int     `json:"cpu_milli"` // CPU in use, 1000 = one core
+	MemMB      int     `json:"mem_mb"`    // memory in use
+	MemTotalMB int     `json:"mem_total_mb,omitempty"`
 }
 
 // SyncRequest is sent by the agent on every long-poll. Each one is also a heartbeat.
@@ -72,30 +93,40 @@ type SyncRequest struct {
 	// The owner's current offer; it can change at any time (desktop app limits).
 	OfferCPUMilli int `json:"offer_cpu_milli,omitempty"`
 	OfferMemMB    int `json:"offer_mem_mb,omitempty"`
+	// RuntimeError is set while the container runtime does not work on this
+	// machine: the control plane then treats it as unhealthy and moves its work.
+	RuntimeError string `json:"runtime_error,omitempty"`
+	// Samples are the metrics readings taken since the last sync.
+	Samples []Sample `json:"samples,omitempty"`
 }
 
 // LocalStatus is what the agent's local API tells the desktop app on the same machine.
 type LocalStatus struct {
 	MachineID     string          `json:"machine_id"`
 	Name          string          `json:"name"`
-	Mode          string          `json:"mode"`
 	Paused        bool            `json:"paused"`
 	LastSyncOK    int64           `json:"last_sync_ok"`
 	LastError     string          `json:"last_error,omitempty"`
+	RuntimeError  string          `json:"runtime_error,omitempty"`
 	OfferCPUMilli int             `json:"offer_cpu_milli"`
 	OfferMemMB    int             `json:"offer_mem_mb"`
 	ReserveMemMB  int             `json:"reserve_mem_mb"`
 	Host          HostReport      `json:"host"`
 	Instances     []LocalInstance `json:"instances"`
+	MeshlyCPUPct  float64         `json:"meshly_cpu_pct"` // all of Meshly's containers, share of the device
+	MeshlyMemMB   int             `json:"meshly_mem_mb"`
 }
 
+// LocalInstance is what runs here, as the laptop's owner sees it: sizes and
+// usage, not whose it is.
 type LocalInstance struct {
-	ID       string `json:"id"`
-	Workload string `json:"workload"`
-	Kind     string `json:"kind"`
-	State    string `json:"state"`
-	CPUMilli int    `json:"cpu_milli"`
-	MemMB    int    `json:"mem_mb"`
+	ID       string  `json:"id"`
+	Kind     string  `json:"kind"`
+	State    string  `json:"state"`
+	CPUMilli int     `json:"cpu_milli"`
+	MemMB    int     `json:"mem_mb"`
+	CPUPct   float64 `json:"cpu_pct"`
+	MemUsed  int     `json:"mem_used_mb"`
 }
 
 type LocalLimits struct {
@@ -115,7 +146,7 @@ type InstanceSpec struct {
 	MemMB    int      `json:"mem_mb"`
 	Attempt  int      `json:"attempt"`
 	Endpoint string   `json:"endpoint,omitempty"`
-	Unit     string   `json:"unit,omitempty"` // Atrium: the unit it runs in
+	Owner    string   `json:"owner,omitempty"` // the consumer: their containers share one network
 }
 
 // SyncResponse always carries the machine's full desired state.
@@ -143,54 +174,32 @@ type WorkloadRequest struct {
 	Image    string   `json:"image"`
 	Port     int      `json:"port,omitempty"`
 	Cmd      []string `json:"cmd,omitempty"`
-	CPUMilli int      `json:"cpu_milli"` // Meshly: requested size. Atrium: ignored, the unit sets the size
+	CPUMilli int      `json:"cpu_milli"`
 	MemMB    int      `json:"mem_mb"`
 	Replicas int      `json:"replicas"`
 	Retries  int      `json:"retries"`
-	Owner    string   `json:"owner"` // Atrium: whose units it may use
-}
-
-// UnitRequest creates units on a machine (Atrium). With Count > 0 the machine's
-// whole offer is split into Count equal units.
-type UnitRequest struct {
-	Machine  string `json:"machine"` // id or name
-	CPUMilli int    `json:"cpu_milli"`
-	MemMB    int    `json:"mem_mb"`
-	Count    int    `json:"count"`
-	Owner    string `json:"owner"`
-}
-
-type UnitAssign struct {
-	Owner string `json:"owner"`
-}
-
-type UnitView struct {
-	ID       string `json:"id"`
-	Machine  string `json:"machine"`
-	CPUMilli int    `json:"cpu_milli"`
-	MemMB    int    `json:"mem_mb"`
-	Owner    string `json:"owner"`
-	Workload string `json:"workload,omitempty"` // what runs in it now
+	Owner    string   `json:"owner"` // who asked for it, shown in the CLI
 }
 
 type MachineView struct {
 	ID           string     `json:"id"`
 	Name         string     `json:"name"`
-	Status       string     `json:"status"`
+	Status       string     `json:"status"` // online, offline, unhealthy
 	CPUMilli     int        `json:"cpu_milli"`
 	MemMB        int        `json:"mem_mb"`
 	FreeCPUMilli int        `json:"free_cpu_milli"` // what the assigner may still use
 	FreeMemMB    int        `json:"free_mem_mb"`
 	Host         HostReport `json:"host"`
-	Units        int        `json:"units"`
 	LastSeen     int64      `json:"last_seen"`
 	Version      int64      `json:"version"`
+	Provider     string     `json:"provider,omitempty"` // the owner's email
+	Running      int        `json:"running"`            // active instances here
+	RuntimeError string     `json:"runtime_error,omitempty"`
 }
 
 type InstanceView struct {
 	ID       string `json:"id"`
 	Machine  string `json:"machine"`
-	Unit     string `json:"unit,omitempty"`
 	Attempt  int    `json:"attempt"`
 	State    string `json:"state"`
 	ExitCode *int   `json:"exit_code,omitempty"`

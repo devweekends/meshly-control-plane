@@ -1,24 +1,20 @@
 // Package cp is the control plane. It records machines and workloads, decides
 // what runs where, and answers agents' long-polled syncs. It never carries
-// workload traffic: visitors and members reach instances through Piko.
+// workload traffic: visitors reach apps through Piko.
 //
 // Files map to the modules in the design doc:
 //
-//	api.go       Agent API and User API (HTTP)
-//	registry.go  machine registry, heartbeat log
-//	capacity.go  capacity tracker (Meshly: live spare capacity; Atrium: units)
-//	units.go     unit manager (Atrium only)
+//	api.go       Agent API and admin API (HTTP)
+//	registry.go  machine registry: providers' laptops, health, pool time
+//	capacity.go  capacity tracker: live spare capacity
 //	desired.go   desired-state store and the notifier that wakes held syncs
 //	assigner.go  assigner (the MVP scheduler)
 //	liveness.go  liveness monitor
 //	routes.go    route table and Piko tokens
+//	metrics.go   metrics store: readings agents send with each sync
 //	store.go     database
-//
-// The organization portal (Atrium only) adds:
-//
 //	accounts.go  people: sign-up, log-in, sessions
-//	orgs.go      organizations, their server keys, members and email invites
-//	portal.go    the portal's web page, its app API and the server installer
+//	web.go       the web app for consumers, providers and admins, and its API
 package cp
 
 import (
@@ -36,53 +32,50 @@ import (
 )
 
 type Config struct {
-	Mode         string // proto.ModeMeshly or proto.ModeAtrium
 	Addr         string
 	DBPath       string
-	AdminToken   string // everything, including enrollment keys and units
-	MemberToken  string // run workloads and see the pool; empty = no member access
+	MetricsPath  string // metrics readings; empty = next to DBPath
+	AdminToken   string // the CLI's token: everything
+	MemberToken  string // optional CLI token: run workloads and see the pool
 	PikoSecret   string
 	Hold         time.Duration // longest a sync request is held open
 	OfflineAfter time.Duration // no sync for this long: machine offline
 	LostAfter    time.Duration // silent this long: its instances are lost
 	TokenTTL     time.Duration // Piko token lifetime, renewed on every sync
-
-	// Portal (Atrium)
-	PublicURL       string // how people and servers reach this control plane: invite links, installer
-	PikoUpstreamURL string // how servers reach Piko's upstream port
-	AppURL          string // a service's public address; "{name}" becomes its endpoint name
-	SMTPAddr        string // host:port for invitation emails; empty = the portal shows invite links instead
-	SMTPUser        string
-	SMTPPass        string
-	SMTPFrom        string
-	AgentBin        string // agent binary servers download from /download/agent
-	PikoBin         string // piko binary servers download from /download/piko
+	AppURL       string        // a service's public address; "{name}" becomes its name
+	DownloadDir  string        // holds Meshly.zip, the provider app the web app offers; empty = none
 }
 
 type Server struct {
-	cfg    Config
-	db     *sql.DB
-	waits  *notifier
-	assign chan struct{}
+	cfg     Config
+	db      *sql.DB
+	metrics *metricsStore
+	waits   *notifier
+	assign  chan struct{}
 }
 
 func New(cfg Config) (*Server, error) {
-	if cfg.PublicURL == "" {
-		cfg.PublicURL = "http://localhost:8080"
-	}
-	if cfg.PikoUpstreamURL == "" {
-		cfg.PikoUpstreamURL = "http://localhost:8001"
-	}
 	if cfg.AppURL == "" {
 		cfg.AppURL = "http://{name}.localhost:8000/"
 	}
-	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
-	cfg.PikoUpstreamURL = strings.TrimRight(cfg.PikoUpstreamURL, "/")
+	if cfg.MetricsPath == "" {
+		cfg.MetricsPath = strings.TrimSuffix(cfg.DBPath, ".db") + "-metrics.db"
+	}
 	db, err := openStore(cfg.DBPath)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{cfg: cfg, db: db, waits: newNotifier(), assign: make(chan struct{}, 1)}, nil
+	ms, err := openMetrics(cfg.MetricsPath)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Server{cfg: cfg, db: db, metrics: ms, waits: newNotifier(), assign: make(chan struct{}, 1)}, nil
+}
+
+func (s *Server) Close() {
+	s.metrics.Close()
+	s.db.Close()
 }
 
 func (s *Server) Run() error {
@@ -100,36 +93,29 @@ func (s *Server) Run() error {
 	}
 	go s.assignLoop()
 	go s.livenessLoop()
-	log.Printf("control plane (%s mode) listening on %s (%s)", s.cfg.Mode, s.cfg.Addr, network)
-	if !s.meshly() {
-		log.Printf("portal: %s/", s.cfg.PublicURL)
-	}
+	log.Printf("control plane listening on %s (%s)", s.cfg.Addr, network)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.Serve(ln)
 }
 
-// Handler serves the Agent API, the User API and, in Atrium, the portal.
+// Handler serves the Agent API, the admin API for the CLI, and the web app.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /agent/v1/sync", s.handleSync)
-	// User API: members run workloads and see the pool; only admins make keys and units.
+	// Admin API for the fyp CLI (admin token; the member token may run workloads).
 	mux.HandleFunc("GET /v1/info", s.member(s.handleInfo))
 	mux.HandleFunc("POST /v1/keys", s.admin(s.handleCreateKey))
 	mux.HandleFunc("GET /v1/machines", s.member(s.handleMachines))
+	mux.HandleFunc("DELETE /v1/machines/{id}", s.admin(s.handleRemoveMachine))
 	mux.HandleFunc("GET /v1/routes", s.member(s.handleRoutes))
 	mux.HandleFunc("POST /v1/workloads", s.member(s.handleCreateWorkload))
 	mux.HandleFunc("GET /v1/workloads", s.member(s.handleListWorkloads))
 	mux.HandleFunc("GET /v1/workloads/{name}", s.member(s.handleGetWorkload))
 	mux.HandleFunc("DELETE /v1/workloads/{name}", s.member(s.handleDeleteWorkload))
-	mux.HandleFunc("POST /v1/units", s.admin(s.atriumOnly(s.handleCreateUnits)))
-	mux.HandleFunc("GET /v1/units", s.admin(s.atriumOnly(s.handleListUnits)))
-	mux.HandleFunc("POST /v1/units/{id}/assign", s.admin(s.atriumOnly(s.handleAssignUnit)))
-	mux.HandleFunc("POST /v1/units/{id}/revoke", s.admin(s.atriumOnly(s.handleRevokeUnit)))
-	if !s.meshly() {
-		s.portalRoutes(mux)
-	}
+	mux.HandleFunc("POST /v1/users/admin", s.admin(s.handleMakeAdmin))
+	s.webRoutes(mux)
 	return mux
 }
 
@@ -171,7 +157,7 @@ func (s *Server) member(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]string{"mode": s.cfg.Mode})
+	writeJSON(w, 200, map[string]string{"mode": proto.ModeMeshly})
 }
 
 // --- sync: status in, full desired state out, held up to cfg.Hold.
@@ -183,7 +169,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req proto.SyncRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "bad sync body")
 		return
 	}
@@ -194,6 +180,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	s.metrics.add(machineID, req.Samples)
 	var version int64
 	s.db.QueryRow(`SELECT version FROM machines WHERE id = ?`, machineID).Scan(&version)
 	if version == req.HaveVersion && !req.Leaving {
@@ -212,6 +199,13 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// A workload that failed on failMachines different machines, or in failAttempts
+// attempts, is broken itself, not the laptops it ran on.
+const (
+	failMachines = 2
+	failAttempts = 3
+)
+
 // applySync records the check-in and the agent's view of its instances. A report
 // about an instance that is no longer active (lost, stopped, an older attempt)
 // is ignored, so a late result can never count twice.
@@ -222,14 +216,17 @@ func (s *Server) applySync(machineID string, req *proto.SyncRequest) error {
 	}
 	defer tx.Rollback()
 	now := nowMS()
-	wasOffline, err := recordCheckIn(tx, machineID, req, now)
+	prev, moved, err := recordCheckIn(tx, machineID, req, now)
 	if err != nil {
 		return err
 	}
-	if wasOffline {
+	switch {
+	case moved:
+		log.Printf("registry: %s is unhealthy (%s): its work moves elsewhere", machineID, req.RuntimeError)
+	case prev == "offline" || prev == "unhealthy":
 		log.Printf("registry: %s is back online", machineID)
 	}
-	changed := false
+	changed := moved
 	for _, rep := range req.Instances {
 		var state, wid, kind, wname string
 		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name FROM instances i JOIN workloads w ON w.id = i.workload_id
@@ -240,14 +237,18 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 		switch rep.State {
 		case proto.StateStarting, proto.StateRunning:
 			if rep.State != state {
-				tx.Exec(`UPDATE instances SET state = ?, updated_at = ? WHERE id = ?`, rep.State, now, rep.ID)
+				tx.Exec(`UPDATE instances SET state = ?, updated_at = ?,
+  started_at = CASE WHEN ? = 'running' AND started_at = 0 THEN ? ELSE started_at END WHERE id = ?`, rep.State, now, rep.State, now, rep.ID)
 				if kind == proto.KindJob && rep.State == proto.StateRunning {
 					tx.Exec(`UPDATE workloads SET state = 'running' WHERE id = ? AND state = 'queued'`, wid)
 				}
 			}
+			if rep.Output != "" { // a running service's recent log lines
+				tx.Exec(`UPDATE instances SET output = ? WHERE id = ?`, rep.Output, rep.ID)
+			}
 		case proto.StateExited:
-			tx.Exec(`UPDATE instances SET state = 'exited', exit_code = ?, output = ?, updated_at = ? WHERE id = ?`,
-				rep.ExitCode, rep.Output, now, rep.ID)
+			tx.Exec(`UPDATE instances SET state = 'exited', exit_code = ?, output = ?, updated_at = ?, `+endInstance+` WHERE id = ?`,
+				rep.ExitCode, rep.Output, now, now, rep.ID)
 			result := "done"
 			if rep.ExitCode == nil || *rep.ExitCode != 0 {
 				result = "failed"
@@ -256,13 +257,27 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			log.Printf("job %s %s (exit code %v) on %s", wname, result, codeOf(rep.ExitCode), machineID)
 			changed = true
 		case proto.StateFailed:
-			tx.Exec(`UPDATE instances SET state = 'failed', error = ?, output = ?, updated_at = ? WHERE id = ?`, rep.Error, rep.Output, now, rep.ID)
-			tx.Exec(`UPDATE workloads SET state = 'failed' WHERE id = ?`, wid)
-			log.Printf("%s failed on %s: %s", wname, machineID, rep.Error)
+			tx.Exec(`UPDATE instances SET state = 'failed', error = ?, output = ?, updated_at = ?, `+endInstance+` WHERE id = ?`,
+				rep.Error, rep.Output, now, now, rep.ID)
+			// One failure may be the laptop's fault: try another laptop. Failing on
+			// several laptops, or again and again, means the workload itself is broken.
+			var machines, attempts int
+			tx.QueryRow(`SELECT COUNT(DISTINCT machine_id), COALESCE(MAX(attempt), 0) FROM instances WHERE workload_id = ? AND state = 'failed'`, wid).
+				Scan(&machines, &attempts)
+			switch {
+			case machines >= failMachines || attempts >= failAttempts:
+				tx.Exec(`UPDATE workloads SET state = 'failed' WHERE id = ?`, wid)
+				log.Printf("%s failed on %s: %s (failed on %d machine(s), %d attempt(s): giving up)", wname, machineID, rep.Error, machines, attempts)
+			case kind == proto.KindJob:
+				tx.Exec(`UPDATE workloads SET state = 'queued' WHERE id = ? AND state IN ('queued','running')`, wid)
+				log.Printf("%s failed on %s: %s (will try another machine)", wname, machineID, rep.Error)
+			default:
+				log.Printf("%s failed on %s: %s (will try another machine)", wname, machineID, rep.Error)
+			}
 			changed = true
 		case proto.StateEvicted:
 			// The owner needed the memory: same as a lost instance, but immediate.
-			tx.Exec(`UPDATE instances SET state = 'evicted', error = ?, updated_at = ? WHERE id = ?`, rep.Error, now, rep.ID)
+			tx.Exec(`UPDATE instances SET state = 'evicted', error = ?, updated_at = ?, `+endInstance+` WHERE id = ?`, rep.Error, now, now, rep.ID)
 			if kind == proto.KindJob {
 				tx.Exec(`UPDATE workloads SET state = 'queued' WHERE id = ? AND state IN ('queued','running')`, wid)
 			}
@@ -274,7 +289,9 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 		if err := markLost(tx, machineID, "lost", now); err != nil {
 			return err
 		}
-		tx.Exec(`UPDATE machines SET status = 'offline' WHERE id = ?`, machineID)
+		if err := setStatus(tx, machineID, "offline", now); err != nil {
+			return err
+		}
 		log.Printf("registry: %s is leaving: offline now, its work moves at once", machineID)
 		changed = true
 	}
@@ -308,16 +325,13 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 // passed to `podman run` right after its options, where "-x" would be an option.
 var imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
 
-// workloadOrigin says who asked for a workload through the portal (empty for the CLI).
-type workloadOrigin struct{ orgID, app, createdBy string }
-
 func (s *Server) handleCreateWorkload(w http.ResponseWriter, r *http.Request) {
 	var req proto.WorkloadRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, 400, "bad body")
 		return
 	}
-	v, code, err := s.createWorkload(req, workloadOrigin{})
+	v, code, err := s.createWorkload(req, "", "")
 	if err != nil {
 		fail(w, code, err.Error())
 		return
@@ -326,11 +340,12 @@ func (s *Server) handleCreateWorkload(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkload validates and saves a workload, then wakes the assigner. On
-// failure it returns the HTTP status that fits the error.
-func (s *Server) createWorkload(req proto.WorkloadRequest, o workloadOrigin) (proto.WorkloadView, int, error) {
+// failure it returns the HTTP status that fits the error. createdBy is the
+// consumer's account (empty for the CLI); size is the preset they picked.
+func (s *Server) createWorkload(req proto.WorkloadRequest, createdBy, size string) (proto.WorkloadView, int, error) {
 	switch {
 	case !nameRe.MatchString(req.Name):
-		return proto.WorkloadView{}, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the Piko endpoint)")
+		return proto.WorkloadView{}, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the app's address)")
 	case req.Image == "":
 		return proto.WorkloadView{}, 400, errors.New("image is required")
 	case !imageRe.MatchString(req.Image):
@@ -359,12 +374,12 @@ func (s *Server) createWorkload(req proto.WorkloadRequest, o workloadOrigin) (pr
 	if req.Kind == proto.KindJob {
 		state = "queued"
 	}
-	_, err := s.db.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,cpu_milli,mem_mb,replicas,retries,owner,state,created_at,org_id,app,created_by)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID("w"), req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd),
-		req.CPUMilli, req.MemMB, req.Replicas, req.Retries, req.Owner, state, nowMS(), o.orgID, o.app, o.createdBy)
+	_, err := s.db.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,cpu_milli,mem_mb,replicas,retries,owner,state,created_at,created_by,size)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID("w"), req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd),
+		req.CPUMilli, req.MemMB, req.Replicas, req.Retries, req.Owner, state, nowMS(), createdBy, size)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return proto.WorkloadView{}, 409, errors.New("a workload with that name already exists")
+			return proto.WorkloadView{}, 409, errors.New("that name is taken: pick another")
 		}
 		return proto.WorkloadView{}, 500, err
 	}
@@ -389,8 +404,8 @@ func (s *Server) workloadView(name string) (proto.WorkloadView, error) {
 	if v.Kind == proto.KindService {
 		v.URL = s.appURL(v.Name)
 	}
-	rows, err := s.db.Query(`SELECT i.id, m.name, i.unit_id, i.attempt, i.state, i.exit_code, i.output, i.error, i.updated_at
-FROM instances i JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at`, v.ID)
+	rows, err := s.db.Query(`SELECT i.id, COALESCE(m.name, i.machine_id), i.attempt, i.state, i.exit_code, i.output, i.error, i.updated_at
+FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at`, v.ID)
 	if err != nil {
 		return v, err
 	}
@@ -399,7 +414,7 @@ FROM instances i JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? 
 	for rows.Next() {
 		var i proto.InstanceView
 		var code sql.NullInt64
-		rows.Scan(&i.ID, &i.Machine, &i.Unit, &i.Attempt, &i.State, &code, &i.Output, &i.Error, &i.Updated)
+		rows.Scan(&i.ID, &i.Machine, &i.Attempt, &i.State, &code, &i.Output, &i.Error, &i.Updated)
 		if code.Valid {
 			c := int(code.Int64)
 			i.ExitCode = &c
@@ -460,7 +475,7 @@ func (s *Server) removeWorkload(name string) (int, error) {
 	}
 	rows.Close()
 	now := nowMS()
-	tx.Exec(`UPDATE instances SET state = 'stopped', updated_at = ? WHERE workload_id = ? AND state IN `+active, now, id)
+	tx.Exec(`UPDATE instances SET state = 'stopped', updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, id)
 	// Free the name for reuse; the row stays for history.
 	tx.Exec(`UPDATE workloads SET state = 'removed', name = name || '~' || ? WHERE id = ?`, now, id)
 	for _, m := range machines {

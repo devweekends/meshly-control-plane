@@ -9,9 +9,9 @@ import (
 	"fyp/internal/proto"
 )
 
-// Assigner (the MVP scheduler): decides which machine, and in Atrium which unit,
-// gets each instance. It runs on every change and every 5 s. Later strategies
-// (bin packing, Meshly's availability-aware scoring) replace findMeshlyMachine.
+// Assigner (the MVP scheduler): decides which machine gets each instance. It
+// runs on every change and every 5 s. Later strategies (bin packing,
+// availability-aware scoring) replace findMachine.
 
 type workloadRow struct {
 	id, name, kind, state, owner string
@@ -88,12 +88,7 @@ func (s *Server) placeOne(w workloadRow) bool {
 		return false
 	}
 
-	var p placement
-	if s.meshly() {
-		p, err = findMeshlyMachine(tx, w.id, w.cpu, w.mem)
-	} else {
-		p, err = findAtriumUnit(tx, w.id, w.owner)
-	}
+	p, err := findMachine(tx, w.id, w.cpu, w.mem)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false // no room right now; tried again on the next change or tick
 	} else if err != nil {
@@ -102,19 +97,15 @@ func (s *Server) placeOne(w workloadRow) bool {
 	}
 
 	id, now := newID("i"), nowMS()
-	if _, err := tx.Exec(`INSERT INTO instances(id, workload_id, machine_id, unit_id, attempt, state, created_at, updated_at)
-VALUES(?, ?, ?, ?, ?, 'assigned', ?, ?)`, id, w.id, p.machineID, p.unitID, attempts+1, now, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO instances(id, workload_id, machine_id, attempt, state, created_at, updated_at)
+VALUES(?, ?, ?, ?, 'assigned', ?, ?)`, id, w.id, p.machineID, attempts+1, now, now); err != nil {
 		log.Printf("assigner: %v", err)
 		return false
 	}
 	if bumpVersion(tx, p.machineID) != nil || tx.Commit() != nil {
 		return false
 	}
-	where := p.machineID
-	if p.unitID != "" {
-		where += " in " + p.unitID
-	}
-	log.Printf("assigner: %s attempt %d (%s) -> %s", w.name, attempts+1, id, where)
+	log.Printf("assigner: %s attempt %d (%s) -> %s", w.name, attempts+1, id, p.machineID)
 	s.waits.wake(p.machineID)
 	return true
 }

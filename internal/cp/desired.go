@@ -16,13 +16,10 @@ func bumpVersion(tx *sql.Tx, machineID string) error {
 }
 
 func desiredInstances(db *sql.DB, machineID string) ([]proto.InstanceSpec, error) {
-	// In Atrium an instance takes its unit's size; in Meshly the workload's request.
 	rows, err := db.Query(`
-SELECT i.id, w.name, w.kind, w.image, w.cmd, w.port,
-  COALESCE(u.cpu_milli, w.cpu_milli), COALESCE(u.mem_mb, w.mem_mb), i.attempt, i.unit_id
+SELECT i.id, w.name, w.kind, w.image, w.cmd, w.port, w.cpu_milli, w.mem_mb, i.attempt, w.created_by
 FROM instances i
 JOIN workloads w ON w.id = i.workload_id
-LEFT JOIN units u ON u.id = i.unit_id
 WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, machineID)
 	if err != nil {
 		return nil, err
@@ -32,7 +29,7 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, machine
 	for rows.Next() {
 		var s proto.InstanceSpec
 		var cmd string
-		if err := rows.Scan(&s.ID, &s.Workload, &s.Kind, &s.Image, &cmd, &s.Port, &s.CPUMilli, &s.MemMB, &s.Attempt, &s.Unit); err != nil {
+		if err := rows.Scan(&s.ID, &s.Workload, &s.Kind, &s.Image, &cmd, &s.Port, &s.CPUMilli, &s.MemMB, &s.Attempt, &s.Owner); err != nil {
 			return nil, err
 		}
 		s.Cmd = decodeCmd(cmd)
@@ -45,7 +42,7 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, machine
 }
 
 func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
-	resp := proto.SyncResponse{Mode: s.cfg.Mode}
+	resp := proto.SyncResponse{Mode: proto.ModeMeshly}
 	if err := s.db.QueryRow(`SELECT version FROM machines WHERE id = ?`, machineID).Scan(&resp.Version); err != nil {
 		return resp, err
 	}

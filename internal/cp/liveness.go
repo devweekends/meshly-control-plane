@@ -15,8 +15,15 @@ func (s *Server) livenessLoop() {
 	for range t.C {
 		now := nowMS()
 		for _, id := range s.ids(`SELECT id FROM machines WHERE status = 'online' AND last_seen < ?`, now-s.cfg.OfflineAfter.Milliseconds()) {
-			s.db.Exec(`UPDATE machines SET status = 'offline' WHERE id = ?`, id)
-			log.Printf("liveness: %s offline, no sync for %s", id, s.cfg.OfflineAfter)
+			tx, err := s.db.Begin()
+			if err != nil {
+				continue
+			}
+			if setStatus(tx, id, "offline", now) == nil && tx.Commit() == nil {
+				log.Printf("liveness: %s offline, no sync for %s", id, s.cfg.OfflineAfter)
+			} else {
+				tx.Rollback()
+			}
 		}
 		for _, id := range s.ids(`SELECT DISTINCT m.id FROM machines m JOIN instances i ON i.machine_id = m.id
 WHERE m.status = 'offline' AND m.last_seen < ? AND i.state IN `+active, now-s.cfg.LostAfter.Milliseconds()) {
@@ -31,6 +38,31 @@ WHERE m.status = 'offline' AND m.last_seen < ? AND i.state IN `+active, now-s.cf
 				tx.Rollback()
 			}
 		}
+	}
+}
+
+// setStatus moves a machine between online, offline, unhealthy and removed,
+// and keeps its pool time: only time spent online, able to take work, counts.
+func setStatus(tx *sql.Tx, machineID, status string, now int64) error {
+	var prev string
+	var since int64
+	if err := tx.QueryRow(`SELECT status, online_since FROM machines WHERE id = ?`, machineID).Scan(&prev, &since); err != nil {
+		return err
+	}
+	if prev == status {
+		return nil
+	}
+	switch {
+	case status == "online":
+		_, err := tx.Exec(`UPDATE machines SET status = 'online', online_since = ? WHERE id = ?`, now, machineID)
+		return err
+	case prev == "online" && since > 0:
+		_, err := tx.Exec(`UPDATE machines SET status = ?, pool_ms = pool_ms + ?, online_since = 0 WHERE id = ?`,
+			status, max(0, now-since), machineID)
+		return err
+	default:
+		_, err := tx.Exec(`UPDATE machines SET status = ?, online_since = 0 WHERE id = ?`, status, machineID)
+		return err
 	}
 }
 
@@ -57,6 +89,7 @@ WHERE kind = 'job' AND state IN ('queued','running')
 AND id IN (SELECT workload_id FROM instances WHERE machine_id = ? AND state IN `+active+`)`, machineID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE instances SET state = ?, updated_at = ? WHERE machine_id = ? AND state IN `+active, state, now, machineID)
+	_, err := tx.Exec(`UPDATE instances SET state = ?, updated_at = ?, `+endInstance+` WHERE machine_id = ? AND state IN `+active,
+		state, now, now, machineID)
 	return err
 }

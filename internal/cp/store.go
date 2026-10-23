@@ -13,65 +13,58 @@ import (
 )
 
 // Database: the single source of truth behind every module. SQLite for the MVP;
-// the SQL is plain enough to move to PostgreSQL.
+// the SQL is plain enough to move to PostgreSQL. Metrics live in their own file
+// (metrics.go), so a stream of readings never slows down scheduling.
 const schema = `
 CREATE TABLE IF NOT EXISTS keys(
-  key TEXT PRIMARY KEY, uses_left INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+  key TEXT PRIMARY KEY, uses_left INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS machines(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL,
   cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL,
   host_free_cpu INTEGER NOT NULL DEFAULT 0, host_free_mem INTEGER NOT NULL DEFAULT 0,
   host_busy_pct REAL NOT NULL DEFAULT 0, host_mem_total INTEGER NOT NULL DEFAULT 0, host_mem_avail INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL, last_seen INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS units(
-  id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL,
-  owner TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+  dev_busy_pct REAL NOT NULL DEFAULT 0, dev_mem_total INTEGER NOT NULL DEFAULT 0, dev_mem_avail INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL, runtime_error TEXT NOT NULL DEFAULT '',
+  last_seen INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT '', online_since INTEGER NOT NULL DEFAULT 0, pool_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS workloads(
   id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, image TEXT NOT NULL,
   port INTEGER NOT NULL, cmd TEXT NOT NULL, cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL,
   replicas INTEGER NOT NULL, retries INTEGER NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL,
-  created_at INTEGER NOT NULL);
+  created_at INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS instances(
-  id TEXT PRIMARY KEY, workload_id TEXT NOT NULL, machine_id TEXT NOT NULL, unit_id TEXT NOT NULL DEFAULT '',
+  id TEXT PRIMARY KEY, workload_id TEXT NOT NULL, machine_id TEXT NOT NULL,
   attempt INTEGER NOT NULL, state TEXT NOT NULL, exit_code INTEGER,
   output TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  started_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS instances_machine ON instances(machine_id, state);
 CREATE INDEX IF NOT EXISTS instances_workload ON instances(workload_id, state);
-CREATE INDEX IF NOT EXISTS instances_unit ON instances(unit_id, state);
-CREATE TABLE IF NOT EXISTS heartbeats(
-  machine_id TEXT NOT NULL, at INTEGER NOT NULL, cpu_busy_pct REAL NOT NULL, mem_avail_mb INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass_hash TEXT NOT NULL,
-  created_at INTEGER NOT NULL);
+  created_at INTEGER NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS orgs(
-  id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
-  unit_cpu INTEGER NOT NULL, unit_mem INTEGER NOT NULL, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS members(
-  org_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL,
-  PRIMARY KEY(org_id, user_id));
-CREATE TABLE IF NOT EXISTS invites(
-  id TEXT PRIMARY KEY, org_id TEXT NOT NULL, email TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
-  invited_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 `
 
-// addedColumns came with the organization portal. ALTER TABLE adds them to
-// databases created before it, so existing machines and workloads keep working.
+// addedColumns brings databases made by older builds up to the schema above:
+// ALTER TABLE adds what is missing, so existing machines and workloads keep working.
 var addedColumns = []struct{ table, column, decl string }{
-	{"keys", "org_id", "TEXT NOT NULL DEFAULT ''"},
-	{"machines", "org_id", "TEXT NOT NULL DEFAULT ''"},
-	{"workloads", "org_id", "TEXT NOT NULL DEFAULT ''"},
-	{"workloads", "app", "TEXT NOT NULL DEFAULT ''"},
+	{"keys", "owner_id", "TEXT NOT NULL DEFAULT ''"},
+	{"machines", "dev_busy_pct", "REAL NOT NULL DEFAULT 0"},
+	{"machines", "dev_mem_total", "INTEGER NOT NULL DEFAULT 0"},
+	{"machines", "dev_mem_avail", "INTEGER NOT NULL DEFAULT 0"},
+	{"machines", "runtime_error", "TEXT NOT NULL DEFAULT ''"},
+	{"machines", "owner_id", "TEXT NOT NULL DEFAULT ''"},
+	{"machines", "online_since", "INTEGER NOT NULL DEFAULT 0"},
+	{"machines", "pool_ms", "INTEGER NOT NULL DEFAULT 0"},
 	{"workloads", "created_by", "TEXT NOT NULL DEFAULT ''"},
+	{"workloads", "size", "TEXT NOT NULL DEFAULT ''"},
+	{"instances", "started_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"instances", "ended_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"users", "is_admin", "INTEGER NOT NULL DEFAULT 0"},
 }
-
-const orgIndexes = `
-CREATE INDEX IF NOT EXISTS machines_org ON machines(org_id);
-CREATE INDEX IF NOT EXISTS workloads_org ON workloads(org_id, state);
-`
 
 // active instance states hold capacity and are part of a machine's desired state.
 const active = `('assigned','starting','running')`
@@ -96,11 +89,12 @@ func openStore(path string) (*sql.DB, error) {
 			}
 		}
 	}
-	if _, err := db.Exec(orgIndexes); err != nil {
-		return nil, fmt.Errorf("schema: %w", err)
-	}
 	return db, nil
 }
+
+// endInstance closes an instance's usage record: from the moment it started
+// running until now. Usage (and so credits) comes from these two times.
+const endInstance = `ended_at = CASE WHEN started_at > 0 AND ended_at = 0 THEN ? ELSE ended_at END`
 
 func newID(prefix string) string {
 	b := make([]byte, 4)

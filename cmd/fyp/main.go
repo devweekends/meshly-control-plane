@@ -1,5 +1,5 @@
-// fyp is the command-line tool for admins and members: enrollment keys,
-// machines, units (Atrium), services, jobs and their results.
+// fyp is the command-line tool for Meshly's admins: enrollment keys, laptops,
+// accounts, services, jobs and their results.
 package main
 
 import (
@@ -39,9 +39,11 @@ func fileOr(path, d string) string {
 
 const usage = `usage: fyp <command> [flags]
 
-  key create [-uses 5] [-ttl 24]       create an enrollment key for machines
-  machines                             list machines, their state and free capacity
-  routes                               list public endpoints and the machines serving them
+  key create [-uses 5] [-ttl 24]       create an enrollment key for laptops
+  machines                             list laptops, their state and free capacity
+  machine rm ID|NAME                   take a laptop out of the pool for good
+  routes                               list public endpoints and the laptops serving them
+  user admin EMAIL [-off]              let a person see every laptop and app (or stop it)
 
   deploy NAME -image IMG -port P [-cpu 500] [-mem 256] [-replicas 1] [-owner admin]
                                        run a service, reachable through Piko as endpoint NAME
@@ -50,13 +52,6 @@ const usage = `usage: fyp <command> [flags]
   ls                                   list workloads and their instances
   result NAME                          show a job's attempts, exit code and output
   rm NAME                              remove a workload
-
-  Atrium only (servers are cut into units; Meshly has no units):
-  unit split MACHINE -count N [-owner O]      cut what is left of a machine into N equal units
-  unit create MACHINE -cpu M -mem MB [-owner O]
-  units                                       list units, owners and what runs in them
-  unit assign UNIT -owner O                   give a unit to an owner
-  unit revoke UNIT                            take it back: what runs in it stops
 
 environment: FYP_CP (default http://localhost:8080), FYP_ADMIN_TOKEN`
 
@@ -84,10 +79,10 @@ func main() {
 		err = resultCmd(args)
 	case "rm":
 		err = rmCmd(args)
-	case "unit":
-		err = unitCmd(args)
-	case "units":
-		err = unitsCmd()
+	case "machine":
+		err = machineCmd(args)
+	case "user":
+		err = userCmd(args)
 	default:
 		fmt.Println(usage)
 		os.Exit(2)
@@ -151,12 +146,47 @@ func machinesCmd() error {
 		return err
 	}
 	w := table()
-	fmt.Fprintln(w, "ID\tNAME\tSTATUS\tCPU FREE/OFFER\tMEM FREE/OFFER\tHOST CPU BUSY\tHOST MEM AVAIL\tUNITS\tLAST SYNC")
+	fmt.Fprintln(w, "ID\tNAME\tSTATUS\tPROVIDER\tCPU FREE/OFFER\tMEM FREE/OFFER\tHOST CPU BUSY\tHOST MEM AVAIL\tRUNNING\tLAST SYNC")
 	for _, m := range ms {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d/%d m\t%d/%d MB\t%.0f%%\t%d MB\t%d\t%s\n", m.ID, m.Name, m.Status,
-			m.FreeCPUMilli, m.CPUMilli, m.FreeMemMB, m.MemMB, m.Host.CPUBusyPct, m.Host.MemAvailMB, m.Units, ago(m.LastSeen))
+		provider := m.Provider
+		if provider == "" {
+			provider = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d m\t%d/%d MB\t%.0f%%\t%d MB\t%d\t%s\n", m.ID, m.Name, m.Status, provider,
+			m.FreeCPUMilli, m.CPUMilli, m.FreeMemMB, m.MemMB, m.Host.CPUBusyPct, m.Host.MemAvailMB, m.Running, ago(m.LastSeen))
 	}
 	return w.Flush()
+}
+
+func machineCmd(args []string) error {
+	if len(args) != 2 || args[0] != "rm" {
+		return fmt.Errorf("usage: fyp machine rm ID|NAME")
+	}
+	var out map[string]string
+	if err := call("DELETE", "/v1/machines/"+args[1], nil, &out); err != nil {
+		return err
+	}
+	fmt.Printf("%s removed from the pool: its token no longer works and its work moves elsewhere\n", out["removed"])
+	return nil
+}
+
+func userCmd(args []string) error {
+	if len(args) < 2 || args[0] != "admin" {
+		return fmt.Errorf("usage: fyp user admin EMAIL [-off]")
+	}
+	fs := flag.NewFlagSet("user admin", flag.ExitOnError)
+	off := fs.Bool("off", false, "take admin rights away")
+	fs.Parse(args[2:])
+	admin := !*off
+	if err := call("POST", "/v1/users/admin", map[string]any{"email": args[1], "admin": admin}, nil); err != nil {
+		return err
+	}
+	if admin {
+		fmt.Printf("%s is now an admin: they see every laptop and app on the web app\n", args[1])
+	} else {
+		fmt.Printf("%s is no longer an admin\n", args[1])
+	}
+	return nil
 }
 
 func routesCmd() error {
@@ -181,11 +211,11 @@ func workloadCmd(kind string, args []string) error {
 	fs := flag.NewFlagSet(verb, flag.ExitOnError)
 	image := fs.String("image", "", "container image")
 	port := fs.Int("port", 0, "container port to expose (services)")
-	cpu := fs.Int("cpu", 500, "millicores (Meshly; in Atrium the unit sets the size)")
-	mem := fs.Int("mem", 256, "MB (Meshly; in Atrium the unit sets the size)")
-	replicas := fs.Int("replicas", 1, "copies on different machines (services)")
-	retries := fs.Int("retries", 2, "re-runs if its machine is lost (jobs)")
-	owner := fs.String("owner", "admin", "whose units it may use (Atrium)")
+	cpu := fs.Int("cpu", 500, "millicores (1000 = one core)")
+	mem := fs.Int("mem", 256, "MB")
+	replicas := fs.Int("replicas", 1, "copies on different laptops (services)")
+	retries := fs.Int("retries", 2, "re-runs if its laptop is lost (jobs)")
+	owner := fs.String("owner", "admin", "who asked for it, shown in listings")
 	fs.Parse(args[1:])
 	req := proto.WorkloadRequest{Name: name, Kind: kind, Image: *image, Port: *port, Cmd: fs.Args(),
 		CPUMilli: *cpu, MemMB: *mem, Replicas: *replicas, Retries: *retries, Owner: *owner}
@@ -215,11 +245,7 @@ func lsCmd() error {
 	for _, v := range ws {
 		var is []string
 		for _, i := range v.Instances {
-			s := fmt.Sprintf("%s: %s #%d", i.Machine, i.State, i.Attempt)
-			if i.Unit != "" {
-				s += " in " + i.Unit
-			}
-			is = append(is, s)
+			is = append(is, fmt.Sprintf("%s: %s #%d", i.Machine, i.State, i.Attempt))
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Kind, v.State, v.Owner, v.Image, strings.Join(is, ", "))
 	}
@@ -263,60 +289,4 @@ func rmCmd(args []string) error {
 	}
 	fmt.Println("removed", args[0])
 	return nil
-}
-
-func unitCmd(args []string) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: fyp unit split|create MACHINE ... | fyp unit assign|revoke UNIT ...")
-	}
-	sub, target := args[0], args[1]
-	fs := flag.NewFlagSet("unit "+sub, flag.ExitOnError)
-	count := fs.Int("count", 0, "split into this many equal units")
-	cpu := fs.Int("cpu", 0, "millicores per unit")
-	mem := fs.Int("mem", 0, "MB per unit")
-	owner := fs.String("owner", "", "owner of the unit(s)")
-	fs.Parse(args[2:])
-	switch sub {
-	case "split", "create":
-		req := proto.UnitRequest{Machine: target, Owner: *owner, CPUMilli: *cpu, MemMB: *mem}
-		if sub == "split" {
-			if *count <= 0 {
-				return fmt.Errorf("split needs -count N")
-			}
-			req.Count = *count
-		}
-		var us []proto.UnitView
-		if err := call("POST", "/v1/units", req, &us); err != nil {
-			return err
-		}
-		for _, u := range us {
-			fmt.Printf("%s: %d mCPU, %d MB, owner %q\n", u.ID, u.CPUMilli, u.MemMB, u.Owner)
-		}
-	case "assign":
-		if err := call("POST", "/v1/units/"+target+"/assign", proto.UnitAssign{Owner: *owner}, nil); err != nil {
-			return err
-		}
-		fmt.Printf("%s now belongs to %s\n", target, *owner)
-	case "revoke":
-		if err := call("POST", "/v1/units/"+target+"/revoke", nil, nil); err != nil {
-			return err
-		}
-		fmt.Printf("%s revoked: whatever ran in it is stopped\n", target)
-	default:
-		return fmt.Errorf("unknown unit command %q", sub)
-	}
-	return nil
-}
-
-func unitsCmd() error {
-	var us []proto.UnitView
-	if err := call("GET", "/v1/units", nil, &us); err != nil {
-		return err
-	}
-	w := table()
-	fmt.Fprintln(w, "UNIT\tMACHINE\tSIZE\tOWNER\tRUNNING")
-	for _, u := range us {
-		fmt.Fprintf(w, "%s\t%s\t%d mCPU, %d MB\t%s\t%s\n", u.ID, u.Machine, u.CPUMilli, u.MemMB, u.Owner, u.Workload)
-	}
-	return w.Flush()
 }
