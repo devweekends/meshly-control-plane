@@ -5,19 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"fyp/internal/proto"
 )
 
-// Machine registry: every laptop that joined, who provides it, what it offers,
-// whether it is alive and healthy, and what its host reporter last measured.
+// Machine registry: every machine that joined (a provider's laptop or an
+// organization's server), who provides it, what it offers, whether it is alive
+// and healthy, and what its host reporter last measured.
 
 func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	var req proto.KeyRequest
 	json.NewDecoder(r.Body).Decode(&req)
-	k, err := s.createKey("", req.Uses, req.TTLHours)
+	k, err := s.createKey("", "", "", req.Uses, time.Duration(max(req.TTLHours, 0))*time.Hour)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -25,18 +28,35 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, k)
 }
 
-// createKey makes an enrollment key. A key made for a provider (ownerID set)
-// makes every laptop that joins with it theirs.
-func (s *Server) createKey(ownerID string, uses, ttlHours int) (proto.KeyResponse, error) {
+// createKey makes an enrollment key. A key made for a capacity promise makes
+// the machine that joins with it that promise's machine, owned by its provider
+// and in its organization (or the community cloud).
+func (s *Server) createKey(ownerID, orgID, capacityID string, uses int, ttl time.Duration) (proto.KeyResponse, error) {
 	if uses <= 0 {
 		uses = 5
 	}
-	if ttlHours <= 0 {
-		ttlHours = 24
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
 	}
-	k := proto.KeyResponse{Key: "ek_" + newSecret()[:20], ExpiresAt: time.Now().Add(time.Duration(ttlHours) * time.Hour).UnixMilli()}
-	_, err := s.db.Exec(`INSERT INTO keys(key, uses_left, expires_at, owner_id) VALUES(?,?,?,?)`, k.Key, uses, k.ExpiresAt, ownerID)
+	k := proto.KeyResponse{Key: "ek_" + newSecret()[:20], ExpiresAt: time.Now().Add(ttl).UnixMilli()}
+	_, err := s.db.Exec(`INSERT INTO keys(key, uses_left, expires_at, owner_id, org_id, capacity_id) VALUES(?,?,?,?,?,?)`,
+		k.Key, uses, k.ExpiresAt, ownerID, nullStr(orgID), capacityID)
 	return k, err
+}
+
+// maxOffer is the most a machine may offer: its cores less a tenth, and its
+// memory less what its owner keeps (the larger of 512 MB and a tenth).
+func maxOffer(hwCPU, hwMem int) (int, int) {
+	return hwCPU - hwCPU/10, hwMem - max(512, hwMem/10)
+}
+
+// capOffer limits an offer to what the hardware can give, when it is known.
+func capOffer(cpu, mem, hwCPU, hwMem int) (int, int) {
+	if hwCPU > 0 && hwMem > 0 {
+		mc, mm := maxOffer(hwCPU, hwMem)
+		cpu, mem = min(cpu, max(mc, unitCPU)), min(mem, max(mm, unitMem))
+	}
+	return cpu, mem
 }
 
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +73,18 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var uses int
 	var exp int64
-	var ownerID string
-	err = tx.QueryRow(`SELECT uses_left, expires_at, owner_id FROM keys WHERE key = ?`, req.Key).Scan(&uses, &exp, &ownerID)
-	if errors.Is(err, sql.ErrNoRows) || uses <= 0 || exp < nowMS() {
+	var ownerID, capID string
+	var orgID sql.NullString
+	err = tx.QueryRow(`SELECT uses_left, expires_at, owner_id, org_id, capacity_id FROM keys WHERE key = ? FOR UPDATE`, req.Key).
+		Scan(&uses, &exp, &ownerID, &orgID, &capID)
+	// An organization's server key: any number of servers, until its admin
+	// replaces it. The server belongs to the organization, not to a person.
+	serverKey := false
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRow(`SELECT id FROM orgs WHERE server_key = ?`, req.Key).Scan(&orgID)
+		serverKey = err == nil
+	}
+	if errors.Is(err, sql.ErrNoRows) || (!serverKey && (uses <= 0 || exp < nowMS())) {
 		fail(w, http.StatusForbidden, "enrollment key is unknown, used up or expired")
 		return
 	} else if err != nil {
@@ -67,19 +96,59 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		req.Name = id
 	}
 	now := nowMS()
-	tx.Exec(`UPDATE keys SET uses_left = uses_left - 1 WHERE key = ?`, req.Key)
-	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,cpu_milli,mem_mb,host_free_cpu,host_free_mem,status,last_seen,version,created_at,owner_id,online_since)
-VALUES(?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(token), req.CPUMilli, req.MemMB, req.CPUMilli, req.MemMB, now, now, ownerID, now); err != nil {
+	cpu, mem := capOffer(req.CPUMilli, req.MemMB, req.HWCPUMilli, req.HWMemMB)
+	if !serverKey {
+		tx.Exec(`UPDATE keys SET uses_left = uses_left - 1 WHERE key = ?`, req.Key)
+	}
+	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,owner_id,org_id,os,public_ip,cpu_milli,mem_mb,hw_cpu_milli,hw_mem_mb,
+  host_free_cpu,host_free_mem,status,last_seen,version,created_at,online_since)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, clientIP(r),
+		cpu, mem, req.HWCPUMilli, req.HWMemMB, cpu, mem, now, now, now); err != nil {
 		fail(w, 500, err.Error())
 		return
+	}
+	// The machine fulfils its capacity promise. A key made without one (a
+	// server key, or the admin CLI's) still gets a promise, so every machine
+	// has a capacity status.
+	if capID != "" {
+		var old sql.NullString
+		tx.QueryRow(`SELECT machine_id FROM capacity WHERE id = ?`, capID).Scan(&old)
+		if old.Valid && old.String != "" {
+			// Joining again with a new key: the old machine leaves for good.
+			if err := retireMachine(tx, old.String, now); err != nil {
+				fail(w, 500, err.Error())
+				return
+			}
+		}
+		tx.Exec(`UPDATE capacity SET machine_id = ?, withdrawn_at = 0 WHERE id = ?`, id, capID)
+	} else {
+		tx.Exec(`INSERT INTO capacity(id,name,owner_id,org_id,machine_id,cpu_milli,mem_mb,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+			newID("c"), req.Name, ownerID, orgID, id, cpu, mem, now)
 	}
 	if err := tx.Commit(); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	log.Printf("machine %s (%s) enrolled: offers %d mCPU, %d MB, provider %q", id, req.Name, req.CPUMilli, req.MemMB, ownerID)
+	log.Printf("machine %s (%s, %s) enrolled: offers %d mCPU, %d MB, provider %q, org %q", id, req.Name, req.OS, cpu, mem, ownerID, orgID.String)
 	s.kickAssigner()
 	writeJSON(w, http.StatusOK, proto.EnrollResponse{MachineID: id, Token: token, Mode: proto.ModeMeshly})
+}
+
+// clientIP is the address a request came from. Behind nginx it is the first
+// address in X-Forwarded-For (or X-Real-IP). Copies of one app prefer machines
+// on different networks, so a house's power cut cannot take them all down.
+func clientIP(r *http.Request) string {
+	if f := r.Header.Get("X-Forwarded-For"); f != "" {
+		return strings.TrimSpace(strings.Split(f, ",")[0])
+	}
+	if ip := r.Header.Get("X-Real-IP"); ip != "" {
+		return ip
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func (s *Server) machineByToken(r *http.Request) (string, error) {
@@ -90,22 +159,27 @@ func (s *Server) machineByToken(r *http.Request) (string, error) {
 
 // recordCheckIn is run for every sync: last-seen time, host and device
 // measurements, the owner's current offer (it may have changed in the desktop
-// app), and health. A machine whose container runtime is broken is unhealthy:
-// it gets no new work and what it ran is moved at once (moved = true).
-func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, now int64) (prev string, moved bool, err error) {
+// app, and is capped by the hardware), and health. A machine whose container
+// runtime is broken is unhealthy: it gets no new work and what it ran is moved
+// at once (moved = true).
+func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip string, now int64) (prev string, moved bool, err error) {
 	h := req.Host
-	if err = tx.QueryRow(`SELECT status FROM machines WHERE id = ?`, machineID).Scan(&prev); err != nil {
+	if err = tx.QueryRow(`SELECT status FROM machines WHERE id = ? FOR UPDATE`, machineID).Scan(&prev); err != nil {
 		return
 	}
-	_, err = tx.Exec(`UPDATE machines SET last_seen = ?, runtime_error = ?,
+	_, err = tx.Exec(`UPDATE machines SET last_seen = ?, synced_at = ?, runtime_error = ?, public_ip = ?,
   host_free_cpu = ?, host_free_mem = ?, host_busy_pct = ?, host_mem_total = ?, host_mem_avail = ? WHERE id = ?`,
-		now, req.RuntimeError, h.FreeCPUMilli, h.FreeMemMB, h.CPUBusyPct, h.MemTotalMB, h.MemAvailMB, machineID)
+		now, now, req.RuntimeError, ip, h.FreeCPUMilli, h.FreeMemMB, h.CPUBusyPct, h.MemTotalMB, h.MemAvailMB, machineID)
+	if err == nil && h.HWCPUMilli > 0 && h.HWMemMB > 0 {
+		_, err = tx.Exec(`UPDATE machines SET hw_cpu_milli = ?, hw_mem_mb = ? WHERE id = ?`, h.HWCPUMilli, h.HWMemMB, machineID)
+	}
 	if err == nil && h.Device != nil {
 		_, err = tx.Exec(`UPDATE machines SET dev_busy_pct = ?, dev_mem_total = ?, dev_mem_avail = ? WHERE id = ?`,
 			h.Device.CPUBusyPct, h.Device.MemTotalMB, h.Device.MemAvailMB, machineID)
 	}
 	if err == nil && req.OfferCPUMilli > 0 && req.OfferMemMB > 0 {
-		_, err = tx.Exec(`UPDATE machines SET cpu_milli = ?, mem_mb = ? WHERE id = ?`, req.OfferCPUMilli, req.OfferMemMB, machineID)
+		cpu, mem := capOffer(req.OfferCPUMilli, req.OfferMemMB, h.HWCPUMilli, h.HWMemMB)
+		_, err = tx.Exec(`UPDATE machines SET cpu_milli = ?, mem_mb = ? WHERE id = ?`, cpu, mem, machineID)
 	}
 	if err != nil {
 		return
@@ -125,23 +199,28 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, now int
 }
 
 // machineQuery lists machines with what their instances reserve, so free
-// capacity can be worked out the same way the assigner does.
+// capacity can be worked out the same way the scheduler does.
 const machineQuery = `
 SELECT m.id, m.name, m.status, m.cpu_milli, m.mem_mb, m.last_seen, m.version,
   m.host_free_cpu, m.host_free_mem, m.host_busy_pct, m.host_mem_total, m.host_mem_avail,
   m.dev_busy_pct, m.dev_mem_total, m.dev_mem_avail, m.runtime_error,
   COALESCE((SELECT SUM(w.cpu_milli) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
   COALESCE((SELECT SUM(w.mem_mb) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
+  COALESCE((SELECT SUM(w.units) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
   (SELECT COUNT(*) FROM instances i WHERE i.machine_id = m.id AND i.state IN ` + active + `),
-  COALESCE(u.email, ''), m.owner_id, m.pool_ms, m.online_since
-FROM machines m LEFT JOIN users u ON u.id = m.owner_id
+  COALESCE(u.email, ''), m.owner_id, COALESCE(m.org_id, ''), COALESCE(o.name, ''), m.os, m.public_ip,
+  m.hw_cpu_milli, m.hw_mem_mb, m.pool_ms, m.online_since, m.synced_at, m.created_at
+FROM machines m LEFT JOIN users u ON u.id = m.owner_id LEFT JOIN orgs o ON o.id = m.org_id
 WHERE m.status != 'removed'`
 
 type machineRow struct {
 	proto.MachineView
-	ownerID     string
-	poolMS      int64
-	onlineSince int64
+	ownerID, orgID, orgName string
+	os, publicIP            string
+	hwCPU, hwMem            int
+	usedUnits               int
+	poolMS, onlineSince     int64
+	syncedAt, createdAt     int64
 }
 
 func scanMachines(rows *sql.Rows) []machineRow {
@@ -151,13 +230,18 @@ func scanMachines(rows *sql.Rows) []machineRow {
 		var m machineRow
 		var dev proto.DeviceReport
 		var usedCPU, usedMem int
-		rows.Scan(&m.ID, &m.Name, &m.Status, &m.CPUMilli, &m.MemMB, &m.LastSeen, &m.Version,
+		if err := rows.Scan(&m.ID, &m.Name, &m.Status, &m.CPUMilli, &m.MemMB, &m.LastSeen, &m.Version,
 			&m.Host.FreeCPUMilli, &m.Host.FreeMemMB, &m.Host.CPUBusyPct, &m.Host.MemTotalMB, &m.Host.MemAvailMB,
 			&dev.CPUBusyPct, &dev.MemTotalMB, &dev.MemAvailMB, &m.RuntimeError,
-			&usedCPU, &usedMem, &m.Running, &m.Provider, &m.ownerID, &m.poolMS, &m.onlineSince)
+			&usedCPU, &usedMem, &m.usedUnits, &m.Running, &m.Provider, &m.ownerID, &m.orgID, &m.orgName, &m.os, &m.publicIP,
+			&m.hwCPU, &m.hwMem, &m.poolMS, &m.onlineSince, &m.syncedAt, &m.createdAt); err != nil {
+			log.Printf("registry: %v", err)
+			continue
+		}
 		if dev.MemTotalMB > 0 {
 			m.Host.Device = &dev
 		}
+		m.Host.HWCPUMilli, m.Host.HWMemMB = m.hwCPU, m.hwMem
 		m.FreeCPUMilli = max(0, min(m.CPUMilli-usedCPU, m.Host.FreeCPUMilli))
 		m.FreeMemMB = max(0, min(m.MemMB-usedMem, m.Host.FreeMemMB))
 		out = append(out, m)
@@ -171,6 +255,16 @@ func (m machineRow) poolTime(now int64) int64 {
 		return m.poolMS + max(0, now-m.onlineSince)
 	}
 	return m.poolMS
+}
+
+// reliability is the share of its life a machine has spent online: the
+// scheduler prefers machines that are usually there.
+func (m machineRow) reliability(now int64) float64 {
+	life := now - m.createdAt
+	if life <= 0 {
+		return 1
+	}
+	return min(1, float64(m.poolTime(now))/float64(life))
 }
 
 func (s *Server) machines(where string, args ...any) ([]machineRow, error) {
@@ -194,8 +288,20 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// removeMachine takes a laptop out of the pool for good: its token stops
-// working and whatever ran on it moves elsewhere. The row stays for history.
+// retireMachine takes a machine out of the pool for good inside tx: its token
+// stops working and whatever ran on it moves elsewhere. The row stays for history.
+func retireMachine(tx *sql.Tx, id string, now int64) error {
+	if err := markLost(tx, id, "lost", now); err != nil {
+		return err
+	}
+	if err := setStatus(tx, id, "removed", now); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE machines SET token_hash = ? WHERE id = ?`, "removed-"+newSecret(), id)
+	return err
+}
+
+// removeMachine retires a machine named by id or name.
 func (s *Server) removeMachine(idOrName string) (string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -206,14 +312,7 @@ func (s *Server) removeMachine(idOrName string) (string, error) {
 	if err := tx.QueryRow(`SELECT id FROM machines WHERE (id = ? OR name = ?) AND status != 'removed' LIMIT 1`, idOrName, idOrName).Scan(&id); err != nil {
 		return "", errors.New("no such machine")
 	}
-	now := nowMS()
-	if err := markLost(tx, id, "lost", now); err != nil {
-		return "", err
-	}
-	if err := setStatus(tx, id, "removed", now); err != nil {
-		return "", err
-	}
-	if _, err := tx.Exec(`UPDATE machines SET token_hash = ? WHERE id = ?`, "removed-"+newSecret(), id); err != nil {
+	if err := retireMachine(tx, id, nowMS()); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {

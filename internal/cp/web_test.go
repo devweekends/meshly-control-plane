@@ -2,24 +2,72 @@ package cp
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"fyp/internal/proto"
 )
 
-// client is one person: the web app (cookie) or the desktop app (token).
+// Tests run against PostgreSQL: TEST_DATABASE_URL, or the local test container
+// (podman run -p 127.0.0.1:5433:5432 -e POSTGRES_USER=cc -e POSTGRES_PASSWORD=cc
+// postgres:16-alpine). Each test gets its own schema, dropped afterwards.
+func testDatabaseURL(t *testing.T) string {
+	t.Helper()
+	base := os.Getenv("TEST_DATABASE_URL")
+	if base == "" {
+		base = "postgres://cc:cc@127.0.0.1:5433/cc"
+	}
+	db, err := openPostgres(base)
+	if err == nil {
+		err = db.Ping()
+	}
+	if err != nil {
+		t.Skipf("no PostgreSQL for tests (%v)", err)
+	}
+	name := "t_" + strings.ReplaceAll(newID("s"), "-", "_")
+	if _, err := db.Exec(`CREATE SCHEMA ` + name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Exec(`DROP SCHEMA ` + name + ` CASCADE`); db.Close() })
+	sep := "?"
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
+	return base + sep + "search_path=" + name
+}
+
+func newTestServerWith(t *testing.T, edit func(*Config)) (*Server, string) {
+	cfg := Config{DatabaseURL: testDatabaseURL(t), MetricsPath: t.TempDir() + "/metrics.db", PikoSecret: "test",
+		AdminToken: "admin", Hold: time.Millisecond, OfflineAfter: time.Minute, LostAfter: time.Hour,
+		FastDownAfter: 15 * time.Second, TokenTTL: time.Hour, AppURL: "http://{name}.apps.test/", PublicURL: "https://cc.test"}
+	if edit != nil {
+		edit(&cfg)
+	}
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); s.Close() })
+	return s, ts.URL
+}
+
+func newTestServer(t *testing.T) (*Server, string) { return newTestServerWith(t, nil) }
+
+// client is one person: the web app (cookie) or the desktop app / CLI (token).
 type client struct {
-	t       *testing.T
-	base    string
-	c       *http.Client
-	token   string // desktop app: session token sent as Bearer
-	desktop bool
+	t      *testing.T
+	base   string
+	c      *http.Client
+	token  string
+	native bool // desktop app or CLI
 }
 
 func newWeb(t *testing.T, base string) *client {
@@ -28,7 +76,7 @@ func newWeb(t *testing.T, base string) *client {
 }
 
 func newDesktop(t *testing.T, base string) *client {
-	return &client{t: t, base: base, c: http.DefaultClient, desktop: true}
+	return &client{t: t, base: base, c: http.DefaultClient, native: true}
 }
 
 // do sends in as JSON, decodes the answer into out, and returns the status code.
@@ -37,8 +85,8 @@ func (cl *client) do(method, path string, in, out any) int {
 	body, _ := json.Marshal(in)
 	req, _ := http.NewRequest(method, cl.base+path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	if cl.desktop {
-		req.Header.Set(desktopClient, "desktop")
+	if cl.native {
+		req.Header.Set(clientHeader, "desktop")
 		if cl.token != "" {
 			req.Header.Set("Authorization", "Bearer "+cl.token)
 		}
@@ -54,7 +102,41 @@ func (cl *client) do(method, path string, in, out any) int {
 	return resp.StatusCode
 }
 
-// agentClient is a laptop's agent: it enrolls and syncs.
+// signup makes an account; org is "" (community), "create:Name" or
+// "invite:URL" (an organization's invite link).
+func signup(t *testing.T, cl *client, email, role, org string) account {
+	t.Helper()
+	var r sessionReply
+	if code := cl.do("POST", "/api/v1/auth/signup", signupBody(email, role, org), &r); code != 200 {
+		t.Fatalf("signup %s: %d", email, code)
+	}
+	cl.token = r.Token
+	return r.User
+}
+
+func signupBody(email, role, org string) map[string]any {
+	body := map[string]any{"email": email, "name": strings.Split(email, "@")[0], "password": "long enough", "role": role}
+	switch {
+	case strings.HasPrefix(org, "create:"):
+		body["org"] = map[string]string{"mode": "create", "name": strings.TrimPrefix(org, "create:")}
+	case strings.HasPrefix(org, "invite:"):
+		_, code, _ := strings.Cut(org, "invite=")
+		body["org"] = map[string]string{"mode": "invite", "invite": code}
+	}
+	return body
+}
+
+// orgOf is an organization's admin's view of it: server key and invite link.
+func orgOf(t *testing.T, admin *client) orgDetail {
+	t.Helper()
+	var d orgDetail
+	if code := admin.do("GET", "/api/v1/org", nil, &d); code != 200 || !strings.HasPrefix(d.ServerKey, "sk_") || !strings.Contains(d.InviteURL, "/signup?invite=") {
+		t.Fatalf("org: %d %+v", code, d)
+	}
+	return d
+}
+
+// agentClient is a machine's agent: it enrolls and syncs.
 type agentClient struct {
 	t     *testing.T
 	base  string
@@ -67,7 +149,8 @@ func enroll(t *testing.T, base, key, name string) *agentClient {
 	t.Helper()
 	cl := &client{t: t, base: base, c: http.DefaultClient}
 	var er proto.EnrollResponse
-	if code := cl.do("POST", "/agent/v1/enroll", proto.EnrollRequest{Key: key, Name: name, CPUMilli: 2000, MemMB: 2048}, &er); code != 200 {
+	if code := cl.do("POST", "/agent/v1/enroll", proto.EnrollRequest{Key: key, Name: name, CPUMilli: 2000, MemMB: 2048,
+		OS: "linux", HWCPUMilli: 8000, HWMemMB: 16000}, &er); code != 200 {
 		t.Fatalf("enroll %s: %d", name, code)
 	}
 	return &agentClient{t: t, base: base, id: er.MachineID, token: er.Token}
@@ -78,11 +161,12 @@ func (a *agentClient) sync(req proto.SyncRequest) (proto.SyncResponse, int) {
 	a.t.Helper()
 	req.HaveVersion = a.have
 	if req.Host.MemTotalMB == 0 {
-		req.Host = proto.HostReport{MemTotalMB: 8000, MemAvailMB: 6000, FreeCPUMilli: 4000, FreeMemMB: 4000}
+		req.Host = proto.HostReport{MemTotalMB: 8000, MemAvailMB: 6000, FreeCPUMilli: 4000, FreeMemMB: 4000, HWCPUMilli: 8000, HWMemMB: 16000}
 	}
 	body, _ := json.Marshal(req)
 	hr, _ := http.NewRequest("POST", a.base+"/agent/v1/sync", bytes.NewReader(body))
 	hr.Header.Set("Authorization", "Bearer "+a.token)
+	hr.Header.Set("X-Forwarded-For", "203.0.113."+a.id[len(a.id)-1:])
 	resp, err := http.DefaultClient.Do(hr)
 	if err != nil {
 		a.t.Fatal(err)
@@ -96,187 +180,472 @@ func (a *agentClient) sync(req proto.SyncRequest) (proto.SyncResponse, int) {
 	return out, resp.StatusCode
 }
 
-func report(id, state string) proto.SyncRequest {
-	return proto.SyncRequest{Instances: []proto.InstanceReport{{ID: id, State: state}}}
+func running(ids ...string) proto.SyncRequest {
+	var r proto.SyncRequest
+	for _, id := range ids {
+		r.Instances = append(r.Instances, proto.InstanceReport{ID: id, State: proto.StateRunning, Tunnel: true})
+	}
+	return r
 }
 
-func newTestServer(t *testing.T) (*Server, string) {
-	dir := t.TempDir()
-	s, err := New(Config{DBPath: filepath.Join(dir, "cp.db"), PikoSecret: "test", AdminToken: "admin",
-		Hold: time.Millisecond, OfflineAfter: time.Minute, LostAfter: time.Hour, TokenTTL: time.Hour,
-		AppURL: "http://{name}.apps.test/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts := httptest.NewServer(s.Handler())
-	t.Cleanup(func() { ts.Close(); s.Close() })
-	return s, ts.URL
-}
-
-func TestProviderAndConsumerFlow(t *testing.T) {
-	s, base := newTestServer(t)
-
-	// Alice signs up first on the web: she runs this Meshly, so she is its admin.
-	alice := newWeb(t, base)
-	var r sessionReply
-	if code := alice.do("POST", "/api/signup", credentials{Email: "Alice@Example.com", Name: "Alice", Password: "correct horse"}, &r); code != 200 || !r.User.IsAdmin || r.Token != "" {
-		t.Fatalf("alice signup: %d %+v", code, r)
-	}
-	// Bob signs up in the desktop app: no admin, and he gets his token in the reply.
-	bob := newDesktop(t, base)
-	if code := bob.do("POST", "/api/signup", credentials{Email: "bob@example.com", Name: "Bob", Password: "battery staple"}, &r); code != 200 || r.User.IsAdmin || r.Token == "" {
-		t.Fatalf("bob signup: %d %+v", code, r)
-	}
-	bob.token = r.Token
-
-	// Bob shares his laptop: a one-time key ties it to him.
-	var k proto.KeyResponse
-	if code := bob.do("POST", "/api/provider/key", nil, &k); code != 200 || k.Key == "" {
-		t.Fatalf("provider key: %d", code)
-	}
-	m1 := enroll(t, base, k.Key, "bobs-laptop")
-	cl := &client{t: t, base: base, c: http.DefaultClient}
-	if code := cl.do("POST", "/agent/v1/enroll", proto.EnrollRequest{Key: k.Key, Name: "again", CPUMilli: 1, MemMB: 1}, nil); code != 403 {
-		t.Fatalf("a one-time key worked twice: %d", code)
-	}
-	var mine []providerMachine
-	if code := bob.do("GET", "/api/provider/machines", nil, &mine); code != 200 || len(mine) != 1 || mine[0].Provider != "bob@example.com" || mine[0].Status != "online" {
-		t.Fatalf("bob's laptops: %d %+v", code, mine)
-	}
-
-	// The laptop syncs with metrics readings; they land in the metrics store.
-	now := nowMS()
-	if _, code := m1.sync(proto.SyncRequest{Samples: []proto.Sample{{At: now, Instance: "", CPUPct: 30, MemMB: 3000, MemTotalMB: 8000},
-		{At: now, Instance: "*", CPUPct: 5, CPUMilli: 400, MemMB: 200}}}); code != 200 {
-		t.Fatalf("sync: %d", code)
-	}
-
-	// Alice deploys an app; it is placed on Bob's laptop.
-	var app appView
-	if code := alice.do("POST", "/api/apps", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80, "size": "small"}, &app); code != 200 || app.URL != "http://shop.apps.test/" {
-		t.Fatalf("deploy: %d %+v", code, app)
-	}
-	if code := alice.do("POST", "/api/apps", map[string]any{"name": "tunnel", "image": "x", "port": 80}, nil); code != 409 {
-		t.Fatalf("a reserved name was accepted: %d", code)
-	}
-	s.assignOnce()
-	desired, _ := m1.sync(proto.SyncRequest{})
-	if len(desired.Instances) != 1 || desired.Instances[0].Workload != "shop" || desired.Instances[0].Endpoint != "shop" {
-		t.Fatalf("desired state: %+v", desired.Instances)
-	}
-	inst := desired.Instances[0].ID
-	m1.sync(report(inst, proto.StateRunning))
-	if code := alice.do("GET", "/api/apps/shop", nil, &app); code != 200 || app.Status != "running" || app.Laptop != "bobs-laptop" {
-		t.Fatalf("app status: %d %+v", code, app)
-	}
-	// Only its consumer (and admins) see an app.
-	if code := bob.do("GET", "/api/apps/shop", nil, nil); code != 404 {
-		t.Fatalf("bob saw alice's app: %d", code)
-	}
-
-	// The app's own readings come back as a graph.
-	m1.sync(proto.SyncRequest{Instances: []proto.InstanceReport{{ID: inst, State: proto.StateRunning}},
-		Samples: []proto.Sample{{At: nowMS(), Instance: inst, CPUPct: 2, CPUMilli: 120, MemMB: 30}}})
-	var got struct {
-		Usage []point `json:"usage"`
-	}
-	waitFor(t, "app metrics", func() bool {
-		alice.do("GET", "/api/apps/shop/metrics", nil, &got)
-		return len(got.Usage) == 1 && got.Usage[0].CPUMilli == 120 && got.Usage[0].MemMB == 30
-	})
-	var dev struct{ Device, Meshly []point }
-	waitFor(t, "laptop metrics", func() bool {
-		bob.do("GET", "/api/machines/"+m1.id+"/metrics", nil, &dev)
-		return len(dev.Device) == 1 && len(dev.Meshly) == 1 && dev.Meshly[0].CPUMilli == 400
-	})
-	if code := newDesktopWith(t, base, "").do("GET", "/api/machines/"+m1.id+"/metrics", nil, nil); code != 401 {
-		t.Fatalf("metrics without a session: %d", code)
-	}
-
-	// A second laptop joins (admin key). An app that cannot start on one laptop
-	// is tried on the other; failing on both, it is the app's fault.
-	ak, _ := s.createKey("", 1, 1)
-	m2 := enroll(t, base, ak.Key, "spare")
-	alice.do("POST", "/api/apps", map[string]any{"name": "broken", "image": "docker.io/no/such", "port": 80}, nil)
-	s.assignOnce()
-	first, second := m1, m2
-	d1, _ := m1.sync(proto.SyncRequest{})
-	if findSpec(d1, "broken") == "" {
-		first, second = m2, m1
-	}
-	d1, _ = first.sync(proto.SyncRequest{})
-	first.sync(proto.SyncRequest{Instances: []proto.InstanceReport{{ID: findSpec(d1, "broken"), State: proto.StateFailed, Error: "image not found"}}})
-	alice.do("GET", "/api/apps/broken", nil, &app)
-	if app.Status != "retrying" && app.Status != "waiting" {
-		t.Fatalf("after one failure: %+v", app)
-	}
-	s.assignOnce()
-	d2, _ := second.sync(proto.SyncRequest{})
-	if findSpec(d2, "broken") == "" {
-		t.Fatalf("not retried on the other laptop: %+v", d2.Instances)
-	}
-	second.sync(proto.SyncRequest{Instances: []proto.InstanceReport{{ID: findSpec(d2, "broken"), State: proto.StateFailed, Error: "image not found"}}})
-	alice.do("GET", "/api/apps/broken", nil, &app)
-	if app.Status != "failed" || app.Detail != "image not found" {
-		t.Fatalf("after failing on two laptops: %+v", app)
-	}
-
-	// Bob's laptop's runtime breaks: it becomes unhealthy and shop moves to the spare.
-	m1.sync(proto.SyncRequest{RuntimeError: "podman: cannot connect"})
-	if st := machineStatus(s, m1.id); st != "unhealthy" {
-		t.Fatalf("status after a runtime error: %s", st)
-	}
-	s.assignOnce()
-	d2, _ = m2.sync(proto.SyncRequest{})
-	if findSpec(d2, "shop") == "" {
-		t.Fatalf("shop did not move to the spare laptop: %+v", d2.Instances)
-	}
-	m1.sync(proto.SyncRequest{})
-	if st := machineStatus(s, m1.id); st != "online" {
-		t.Fatalf("status after the runtime works again: %s", st)
-	}
-
-	// Credits: an hour of a small app (0.25 core) on Bob's laptop.
-	s.db.Exec(`UPDATE instances SET started_at = ?, ended_at = ? WHERE id = ?`, now-3_600_000, now, inst)
-	var me struct{ Earned, Spent float64 }
-	bob.do("GET", "/api/me", nil, &me)
-	if me.Earned < 0.24 || me.Earned > 0.26 {
-		t.Fatalf("bob earned %.3f credits, want 0.25", me.Earned)
-	}
-	alice.do("GET", "/api/me", nil, &me)
-	if me.Spent < 0.24 {
-		t.Fatalf("alice spent %.3f credits, want at least 0.25", me.Spent)
-	}
-
-	// Only admins list every laptop and remove one; a removed laptop's token stops working.
-	if code := bob.do("GET", "/api/admin/machines", nil, nil); code != 403 {
-		t.Fatalf("bob listed every laptop: %d", code)
-	}
-	var all []providerMachine
-	if code := alice.do("GET", "/api/admin/machines", nil, &all); code != 200 || len(all) != 2 {
-		t.Fatalf("admin laptops: %d %d", code, len(all))
-	}
-	if code := alice.do("DELETE", "/api/admin/machines/"+m2.id, nil, nil); code != 200 {
-		t.Fatalf("remove laptop: %d", code)
-	}
-	if _, code := m2.sync(proto.SyncRequest{}); code != 401 {
-		t.Fatalf("a removed laptop could still sync: %d", code)
-	}
-}
-
-func newDesktopWith(t *testing.T, base, token string) *client {
-	c := newDesktop(t, base)
-	c.token = token
-	return c
-}
-
-func findSpec(d proto.SyncResponse, workload string) string {
+func findSpec(d proto.SyncResponse, workload string) (proto.InstanceSpec, bool) {
 	for _, s := range d.Instances {
 		if s.Workload == workload {
-			return s.ID
+			return s, true
 		}
 	}
-	return ""
+	return proto.InstanceSpec{}, false
+}
+
+// promise has a provider promise capacity and returns its id and join key.
+func promise(t *testing.T, cl *client, name string) (string, string) {
+	t.Helper()
+	var out struct {
+		Capacity capacityView `json:"capacity"`
+		Join     joinInfo     `json:"join"`
+	}
+	if code := cl.do("POST", "/api/v1/capacity", map[string]any{"name": name, "cpu_milli": 2000, "mem_mb": 2048}, &out); code != 200 {
+		t.Fatalf("promise %s: %d", name, code)
+	}
+	if out.Capacity.Status != capPromised || !strings.Contains(out.Join.CLI, "ccloud join --server https://cc.test --key ek_") {
+		t.Fatalf("promise %s: %+v", name, out)
+	}
+	return out.Capacity.ID, out.Join.Key
+}
+
+func capStatus(t *testing.T, cl *client, id string) capacityView {
+	t.Helper()
+	var all []capacityView
+	cl.do("GET", "/api/v1/capacity?mine=1", nil, &all)
+	for _, c := range all {
+		if c.ID == id {
+			return c
+		}
+	}
+	t.Fatalf("capacity %s not listed", id)
+	return capacityView{}
+}
+
+// The mentor's demo flow: people sign up into the community cloud or an
+// organization, providers promise capacity that moves through its statuses,
+// and apps run only in their own cloud.
+func TestCommunityAndOrgClouds(t *testing.T) {
+	s, base := newTestServer(t)
+
+	alice := newWeb(t, base) // first: the platform admin
+	if u := signup(t, alice, "Alice@Example.com", roleConsumer, ""); !u.IsAdmin || u.OrgID != "" {
+		t.Fatalf("alice: %+v", u)
+	}
+	bob := newDesktop(t, base)
+	if u := signup(t, bob, "bob@example.com", roleProvider, ""); u.IsAdmin || u.Role != roleProvider || bob.token == "" {
+		t.Fatalf("bob: %+v", u)
+	}
+	carol := newDesktop(t, base)
+	cu := signup(t, carol, "carol@acme.test", roleProvider, "create:Acme")
+	if cu.OrgName != "Acme" || cu.OrgID == "" || cu.OrgRole != orgAdmin {
+		t.Fatalf("carol: %+v", cu)
+	}
+	if code := newWeb(t, base).do("GET", "/api/v1/orgs", nil, nil); code != 401 {
+		t.Fatalf("the list of organizations is public: %d", code)
+	}
+	acme := orgOf(t, carol)
+	dave := newWeb(t, base)
+	if u := signup(t, dave, "dave@acme.test", roleConsumer, "invite:"+acme.InviteURL); u.OrgID != cu.OrgID || u.OrgRole != orgMember {
+		t.Fatalf("dave: %+v", u)
+	}
+	var me struct {
+		Credits credits `json:"credits"`
+	}
+	if alice.do("GET", "/api/v1/me", nil, &me); me.Credits.Balance != 500 {
+		t.Fatalf("welcome credits: %+v", me.Credits)
+	}
+	if dave.do("GET", "/api/v1/me", nil, &me); me.Credits.Balance != 0 {
+		t.Fatalf("credits in an organization: %+v", me.Credits)
+	}
+
+	// Bob's laptop: promised -> provisioned (joined) -> usable (first sync).
+	bobCap, bobKey := promise(t, bob, "bobs-laptop")
+	m1 := enroll(t, base, bobKey, "bobs-laptop")
+	if c := capStatus(t, bob, bobCap); c.Status != capProvisioned || c.MachineID != m1.id {
+		t.Fatalf("after joining: %+v", c)
+	}
+	if code := (&client{t: t, base: base, c: http.DefaultClient}).do("POST", "/agent/v1/enroll",
+		proto.EnrollRequest{Key: bobKey, Name: "again", CPUMilli: 1, MemMB: 1}, nil); code != 403 {
+		t.Fatalf("a one-time key worked twice: %d", code)
+	}
+	m1.sync(proto.SyncRequest{})
+	if c := capStatus(t, bob, bobCap); c.Status != capUsable || c.AllocMem != 2048 || c.FreeMem != 2048 {
+		t.Fatalf("after the first sync: %+v", c)
+	}
+	// Acme's server joins with the organization's server key.
+	if code := carol.do("POST", "/api/v1/capacity", map[string]any{"name": "x", "cpu_milli": 2000, "mem_mb": 2048}, nil); code != 403 {
+		t.Fatalf("an organization promised capacity in the portal: %d", code)
+	}
+	m2 := enroll(t, base, acme.ServerKey, "acme-server")
+	m2.sync(proto.SyncRequest{})
+	var acmeCaps []capacityView
+	if carol.do("GET", "/api/v1/capacity", nil, &acmeCaps); len(acmeCaps) != 1 || acmeCaps[0].MachineID != m2.id || acmeCaps[0].Status != capUsable {
+		t.Fatalf("acme's servers: %+v", acmeCaps)
+	}
+	carolCap := acmeCaps[0].ID
+
+	// Each consumer sees and uses only their own cloud, whatever ?org= says.
+	var pool poolView
+	if dave.do("GET", "/api/v1/pool?org=community", nil, &pool); pool.Machines != 1 || pool.MemTotal != 2048 || pool.Fits["large"] != 2 {
+		t.Fatalf("dave's pool: %+v", pool)
+	}
+	if bob.do("GET", "/api/v1/pool?org="+cu.OrgID, nil, &pool); pool.Machines != 1 {
+		t.Fatalf("bob's pool: %+v", pool)
+	}
+	var bobCaps []capacityView
+	if bob.do("GET", "/api/v1/capacity?org="+cu.OrgID, nil, &bobCaps); len(bobCaps) != 1 || bobCaps[0].ID != bobCap {
+		t.Fatalf("bob's capacity: %+v", bobCaps)
+	}
+	var dep deploymentView
+	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80,
+		"size": "medium", "env": map[string]string{"MONGO_URI": "mongodb+srv://x"}}, &dep); code != 200 || dep.URL != "http://shop.apps.test/" || dep.Units != 2 {
+		t.Fatalf("deploy shop: %d %+v", code, dep)
+	}
+	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "bad", "image": "x", "port": 80, "env": map[string]string{"1X": "y"}}, nil); code != 400 {
+		t.Fatalf("a bad env name was accepted: %d", code)
+	}
+	if code := dave.do("POST", "/api/v1/deployments", map[string]any{"name": "intranet", "image": "docker.io/library/nginx", "port": 80}, &dep); code != 200 || dep.OrgName != "Acme" {
+		t.Fatalf("deploy intranet: %d %+v", code, dep)
+	}
+	s.assignOnce()
+	d1, _ := m1.sync(proto.SyncRequest{})
+	d2, _ := m2.sync(proto.SyncRequest{})
+	shop, ok1 := findSpec(d1, "shop")
+	intranet, ok2 := findSpec(d2, "intranet")
+	if !ok1 || !ok2 || len(d1.Instances) != 1 || len(d2.Instances) != 1 {
+		t.Fatalf("placement: community %+v, org %+v", d1.Instances, d2.Instances)
+	}
+	if shop.Env["MONGO_URI"] != "mongodb+srv://x" || shop.Role != proto.RolePrimary || shop.Endpoint != "shop" {
+		t.Fatalf("shop's spec: %+v", shop)
+	}
+	m1.sync(running(shop.ID))
+	m2.sync(running(intranet.ID))
+	if c := capStatus(t, bob, bobCap); c.Status != capUsed || c.FreeMem != 2048-512 {
+		t.Fatalf("bob's capacity while shop runs: %+v", c)
+	}
+	if code := alice.do("GET", "/api/v1/deployments/shop", nil, &dep); code != 200 || dep.Status != "serving" || len(dep.Copies) != 1 || dep.Copies[0].Machine != "bobs-laptop" {
+		t.Fatalf("shop: %d %+v", code, dep)
+	}
+	if code := dave.do("GET", "/api/v1/deployments/shop", nil, nil); code != 404 {
+		t.Fatalf("dave saw alice's app: %d", code)
+	}
+
+	// The admin's overview: both clouds, capacity by status.
+	var ov struct {
+		Clouds []cloudSummary `json:"clouds"`
+	}
+	if code := alice.do("GET", "/api/v1/admin/overview", nil, &ov); code != 200 || len(ov.Clouds) != 2 {
+		t.Fatalf("overview: %d %+v", code, ov)
+	}
+	for _, c := range ov.Clouds {
+		if c.Capacity[capUsed] != 1 || c.Machines != 1 {
+			t.Fatalf("cloud %s: %+v", c.Cloud, c)
+		}
+	}
+	if code := bob.do("GET", "/api/v1/admin/overview", nil, nil); code != 403 {
+		t.Fatalf("bob saw the admin overview: %d", code)
+	}
+	if code := carol.do("GET", "/api/v1/admin/overview?org=all", nil, &ov); code != 200 || len(ov.Clouds) != 1 || ov.Clouds[0].Cloud != "Acme" {
+		t.Fatalf("carol's overview: %d %+v", code, ov)
+	}
+	// The org dropdown: ?org= narrows what an admin sees.
+	var caps []capacityView
+	alice.do("GET", "/api/v1/capacity?org="+cu.OrgID, nil, &caps)
+	if len(caps) != 1 || caps[0].ID != carolCap {
+		t.Fatalf("capacity in Acme: %+v", caps)
+	}
+
+	// The meter bills a minute: the consumer pays, the provider earns.
+	s.db.Exec(`UPDATE leases SET start_at = start_at - 60000, billed_until = billed_until - 60000`)
+	if err := s.meterOnce(nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	var cr struct {
+		Credits credits `json:"credits"`
+	}
+	bob.do("GET", "/api/v1/credits", nil, &cr)
+	if cr.Credits.Earned < 1.99 || cr.Credits.Earned > 2.1 { // a medium app is 2 units
+		t.Fatalf("bob earned %+v", cr.Credits)
+	}
+	alice.do("GET", "/api/v1/credits", nil, &cr)
+	if cr.Credits.Spent < 1.99 || cr.Credits.Balance > 498.01 {
+		t.Fatalf("alice spent %+v", cr.Credits)
+	}
+	// Inside an organization nobody pays; the usage is still recorded.
+	dave.do("GET", "/api/v1/credits", nil, &cr)
+	if cr.Credits.Spent != 0 || cr.Credits.Balance != 0 {
+		t.Fatalf("dave paid credits: %+v", cr.Credits)
+	}
+	var usage []usageView
+	if dave.do("GET", "/api/v1/usage", nil, &usage); len(usage) != 1 || usage[0].App != "intranet" || usage[0].Minutes < 0.99 || usage[0].Running != 1 {
+		t.Fatalf("dave's usage: %+v", usage)
+	}
+	var leases []leaseView
+	if alice.do("GET", "/api/v1/leases", nil, &leases); len(leases) != 2 {
+		t.Fatalf("leases: %+v", leases)
+	}
+
+	// An organization's lease ends: its app stops.
+	dave.do("POST", "/api/v1/deployments", map[string]any{"name": "report", "image": "docker.io/library/nginx", "port": 80, "lease_minutes": 60}, nil)
+	s.db.Exec(`UPDATE workloads SET lease_until = ? WHERE name = 'report'`, nowMS()-1)
+	s.livenessOnce()
+	if dave.do("GET", "/api/v1/deployments/report", nil, &dep); dep.Status != "expired" {
+		t.Fatalf("after its lease: %+v", dep)
+	}
+
+	// Withdrawing capacity takes the machine out; its token stops working.
+	if code := carol.do("DELETE", "/api/v1/capacity/"+carolCap, nil, nil); code != 200 {
+		t.Fatalf("withdraw: %d", code)
+	}
+	if _, code := m2.sync(proto.SyncRequest{}); code != 401 {
+		t.Fatalf("a withdrawn machine could still sync: %d", code)
+	}
+}
+
+// A standby copy runs warm on another machine and takes over when the
+// primary's machine leaves; the failover is recorded with its timings.
+func TestStandbyFailover(t *testing.T) {
+	s, base := newTestServer(t)
+	alice := newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	k1, _ := s.createKey("", "", "", 1, time.Hour)
+	k2, _ := s.createKey("", "", "", 1, time.Hour)
+	a, b := enroll(t, base, k1.Key, "a"), enroll(t, base, k2.Key, "b")
+	a.sync(proto.SyncRequest{})
+	b.sync(proto.SyncRequest{})
+	alice.do("POST", "/api/v1/deployments", map[string]any{"name": "web", "image": "docker.io/library/nginx", "port": 80, "mode": "standby"}, nil)
+	s.assignOnce()
+	da, _ := a.sync(proto.SyncRequest{})
+	db, _ := b.sync(proto.SyncRequest{})
+	pa, okA := findSpec(da, "web")
+	pb, okB := findSpec(db, "web")
+	if !okA || !okB || pa.Role == pb.Role {
+		t.Fatalf("want a primary and a standby on different machines: %+v / %+v", da.Instances, db.Instances)
+	}
+	primary, standby := a, b
+	pID, sID := pa.ID, pb.ID
+	if pa.Role == proto.RoleStandby {
+		primary, standby, pID, sID = b, a, pb.ID, pa.ID
+	}
+	primary.sync(running(pID))
+	standby.sync(proto.SyncRequest{Instances: []proto.InstanceReport{{ID: sID, State: proto.StateRunning}}})
+
+	// The primary's machine leaves: the standby is promoted at once.
+	primary.sync(proto.SyncRequest{Leaving: true})
+	s.assignOnce()
+	ds, _ := standby.sync(proto.SyncRequest{})
+	if sp, ok := findSpec(ds, "web"); !ok || sp.Role != proto.RolePrimary || sp.ID != sID {
+		t.Fatalf("standby not promoted: %+v", ds.Instances)
+	}
+	standby.sync(running(sID)) // its tunnel is up: serving again
+	fos := s.failoversOf(``)
+	if len(fos) != 1 || fos[0].How != "standby promoted" || fos[0].ServingAt == 0 || fos[0].Seconds < 0 {
+		t.Fatalf("failover record: %+v", fos)
+	}
+	var dep deploymentView
+	if alice.do("GET", "/api/v1/deployments/web", nil, &dep); dep.Status != "serving" || len(dep.Failovers) != 1 {
+		t.Fatalf("web after failover: %+v", dep)
+	}
+}
+
+// Piko's status shows a quiet machine's tunnels gone: it is down at once,
+// without waiting for LostAfter.
+func TestPikoHealthFastDown(t *testing.T) {
+	piko := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{}`)) // no endpoints connected
+	}))
+	defer piko.Close()
+	s, base := newTestServerWith(t, func(c *Config) { c.PikoAdmin = piko.URL })
+	alice := newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	k, _ := s.createKey("", "", "", 1, time.Hour)
+	m := enroll(t, base, k.Key, "lap")
+	m.sync(proto.SyncRequest{})
+	alice.do("POST", "/api/v1/deployments", map[string]any{"name": "web", "image": "docker.io/library/nginx", "port": 80}, nil)
+	s.assignOnce()
+	d, _ := m.sync(proto.SyncRequest{})
+	spec, _ := findSpec(d, "web")
+	m.sync(running(spec.ID))
+	s.livenessOnce()
+	if st := machineStatus(s, m.id); st != "online" {
+		t.Fatalf("a machine that just synced went %s", st)
+	}
+	s.db.Exec(`UPDATE machines SET last_seen = ? WHERE id = ?`, nowMS()-20_000, m.id)
+	s.livenessOnce()
+	if st := machineStatus(s, m.id); st != "offline" {
+		t.Fatalf("status with no sync and no tunnel: %s", st)
+	}
+	var state string
+	s.db.QueryRow(`SELECT state FROM instances WHERE id = ?`, spec.ID).Scan(&state)
+	if state != proto.StateLost {
+		t.Fatalf("its copy is %s, want lost", state)
+	}
+}
+
+// An offer above what the hardware has is capped.
+func TestOfferCappedByHardware(t *testing.T) {
+	s, base := newTestServer(t)
+	k, _ := s.createKey("", "", "", 1, time.Hour)
+	m := enroll(t, base, k.Key, "lap")
+	m.sync(proto.SyncRequest{OfferCPUMilli: 64_000, OfferMemMB: 1 << 20})
+	ms, _ := s.machines(` AND m.id = ?`, m.id)
+	if ms[0].CPUMilli != 7200 || ms[0].MemMB != 16000-1600 {
+		t.Fatalf("offer %d mCPU / %d MB, want 7200 / 14400", ms[0].CPUMilli, ms[0].MemMB)
+	}
+}
+
+// An organization: servers join with its server key, members with its invite
+// link; its admin runs it, members deploy, and nobody outside sees any of it.
+func TestOrganization(t *testing.T) {
+	s, base := newTestServer(t)
+	alice := newWeb(t, base) // the platform admin
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	carol := newWeb(t, base)
+	signup(t, carol, "carol@lab.test", roleConsumer, "create:Lab")
+	lab := orgOf(t, carol)
+
+	// Members: only through the invite link.
+	var inv map[string]string
+	if code := newWeb(t, base).do("GET", "/api/v1/invites/"+strings.SplitN(lab.InviteURL, "invite=", 2)[1], nil, &inv); code != 200 || inv["org_name"] != "Lab" {
+		t.Fatalf("invite lookup: %d %v", code, inv)
+	}
+	for _, org := range []map[string]string{{"mode": "invite", "invite": "nope"}, {"mode": "join", "id": lab.ID}} {
+		body := signupBody("mallory@x.test", roleConsumer, "")
+		body["org"] = org
+		if code := newWeb(t, base).do("POST", "/api/v1/auth/signup", body, nil); code != 400 {
+			t.Fatalf("signed up with %v: %d", org, code)
+		}
+	}
+	erin := newWeb(t, base)
+	if u := signup(t, erin, "erin@lab.test", roleProvider, "invite:"+lab.InviteURL); u.OrgRole != orgMember || u.Role != roleConsumer {
+		t.Fatalf("erin: %+v", u)
+	}
+	for _, p := range []string{"/api/v1/org", "/api/v1/org/members", "/api/v1/admin/overview"} {
+		if code := erin.do("GET", p, nil, nil); code != 403 {
+			t.Fatalf("a member opened %s: %d", p, code)
+		}
+	}
+
+	// Servers: any number join with the server key, until it is replaced.
+	s1, s2 := enroll(t, base, lab.ServerKey, "lab-1"), enroll(t, base, lab.ServerKey, "lab-2")
+	s1.sync(proto.SyncRequest{})
+	s2.sync(proto.SyncRequest{})
+	var servers []capacityView
+	if carol.do("GET", "/api/v1/capacity", nil, &servers); len(servers) != 2 || servers[0].OrgID != lab.ID {
+		t.Fatalf("lab's servers: %+v", servers)
+	}
+	var fresh orgDetail
+	if code := carol.do("POST", "/api/v1/org/server-key", nil, &fresh); code != 200 || fresh.ServerKey == lab.ServerKey {
+		t.Fatalf("new server key: %d %+v", code, fresh)
+	}
+	if code := (&client{t: t, base: base, c: http.DefaultClient}).do("POST", "/agent/v1/enroll",
+		proto.EnrollRequest{Key: lab.ServerKey, Name: "late", CPUMilli: 1000, MemMB: 1024}, nil); code != 403 {
+		t.Fatalf("the replaced server key still works: %d", code)
+	}
+	if _, code := s1.sync(proto.SyncRequest{}); code != 200 {
+		t.Fatalf("a server that joined before stopped syncing: %d", code)
+	}
+	if carol.do("POST", "/api/v1/org/invite", nil, &fresh); fresh.InviteURL == lab.InviteURL {
+		t.Fatal("the invite link did not change")
+	}
+	if code := newWeb(t, base).do("POST", "/api/v1/auth/signup", signupBody("late@lab.test", roleConsumer, "invite:"+lab.InviteURL), nil); code != 400 {
+		t.Fatalf("the replaced invite link still works: %d", code)
+	}
+
+	// A member deploys onto the servers; the admin sees it; nobody pays.
+	var dep deploymentView
+	if code := erin.do("POST", "/api/v1/deployments", map[string]any{"name": "lab-api", "image": "docker.io/library/nginx", "port": 80}, &dep); code != 200 || dep.OrgID != lab.ID {
+		t.Fatalf("erin's deploy: %d %+v", code, dep)
+	}
+	s.assignOnce()
+	var spec proto.InstanceSpec
+	var host *agentClient
+	for _, m := range []*agentClient{s1, s2} {
+		if d, _ := m.sync(proto.SyncRequest{}); len(d.Instances) == 1 {
+			spec, host = d.Instances[0], m
+		}
+	}
+	if host == nil {
+		t.Fatal("lab-api was not placed on a lab server")
+	}
+	host.sync(running(spec.ID))
+	var all []deploymentView
+	if carol.do("GET", "/api/v1/deployments?all=1", nil, &all); len(all) != 1 || all[0].Owner != "erin@lab.test" {
+		t.Fatalf("carol's view of the apps: %+v", all)
+	}
+	s.db.Exec(`UPDATE leases SET start_at = start_at - 60000, billed_until = billed_until - 60000`)
+	s.meterOnce(nowMS())
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM credit_ledger WHERE lease_id != ''`).Scan(&n)
+	var usage []usageView
+	if carol.do("GET", "/api/v1/usage", nil, &usage); n != 0 || len(usage) != 1 || usage[0].Owner != "erin@lab.test" || usage[0].CoreHours <= 0 {
+		t.Fatalf("billing in an organization: %d ledger rows, usage %+v", n, usage)
+	}
+
+	// Another organization sees none of it, even asking with ?org=.
+	zed := newWeb(t, base)
+	signup(t, zed, "zed@other.test", roleConsumer, "create:Other")
+	var caps []capacityView
+	if zed.do("GET", "/api/v1/capacity?org="+lab.ID, nil, &caps); len(caps) != 0 {
+		t.Fatalf("zed saw lab's servers: %+v", caps)
+	}
+	if code := zed.do("GET", "/api/v1/deployments/lab-api", nil, nil); code != 404 {
+		t.Fatalf("zed saw erin's app: %d", code)
+	}
+	if code := zed.do("DELETE", "/api/v1/admin/machines/"+s1.id, nil, nil); code != 404 {
+		t.Fatalf("zed removed a lab server: %d", code)
+	}
+	if code := zed.do("GET", "/api/v1/org?org="+lab.ID, nil, &fresh); code != 200 || fresh.ID == lab.ID {
+		t.Fatalf("zed read lab's keys: %d %+v", code, fresh)
+	}
+	// The platform admin can look at Lab.
+	if code := alice.do("GET", "/api/v1/org?org="+lab.ID, nil, &fresh); code != 200 || fresh.ID != lab.ID {
+		t.Fatalf("the platform admin's view of lab: %d %+v", code, fresh)
+	}
+
+	// Members: an organization keeps an admin; removing a member stops their apps.
+	cu, eu := account{}, account{}
+	carol.do("GET", "/api/v1/me", nil, &struct{ User *account }{&cu})
+	erin.do("GET", "/api/v1/me", nil, &struct{ User *account }{&eu})
+	if code := carol.do("PUT", "/api/v1/org/members/"+cu.ID, map[string]string{"org_role": orgMember}, nil); code != 409 {
+		t.Fatalf("the only admin stepped down: %d", code)
+	}
+	if code := carol.do("DELETE", "/api/v1/org/members/"+eu.ID, nil, nil); code != 200 {
+		t.Fatalf("remove erin: %d", code)
+	}
+	if code := erin.do("GET", "/api/v1/me", nil, nil); code != 401 {
+		t.Fatalf("a removed member is still signed in: %d", code)
+	}
+	if carol.do("GET", "/api/v1/deployments?all=1", nil, &all); len(all) != 0 {
+		t.Fatalf("a removed member's apps still run: %+v", all)
+	}
+}
+
+// A custom size is billed for the units it covers (here memory: 700 MB is 3),
+// and it must stay within the bounds.
+func TestCustomSize(t *testing.T) {
+	_, base := newTestServer(t)
+	alice := newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	var dep deploymentView
+	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "big", "image": "docker.io/traefik/whoami", "port": 80,
+		"size": "custom", "cpu_milli": 300, "mem_mb": 700}, &dep); code != 200 || dep.Size != "custom" || dep.CPUMilli != 300 || dep.MemMB != 700 || dep.Units != 3 {
+		t.Fatalf("custom size: %d %+v", code, dep)
+	}
+	for _, bad := range []map[string]any{{"cpu_milli": 50, "mem_mb": 700}, {"cpu_milli": 300, "mem_mb": 100_000}, {"cpu_milli": 0, "mem_mb": 0}} {
+		bad["name"], bad["image"], bad["port"], bad["size"] = "bad", "docker.io/traefik/whoami", 80, "custom"
+		if code := alice.do("POST", "/api/v1/deployments", bad, nil); code != 400 {
+			t.Fatalf("custom size %v was accepted: %d", bad, code)
+		}
+	}
+	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "huge", "image": "docker.io/traefik/whoami", "port": 80, "size": "xl"}, nil); code != 400 {
+		t.Fatalf("an unknown size was accepted: %d", code)
+	}
 }
 
 func machineStatus(s *Server, id string) string {
@@ -285,21 +654,10 @@ func machineStatus(s *Server, id string) string {
 	return st
 }
 
-func waitFor(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for range 50 {
-		if ok() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
 // Pool time counts only time online: going offline closes the stretch.
 func TestPoolTime(t *testing.T) {
 	s, base := newTestServer(t)
-	k, _ := s.createKey("", 1, 1)
+	k, _ := s.createKey("", "", "", 1, time.Hour)
 	m := enroll(t, base, k.Key, "lap")
 	start := nowMS() - 10_000
 	s.db.Exec(`UPDATE machines SET online_since = ? WHERE id = ?`, start, m.id)
@@ -313,3 +671,12 @@ func TestPoolTime(t *testing.T) {
 		t.Fatalf("pool time %d ms, want 4000", got)
 	}
 }
+
+func TestRebind(t *testing.T) {
+	got := rebind(`SELECT a FROM t WHERE x = ? AND y = '?' AND z = ?`)
+	if got != `SELECT a FROM t WHERE x = $1 AND y = '?' AND z = $2` {
+		t.Fatal(got)
+	}
+}
+
+var _ = sql.ErrNoRows

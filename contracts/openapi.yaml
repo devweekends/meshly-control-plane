@@ -1,0 +1,631 @@
+openapi: 3.1.0
+info:
+  title: Community Cloud API
+  version: 1.0.0
+  description: |
+    One API for the community cloud and every organization's cloud, used by the
+    web dashboard (session cookie), the desktop app and the CLI (Bearer session
+    token with the header X-Meshly-Client: desktop | cli).
+
+    Everyone sees only their own cloud: the community cloud, or their
+    organization. The platform admin may pick one with ?org= ("all",
+    "community" or an organization's id). An organization's admin sees all of
+    their organization (servers, members, apps, usage); its members, their own
+    apps. The admin overview and trends serve both kinds of admin. Writes
+    must be JSON.
+
+    The agent's protocol (enroll, sync) is in agent-protocol.md.
+servers:
+  - url: https://meshly.vendorzone.tech
+security:
+  - cookie: []
+  - session: []
+tags:
+  - name: accounts
+  - name: deploy
+  - name: provide
+  - name: usage
+  - name: organization
+  - name: admin
+
+paths:
+  /api/v1/auth/signup:
+    post:
+      tags: [accounts]
+      summary: Create an account; the first one becomes the platform admin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignupRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/login:
+    post:
+      tags: [accounts]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties: { email: { type: string }, password: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/logout:
+    post:
+      tags: [accounts]
+      responses: { "200": { description: Logged out } }
+  /api/v1/me:
+    get:
+      tags: [accounts]
+      summary: Who is signed in, their credits, and what the platform offers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+  /api/v1/me/role:
+    put:
+      tags: [accounts]
+      summary: Switch between provider and consumer (the landing page)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RoleChange" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+  /api/v1/orgs:
+    get:
+      tags: [admin]
+      summary: Every organization (platform admin, for the cloud switcher)
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Org" } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/invites/{code}:
+    get:
+      tags: [accounts]
+      summary: Which organization an invite link is for (public, for the sign-up page)
+      security: []
+      parameters: [{ name: code, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { org_name: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/org:
+    get:
+      tags: [organization]
+      summary: "The organization's server key, join command and invite link (its admin; the platform admin with ?org=)"
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/org/server-key:
+    post:
+      tags: [organization]
+      summary: Replace the server key; servers that joined stay
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
+  /api/v1/org/invite:
+    post:
+      tags: [organization]
+      summary: Replace the invite link; members who joined stay
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
+  /api/v1/org/members:
+    get:
+      tags: [organization]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Member" } } } } }
+  /api/v1/org/members/{id}:
+    put:
+      tags: [organization]
+      summary: Make a member admin, or an admin member (an organization keeps at least one admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { org_role: { type: string, enum: [admin, member] } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [organization]
+      summary: Remove a member; their apps stop and their account is deleted
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { removed: { type: string }, apps_stopped: { type: integer } } } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/usage:
+    get:
+      tags: [usage]
+      summary: "What each app used, from its leases: an admin's whole cloud, or the person's own (?mine=1)"
+      parameters: [{ $ref: "#/components/parameters/Org" }, { name: mine, in: query, schema: { type: string } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Usage" } } } } }
+  /api/v1/join-config:
+    get:
+      tags: [provide]
+      summary: Where a joining agent connects (public, no secrets)
+      security: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object, properties: { server: { type: string }, tunnel_url: { type: string } } }
+
+  /api/v1/pool:
+    get:
+      tags: [deploy]
+      summary: Capacity free in the cloud right now
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Pool" } } } }
+  /api/v1/deployments:
+    get:
+      tags: [deploy]
+      summary: Your deployments; admins add ?all=1 for every one in the scope
+      parameters:
+        - { $ref: "#/components/parameters/Org" }
+        - { name: all, in: query, schema: { type: string } }
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Deployment" } } } } }
+    post:
+      tags: [deploy]
+      summary: Deploy an image; its URL works as soon as a copy runs
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeploymentRequest" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Deployment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{name}:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    get:
+      tags: [deploy]
+      summary: One deployment with its copies, latest logs and failovers
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Deployment" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [deploy]
+      summary: Stop every copy and free the name
+      responses: { "200": { description: Removed } }
+  /api/v1/deployments/{name}/metrics:
+    parameters: [{ $ref: "#/components/parameters/Name" }, { $ref: "#/components/parameters/Minutes" }]
+    get:
+      tags: [deploy]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usage: { type: array, items: { $ref: "#/components/schemas/Point" } }
+                  cpu_milli: { type: integer }
+                  mem_mb: { type: integer }
+  /api/v1/deployments/{name}/logs:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - name: follow
+        in: query
+        description: Stream for the next 30 s (the agents send new lines every few seconds)
+        schema: { type: string }
+    get:
+      tags: [deploy]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    instance: { type: string }
+                    role: { type: string }
+                    machine: { type: string }
+                    state: { type: string }
+                    logs: { type: string }
+                    updated: { type: integer }
+
+  /api/v1/capacity:
+    get:
+      tags: [provide]
+      summary: Capacity promises and their status; providers see their own (?mine=1), admins the scope
+      parameters: [{ $ref: "#/components/parameters/Org" }, { name: mine, in: query, schema: { type: string } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Capacity" } } } } }
+    post:
+      tags: [provide]
+      summary: Promise capacity and get a one-time join key (status "promised")
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, cpu_milli, mem_mb]
+              properties:
+                name: { type: string }
+                cpu_milli: { type: integer, minimum: 250 }
+                mem_mb: { type: integer, minimum: 256 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  capacity: { $ref: "#/components/schemas/Capacity" }
+                  join: { $ref: "#/components/schemas/JoinInfo" }
+  /api/v1/capacity/{id}/key:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [provide]
+      summary: A new join key for this promise (joining again replaces its old machine)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/JoinInfo" } } } }
+  /api/v1/capacity/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [provide]
+      summary: "Withdraw: the machine leaves the pool, its apps move elsewhere"
+      responses: { "200": { description: Withdrawn } }
+  /api/v1/machines/{id}/metrics:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/Minutes" }]
+    get:
+      tags: [provide]
+      summary: The whole machine and the platform's share of it
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device: { type: array, items: { $ref: "#/components/schemas/Point" } }
+                  apps: { type: array, items: { $ref: "#/components/schemas/Point" } }
+
+  /api/v1/credits:
+    get:
+      tags: [usage]
+      summary: Balance, earned, spent, and the last ledger rows
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credits: { $ref: "#/components/schemas/Credits" }
+                  ledger: { type: array, items: { $ref: "#/components/schemas/LedgerEntry" } }
+                  rates: { type: object }
+  /api/v1/leases:
+    get:
+      tags: [usage]
+      summary: Leases in the scope (admins) or your own as consumer or provider
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Lease" } } } } }
+  /api/v1/failovers:
+    get:
+      tags: [usage]
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Failover" } } } } }
+
+  /api/v1/admin/overview:
+    get:
+      tags: [admin]
+      summary: Each cloud's capacity by status, memory, machines and apps
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  clouds: { type: array, items: { $ref: "#/components/schemas/CloudSummary" } }
+                  capacity: { type: array, items: { $ref: "#/components/schemas/Capacity" } }
+                  failovers: { type: integer, description: failovers still waiting for room }
+  /api/v1/admin/trends:
+    get:
+      tags: [admin]
+      summary: Memory shared by status, apps by state and failover times over time (VictoriaMetrics)
+      parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Minutes" }]
+      responses: { "200": { description: Series keyed by status } }
+  /api/v1/admin/users:
+    get:
+      tags: [admin]
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      responses: { "200": { description: People with their credits } }
+    put:
+      tags: [admin]
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/RoleChange" } } }
+      responses: { "200": { description: Updated } }
+  /api/v1/admin/machines/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [admin]
+      summary: Remove a machine from the pool (its token stops working)
+      responses: { "200": { description: Removed } }
+
+components:
+  securitySchemes:
+    cookie: { type: apiKey, in: cookie, name: meshly_session }
+    session: { type: http, scheme: bearer, description: "Session token for the desktop app and CLI (with X-Meshly-Client)" }
+  parameters:
+    Org:
+      name: org
+      in: query
+      description: '"all", "community", or an organization id: the platform admin only; everyone else always sees their own cloud'
+      schema: { type: string }
+    Name:
+      name: name
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$" }
+    Minutes:
+      name: minutes
+      in: query
+      schema: { type: integer, minimum: 5, maximum: 43200, default: 30 }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
+    Session:
+      description: Signed in; the web app gets a cookie, the desktop app and CLI the token
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              user: { $ref: "#/components/schemas/Account" }
+              token: { type: string }
+  schemas:
+    SignupRequest:
+      type: object
+      required: [email, name, password]
+      properties:
+        email: { type: string }
+        name: { type: string, maxLength: 60 }
+        password: { type: string, minLength: 8 }
+        role: { type: string, enum: [provider, consumer], default: consumer, description: community cloud only }
+        org:
+          type: object
+          properties:
+            mode: { type: string, enum: [community, create, invite], default: community, description: "create: you become the new organization's admin; invite: you join as a member" }
+            name: { type: string, description: "create: its name" }
+            invite: { type: string, description: "invite: the code from the invite link" }
+    RoleChange:
+      type: object
+      properties:
+        user_id: { type: string, description: "admins only, to change someone else" }
+        role: { type: string, enum: [provider, consumer] }
+        admin: { type: boolean, description: admins only }
+    Account:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [provider, consumer] }
+        org_id: { type: string, description: empty for the community cloud }
+        org_name: { type: string }
+        org_role: { type: string, enum: [admin, member], description: in an organization }
+        is_admin: { type: boolean, description: the platform admin }
+    Credits:
+      type: object
+      properties: { balance: { type: number }, earned: { type: number }, spent: { type: number } }
+    Me:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/Account" }
+        credits: { $ref: "#/components/schemas/Credits" }
+        app_url: { type: string, description: "an app's address; {name} becomes its name" }
+        public_url: { type: string }
+        downloads: { type: object, additionalProperties: { type: boolean } }
+        sizes: { type: object, additionalProperties: { $ref: "#/components/schemas/Size" } }
+        custom_size:
+          type: object
+          description: the bounds of a custom size
+          properties: { min_cpu_milli: { type: integer }, max_cpu_milli: { type: integer }, min_mem_mb: { type: integer }, max_mem_mb: { type: integer } }
+        modes: { type: array, items: { type: string } }
+    Size:
+      type: object
+      description: "Billing counts units of ¼ core and 256 MB (small = 1, medium = 2, large = 4); a custom size pays for the units it covers, whichever of CPU and memory needs more"
+      properties: { units: { type: integer }, cpu_milli: { type: integer }, mem_mb: { type: integer } }
+    Org:
+      type: object
+      properties: { id: { type: string }, name: { type: string }, members: { type: integer }, machines: { type: integer } }
+    OrgDetail:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        server_key: { type: string, description: "any number of servers join with it until it is replaced" }
+        download: { type: string, description: the command that installs the CLI on a server }
+        join_command: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key sk_…" }
+        invite_url: { type: string, example: "https://meshly.vendorzone.tech/signup?invite=…" }
+        members: { type: integer }
+        servers: { type: integer }
+    Member:
+      allOf:
+        - $ref: "#/components/schemas/Account"
+        - type: object
+          properties: { created: { type: integer }, apps: { type: integer, description: running or waiting } }
+    Usage:
+      type: object
+      properties:
+        app: { type: string }
+        removed: { type: boolean }
+        owner: { type: string, description: "email; empty once the person was removed" }
+        org: { type: string }
+        cpu_milli: { type: integer }
+        mem_mb: { type: integer }
+        copies: { type: integer }
+        running: { type: integer }
+        minutes: { type: number, description: copy-minutes }
+        core_hours: { type: number }
+        gb_hours: { type: number }
+    Pool:
+      type: object
+      properties:
+        machines: { type: integer }
+        mem_total_mb: { type: integer }
+        mem_free_mb: { type: integer }
+        fits: { type: object, additionalProperties: { type: integer } }
+        sizes: { type: object, additionalProperties: { $ref: "#/components/schemas/Size" } }
+    DeploymentRequest:
+      type: object
+      required: [name, image, port]
+      properties:
+        name: { type: string, description: becomes the app's address }
+        image: { type: string, example: docker.io/library/nginx:1.27 }
+        port: { type: integer }
+        size: { type: string, enum: [small, medium, large, custom], default: small }
+        cpu_milli: { type: integer, minimum: 100, maximum: 16000, description: custom size only }
+        mem_mb: { type: integer, minimum: 128, maximum: 65536, description: custom size only }
+        mode:
+          type: string
+          enum: [spot, standby, active]
+          default: spot
+          description: "spot: one copy; standby: one plus a warm standby on another machine; active: replicas copies all serving"
+        replicas: { type: integer, minimum: 2, maximum: 5, description: active mode only }
+        env: { type: object, additionalProperties: { type: string }, description: "passed to the container with --env-file" }
+        lease_minutes: { type: integer, description: "organization apps: stop when the lease ends (0 = no end)" }
+    Copy:
+      type: object
+      properties:
+        id: { type: string }
+        role: { type: string, enum: [primary, standby] }
+        machine: { type: string }
+        state: { type: string, enum: [assigned, starting, running, failed, lost, evicted, stopped, exited] }
+        tunnel: { type: boolean, description: its Piko tunnel is connected }
+        attempt: { type: integer }
+        error: { type: string }
+        started: { type: integer }
+        updated: { type: integer }
+    Deployment:
+      type: object
+      properties:
+        name: { type: string }
+        kind: { type: string }
+        image: { type: string }
+        port: { type: integer }
+        size: { type: string, description: "small, medium, large or custom" }
+        units: { type: integer, description: what a copy is billed for }
+        cpu_milli: { type: integer }
+        mem_mb: { type: integer }
+        mode: { type: string }
+        replicas: { type: integer }
+        env: { type: object, additionalProperties: { type: string } }
+        url: { type: string }
+        status: { type: string, enum: [serving, starting, waiting, retrying, failed, expired, done] }
+        detail: { type: string }
+        owner: { type: string }
+        org_id: { type: string }
+        org_name: { type: string }
+        created: { type: integer }
+        lease_until: { type: integer }
+        credits: { type: number }
+        copies: { type: array, items: { $ref: "#/components/schemas/Copy" } }
+        logs: { type: string }
+        failovers: { type: array, items: { $ref: "#/components/schemas/Failover" } }
+    Capacity:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [promised, provisioned, usable, used, offline] }
+        detail: { type: string }
+        provider: { type: string }
+        org_id: { type: string }
+        org_name: { type: string }
+        promised_cpu_milli: { type: integer }
+        promised_mem_mb: { type: integer }
+        machine_id: { type: string }
+        machine_name: { type: string }
+        os: { type: string, enum: [windows-wsl, linux, mac] }
+        offer_cpu_milli: { type: integer }
+        offer_mem_mb: { type: integer }
+        hw_cpu_milli: { type: integer }
+        hw_mem_mb: { type: integer }
+        alloc_mem_mb: { type: integer, description: "memory shared: the machine's offer, or the promise before it joins" }
+        free_cpu_milli: { type: integer }
+        free_mem_mb: { type: integer, description: "of alloc_mem_mb, what apps can still get (0 unless usable or used)" }
+        apps: { type: integer }
+        last_seen: { type: integer }
+        pool_ms: { type: integer }
+        busy_pct: { type: number }
+        earned: { type: number }
+    JoinInfo:
+      type: object
+      properties:
+        key: { type: string, description: "one use, one hour" }
+        expires_at: { type: integer }
+        server: { type: string }
+        tunnel_url: { type: string }
+        cli: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key ek_…" }
+    Point:
+      type: object
+      properties:
+        t: { type: integer }
+        cpu_pct: { type: number }
+        cpu_milli: { type: integer }
+        mem_mb: { type: integer }
+        mem_total_mb: { type: integer }
+    Lease:
+      type: object
+      properties:
+        id: { type: string }
+        app: { type: string }
+        role: { type: string }
+        machine: { type: string }
+        consumer: { type: string }
+        provider: { type: string }
+        org: { type: string }
+        units: { type: integer, description: what it is billed for }
+        cpu_milli: { type: integer }
+        mem_mb: { type: integer }
+        start: { type: integer }
+        end: { type: integer, description: 0 while open }
+        credits: { type: number }
+    LedgerEntry:
+      type: object
+      properties: { at: { type: integer }, delta: { type: number }, reason: { type: string } }
+    Failover:
+      type: object
+      properties:
+        app: { type: string }
+        from_machine: { type: string }
+        to_machine: { type: string }
+        how: { type: string, enum: [standby promoted, new copy] }
+        reason: { type: string }
+        down_at: { type: integer, description: when the copy really stopped (a lost machine's last sync) }
+        detected_at: { type: integer }
+        serving_at: { type: integer, description: when another copy served again (0 = not yet) }
+        seconds: { type: number }
+    CloudSummary:
+      type: object
+      properties:
+        cloud: { type: string }
+        org_id: { type: string }
+        capacity: { type: object, additionalProperties: { type: integer } }
+        mem_mb: { type: object, additionalProperties: { type: integer }, description: memory shared, by status }
+        mem_free_mb: { type: integer }
+        machines: { type: integer }
+        deployments: { type: object, additionalProperties: { type: integer } }
+        members: { type: integer }

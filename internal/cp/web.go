@@ -1,13 +1,14 @@
 package cp
 
 import (
-	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -17,164 +18,274 @@ import (
 	"fyp/internal/proto"
 )
 
-// The web app: one page for everyone, served at the control plane's address.
-// Consumers deploy apps and run code, providers see their laptops and what
-// they earned, admins see the whole pool. The desktop app uses the same API
-// with its session token.
+// The dashboard: one React app for everyone (built into ui/ and embedded), and
+// its API under /api/v1. People deploy apps (consumers), share machines
+// (providers) and run the platform (admins); the desktop app and the CLI use
+// the same API with their session tokens. contracts/openapi.yaml describes it.
 
-//go:embed ui
+//go:embed all:ui
 var webFiles embed.FS
-
-// appSizes are the sizes a consumer picks from: millicores and MB.
-var appSizes = map[string][2]int{"small": {250, 256}, "medium": {500, 512}, "large": {1000, 1024}}
 
 // appNameRe is an app's name, and so the first part of its address.
 var appNameRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
 
-// reservedNames are addresses Meshly uses itself, or that would confuse visitors.
+// reservedNames are addresses the platform uses itself, or that would confuse visitors.
 var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "admin": true, "meshly": true,
 	"cp": true, "piko": true, "mail": true, "app": true, "apps": true, "status": true}
 
-// creditsPerCPUHour: what one core used for one hour earns its provider and costs its consumer.
-const creditsPerCPUHour = 1.0
+// downloads are the files the control plane hands out from DownloadDir.
+var downloads = map[string]string{
+	"Meshly.zip":         "the desktop app for Windows laptops",
+	"ccloud-linux-amd64": "the CLI for Linux servers",
+	"agent-linux-amd64":  "the agent the CLI installs",
+}
 
 func (s *Server) webRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /", s.spa())
+	mux.HandleFunc("GET /download/{file}", s.handleDownload)
+	api := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) }
+	// Accounts and organizations
+	api("GET /api/v1/join-config", s.handleJoinConfig)
+	api("GET /api/v1/invites/{code}", s.handleInvite)
+	api("POST /api/v1/auth/signup", jsonWrites(s.handleSignup))
+	api("POST /api/v1/auth/login", jsonWrites(s.handleLogin))
+	api("POST /api/v1/auth/logout", jsonWrites(s.handleLogout))
+	api("GET /api/v1/me", s.signedIn(s.handleMe))
+	api("PUT /api/v1/me/role", s.signedIn(s.handleSetRole))
+	api("GET /api/v1/credits", s.signedIn(s.handleCredits))
+	// Consumers: deploy
+	api("GET /api/v1/pool", s.signedIn(s.handlePool))
+	api("GET /api/v1/deployments", s.signedIn(s.handleListDeployments))
+	api("POST /api/v1/deployments", s.signedIn(s.handleCreateDeployment))
+	api("GET /api/v1/deployments/{name}", s.signedIn(s.handleGetDeployment))
+	api("DELETE /api/v1/deployments/{name}", s.signedIn(s.handleDeleteDeployment))
+	api("GET /api/v1/deployments/{name}/metrics", s.signedIn(s.handleDeploymentMetrics))
+	api("GET /api/v1/deployments/{name}/logs", s.signedIn(s.handleDeploymentLogs))
+	// Providers: share
+	api("GET /api/v1/capacity", s.signedIn(s.handleListCapacity))
+	api("POST /api/v1/capacity", s.signedIn(s.handlePromiseCapacity))
+	api("POST /api/v1/capacity/{id}/key", s.signedIn(s.handleCapacityKey))
+	api("DELETE /api/v1/capacity/{id}", s.signedIn(s.handleWithdrawCapacity))
+	api("GET /api/v1/machines/{id}/metrics", s.signedIn(s.handleMachineMetrics))
+	// Both: usage
+	api("GET /api/v1/leases", s.signedIn(s.handleLeases))
+	api("GET /api/v1/usage", s.signedIn(s.handleUsage))
+	api("GET /api/v1/failovers", s.signedIn(s.handleFailovers))
+	// An organization's admin: its server key, invite link and members
+	api("GET /api/v1/org", s.orgAdminOnly(s.handleOrg))
+	api("POST /api/v1/org/server-key", s.orgAdminOnly(s.handleNewServerKey))
+	api("POST /api/v1/org/invite", s.orgAdminOnly(s.handleNewInvite))
+	api("GET /api/v1/org/members", s.orgAdminOnly(s.handleOrgMembers))
+	api("PUT /api/v1/org/members/{id}", s.orgAdminOnly(s.handleSetMember))
+	api("DELETE /api/v1/org/members/{id}", s.orgAdminOnly(s.handleRemoveMember))
+	// Admins: the platform admin everywhere, an organization's admin in it
+	api("GET /api/v1/admin/overview", s.staffOnly(s.handleOverview))
+	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))
+	api("DELETE /api/v1/admin/machines/{id}", s.staffOnly(s.handleAdminRemoveMachine))
+	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))
+	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
+	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
+}
+
+// spa serves the dashboard: a file if there is one, otherwise index.html, so
+// the React router's paths (/deploy, /admin/capacity, …) load on refresh.
+func (s *Server) spa() http.Handler {
 	ui, _ := fs.Sub(webFiles, "ui")
-	mux.Handle("GET /", http.FileServer(http.FS(ui)))
-	mux.HandleFunc("GET /download/Meshly.zip", s.handleDownload)
-	mux.HandleFunc("POST /api/signup", jsonWrites(s.handleSignup))
-	mux.HandleFunc("POST /api/login", jsonWrites(s.handleLogin))
-	mux.HandleFunc("POST /api/logout", jsonWrites(s.handleLogout))
-	mux.HandleFunc("GET /api/me", s.signedIn(s.handleMe))
-	// Consumers
-	mux.HandleFunc("GET /api/pool", s.signedIn(s.handlePool))
-	mux.HandleFunc("GET /api/apps", s.signedIn(s.handleListApps))
-	mux.HandleFunc("POST /api/apps", s.signedIn(s.handleCreateApp))
-	mux.HandleFunc("POST /api/jobs", s.signedIn(s.handleCreateJob))
-	mux.HandleFunc("GET /api/apps/{name}", s.signedIn(s.handleGetApp))
-	mux.HandleFunc("DELETE /api/apps/{name}", s.signedIn(s.handleDeleteApp))
-	mux.HandleFunc("GET /api/apps/{name}/metrics", s.signedIn(s.handleAppMetrics))
-	// Providers
-	mux.HandleFunc("POST /api/provider/key", s.signedIn(s.handleProviderKey))
-	mux.HandleFunc("GET /api/provider/machines", s.signedIn(s.handleProviderMachines))
-	mux.HandleFunc("GET /api/machines/{id}/metrics", s.signedIn(s.handleMachineMetrics))
-	// Admins
-	mux.HandleFunc("GET /api/admin/machines", s.adminOnly(s.handleAdminMachines))
-	mux.HandleFunc("DELETE /api/admin/machines/{id}", s.adminOnly(s.handleAdminRemoveMachine))
-	mux.HandleFunc("GET /api/admin/apps", s.adminOnly(s.handleAdminApps))
+	files := http.FileServer(http.FS(ui))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if strings.HasPrefix(p, "api/") {
+			fail(w, 404, "no such API")
+			return
+		}
+		if p != "" {
+			if st, err := fs.Stat(ui, p); err == nil && !st.IsDir() {
+				if strings.HasPrefix(p, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, ui, "index.html")
+	})
+}
+
+// handleMe tells the dashboard who is logged in, their credits, and what the
+// platform offers them.
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
+	avail := map[string]bool{}
+	for f := range downloads {
+		avail[f] = s.downloadPath(f) != ""
+	}
+	writeJSON(w, 200, map[string]any{"user": u, "credits": s.creditsOf(u.ID), "app_url": s.cfg.AppURL,
+		"public_url": s.publicURL(), "downloads": avail, "sizes": sizesView(), "custom_size": customLimits(),
+		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}})
+}
+
+// downloadPath is a file this control plane hands out, if it has it.
+func (s *Server) downloadPath(name string) string {
+	if s.cfg.DownloadDir == "" || downloads[name] == "" {
+		return ""
+	}
+	p := filepath.Join(s.cfg.DownloadDir, name)
+	if st, err := os.Stat(p); err != nil || st.IsDir() {
+		return ""
+	}
+	return p
+}
+
+// handleDownload hands out the desktop app, the CLI and the agent: built with
+// this control plane's address and no secrets inside.
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	p := s.downloadPath(name)
+	if p == "" {
+		fail(w, 404, "that download is not available here yet")
+		return
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	http.ServeFile(w, r, p)
 }
 
 // --- consumers
 
-type poolView struct {
-	Laptops      int               `json:"laptops"` // online now
-	FreeCPUMilli int               `json:"free_cpu_milli"`
-	FreeMemMB    int               `json:"free_mem_mb"`
-	Fits         map[string]int    `json:"fits"` // how many of each size could start now
-	Sizes        map[string][2]int `json:"sizes"`
+type copyView struct {
+	ID      string `json:"id"`
+	Role    string `json:"role"`
+	Machine string `json:"machine"`
+	State   string `json:"state"`
+	Tunnel  bool   `json:"tunnel"`
+	Attempt int    `json:"attempt"`
+	Error   string `json:"error,omitempty"`
+	Started int64  `json:"started,omitempty"`
+	Updated int64  `json:"updated"`
 }
 
-func (s *Server) handlePool(w http.ResponseWriter, r *http.Request, u account) {
-	ms, err := s.machines(` AND m.status = 'online'`)
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	v := poolView{Laptops: len(ms), Fits: map[string]int{}, Sizes: appSizes}
-	for _, m := range ms {
-		v.FreeCPUMilli += m.FreeCPUMilli
-		v.FreeMemMB += m.FreeMemMB
-		for name, sz := range appSizes {
-			v.Fits[name] += min(m.FreeCPUMilli/sz[0], m.FreeMemMB/sz[1])
-		}
-	}
-	writeJSON(w, 200, v)
-}
-
-type appView struct {
-	Name     string               `json:"name"`
-	Kind     string               `json:"kind"`
-	Image    string               `json:"image"`
-	Port     int                  `json:"port,omitempty"`
-	Cmd      []string             `json:"cmd,omitempty"`
-	Size     string               `json:"size,omitempty"`
-	CPUMilli int                  `json:"cpu_milli"`
-	MemMB    int                  `json:"mem_mb"`
-	URL      string               `json:"url,omitempty"`
-	Status   string               `json:"status"` // running, starting, waiting, retrying, failed, done
-	Detail   string               `json:"detail,omitempty"`
-	Laptop   string               `json:"laptop,omitempty"` // where it runs (or last ran)
-	Owner    string               `json:"owner,omitempty"`  // admins: whose it is
-	Created  int64                `json:"created"`
-	ExitCode *int                 `json:"exit_code,omitempty"`
-	Logs     string               `json:"logs,omitempty"`     // details only
-	Attempts []proto.InstanceView `json:"attempts,omitempty"` // details only
-	Credits  float64              `json:"credits"`            // spent on it so far
+type deploymentView struct {
+	Name       string            `json:"name"`
+	Kind       string            `json:"kind"`
+	Image      string            `json:"image"`
+	Port       int               `json:"port,omitempty"`
+	Size       string            `json:"size,omitempty"`
+	Units      int               `json:"units"`
+	CPUMilli   int               `json:"cpu_milli"`
+	MemMB      int               `json:"mem_mb"`
+	Mode       string            `json:"mode"`
+	Replicas   int               `json:"replicas"`
+	Env        map[string]string `json:"env,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	Status     string            `json:"status"` // serving, starting, waiting, retrying, failed, expired, done
+	Detail     string            `json:"detail,omitempty"`
+	Owner      string            `json:"owner,omitempty"`
+	OrgID      string            `json:"org_id,omitempty"`
+	OrgName    string            `json:"org_name,omitempty"`
+	Created    int64             `json:"created"`
+	LeaseUntil int64             `json:"lease_until,omitempty"`
+	Credits    float64           `json:"credits"` // spent on it so far
+	Copies     []copyView        `json:"copies"`
+	Logs       string            `json:"logs,omitempty"` // details only
+	Failovers  []failoverView    `json:"failovers,omitempty"`
 }
 
 type workloadRec struct {
-	id, name, kind, image, cmd, size, state, owner string
-	port, cpu, mem                                  int
-	created                                         int64
+	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
+	port, cpu, mem, units, replicas                                                     int
+	created, leaseUntil                                                                 int64
 }
 
-const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.size, w.state, COALESCE(x.email, ''), w.port, w.cpu_milli, w.mem_mb, w.created_at`
+const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
+  COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until`
+
+const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
 func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
-	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.size, &w.state, &w.owner, &w.port, &w.cpu, &w.mem, &w.created)
+	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
+		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil)
 	return w, err
 }
 
-// appStatus works out what a consumer should see about a workload: its state
-// in plain words, where it runs, and why it waits or failed.
-func (s *Server) appStatus(rec workloadRec, details bool) appView {
-	v := appView{Name: rec.name, Kind: rec.kind, Image: rec.image, Port: rec.port, Cmd: decodeCmd(rec.cmd),
-		Size: rec.size, CPUMilli: rec.cpu, MemMB: rec.mem, Created: rec.created, Owner: rec.owner}
+// deployment works out what a consumer sees about a workload: its copies, and
+// its state in plain words with the reason it waits or failed.
+func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
+	v := deploymentView{Name: rec.name, Kind: rec.kind, Image: rec.image, Port: rec.port, Size: rec.size, Units: rec.units,
+		CPUMilli: rec.cpu, MemMB: rec.mem, Mode: rec.mode, Replicas: rec.replicas, Owner: rec.owner, OrgID: rec.orgID,
+		OrgName: rec.orgName, Created: rec.created, LeaseUntil: rec.leaseUntil, Copies: []copyView{}}
+	if e := decodeEnv(rec.env); len(e) > 0 {
+		v.Env = e
+	}
 	if rec.kind == proto.KindService {
 		v.URL = s.appURL(rec.name)
 	}
-	var istate, ierr, iout, laptop string
-	var code sql.NullInt64
-	err := s.db.QueryRow(`SELECT i.state, i.error, i.output, i.exit_code, COALESCE(m.name, '') FROM instances i
-LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 1`, rec.id).
-		Scan(&istate, &ierr, &iout, &code, &laptop)
-	placed := err == nil
-	if code.Valid {
-		c := int(code.Int64)
-		v.ExitCode = &c
-	}
-	v.Laptop = laptop
-	switch {
-	case rec.state == "failed":
-		v.Status, v.Detail = "failed", ierr
-		if v.Detail == "" {
-			v.Detail = lastLine(iout)
+	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.output
+FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
+	var lastLogs, lastErr string
+	if err == nil {
+		for rows.Next() {
+			var c copyView
+			var out string
+			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &out)
+			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
+				lastLogs = out
+			}
+			if lastErr == "" && c.Error != "" {
+				lastErr = c.Error
+			}
+			v.Copies = append(v.Copies, c)
 		}
-	case rec.state == "done":
-		v.Status = "done"
-	case placed && istate == proto.StateRunning:
-		v.Status = "running"
-	case placed && (istate == proto.StateAssigned || istate == proto.StateStarting):
-		v.Status, v.Detail = "starting", "downloading the image and starting it"
-	case placed && istate == proto.StateFailed:
-		v.Status, v.Detail = "retrying", "failed on "+laptop+": "+ierr+"; trying another laptop"
-	default:
-		v.Status, v.Detail, v.Laptop = "waiting", s.waitingReason(rec.cpu, rec.mem), ""
+		rows.Close()
 	}
-	if details {
-		v.Logs = iout
-		if wv, err := s.workloadView(rec.name); err == nil {
-			v.Attempts = wv.Instances
-			for i := range v.Attempts {
-				v.Attempts[i].Output = ""
+	var serving, starting, live int
+	recentFail := false
+	for _, c := range v.Copies {
+		switch c.State {
+		case proto.StateRunning:
+			live++
+			if c.Role == proto.RolePrimary && (c.Tunnel || rec.kind == proto.KindJob) {
+				serving++
+			} else if c.Role == proto.RolePrimary {
+				starting++
+			}
+		case proto.StateAssigned, proto.StateStarting:
+			live++
+			if c.Role == proto.RolePrimary {
+				starting++
+			}
+		case proto.StateFailed, proto.StateLost, proto.StateEvicted:
+			if c.Updated > nowMS()-failedRecently.Milliseconds() {
+				recentFail = true
 			}
 		}
 	}
-	var milliMS float64
-	s.db.QueryRow(`SELECT COALESCE(SUM((CASE WHEN i.ended_at > 0 THEN i.ended_at ELSE ? END - i.started_at) * ?), 0)
-FROM instances i WHERE i.workload_id = ? AND i.started_at > 0`, nowMS(), rec.cpu, rec.id).Scan(&milliMS)
-	v.Credits = milliMS / 1000 / 3_600_000 * creditsPerCPUHour
+	switch {
+	case rec.state == "failed":
+		v.Status, v.Detail = "failed", lastErr
+		if v.Detail == "" {
+			v.Detail = lastLine(lastLogs)
+		}
+	case rec.state == "expired":
+		v.Status, v.Detail = "expired", "its organization's lease ended"
+	case rec.state == "done":
+		v.Status = "done"
+	case serving > 0:
+		v.Status = "serving"
+	case starting > 0:
+		v.Status, v.Detail = "starting", "downloading the image and starting it"
+	case recentFail:
+		v.Status, v.Detail = "retrying", lastErr+": trying another machine"
+	default:
+		v.Status, v.Detail = "waiting", s.waitingReason(rec)
+	}
+	if details {
+		v.Logs = lastLogs
+		v.Failovers = s.failoversOf(` AND f.workload_id = ?`, rec.id)
+	}
+	var mc int64
+	s.db.QueryRow(`SELECT COALESCE(SUM(-x.delta_mc), 0) FROM credit_ledger x JOIN leases l ON l.id = x.lease_id
+WHERE l.workload_id = ? AND x.delta_mc < 0`, rec.id).Scan(&mc)
+	v.Credits = float64(mc) / 1000
 	return v
 }
 
@@ -185,79 +296,34 @@ func lastLine(out string) string {
 }
 
 // waitingReason says why a workload has no copy placed yet.
-func (s *Server) waitingReason(cpu, mem int) string {
-	ms, err := s.machines(` AND m.status = 'online'`)
+func (s *Server) waitingReason(rec workloadRec) string {
+	cond, args := scope{Org: rec.orgID}.cond("m.org_id")
+	ms, err := s.machines(` AND m.status = 'online' AND `+cond, args...)
 	switch {
 	case err != nil:
-		return "being placed on a laptop"
+		return "being placed on a machine"
 	case len(ms) == 0:
-		return "no laptop is online right now: it starts as soon as one joins"
+		return "no machine in this cloud is online right now: it starts as soon as one joins"
 	}
 	for _, m := range ms {
-		if m.CPUMilli >= cpu && m.MemMB >= mem {
-			return "no laptop has room for this size right now: it starts when one frees up"
+		if m.CPUMilli >= rec.cpu && m.MemMB >= rec.mem {
+			return "no machine has room for this size right now: it starts when one frees up"
 		}
 	}
-	return "no laptop online shares this much: pick a smaller size, or wait for a bigger laptop"
+	return "no machine online shares this much: pick a smaller size, or wait for a bigger machine"
 }
 
-// handleMe tells the page who is logged in, and their credits: earned by
-// sharing laptops, spent by running apps.
-func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
-	var earned, spent float64
-	now := nowMS()
-	s.db.QueryRow(`SELECT COALESCE(SUM((CASE WHEN i.ended_at > 0 THEN i.ended_at ELSE ? END - i.started_at) * w.cpu_milli), 0)
-FROM instances i JOIN workloads w ON w.id = i.workload_id JOIN machines m ON m.id = i.machine_id
-WHERE m.owner_id = ? AND i.started_at > 0`, now, u.ID).Scan(&earned)
-	s.db.QueryRow(`SELECT COALESCE(SUM((CASE WHEN i.ended_at > 0 THEN i.ended_at ELSE ? END - i.started_at) * w.cpu_milli), 0)
-FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE w.created_by = ? AND i.started_at > 0`, now, u.ID).Scan(&spent)
-	toCredits := func(milliMS float64) float64 { return milliMS / 1000 / 3_600_000 * creditsPerCPUHour }
-	writeJSON(w, 200, map[string]any{"user": u, "earned": toCredits(earned), "spent": toCredits(spent),
-		"app_url": s.cfg.AppURL, "download": s.downloadPath() != ""})
-}
-
-// downloadPath is the provider app's zip, if this control plane hands it out.
-func (s *Server) downloadPath() string {
-	if s.cfg.DownloadDir == "" {
-		return ""
-	}
-	p := filepath.Join(s.cfg.DownloadDir, "Meshly.zip")
-	if st, err := os.Stat(p); err != nil || st.IsDir() {
-		return ""
-	}
-	return p
-}
-
-// handleDownload hands out the provider app: Meshly.exe and its agent, with
-// this control plane's address built in and no secrets inside.
-func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
-	p := s.downloadPath()
-	if p == "" {
-		fail(w, 404, "the desktop app is not available here yet")
-		return
-	}
-	w.Header().Set("Content-Disposition", `attachment; filename="Meshly.zip"`)
-	http.ServeFile(w, r, p)
-}
-
-// ownWorkload loads a workload its consumer (or an admin) may see.
-func (s *Server) ownWorkload(name string, u account) (workloadRec, error) {
-	rec, err := scanWorkload(s.db.QueryRow(`SELECT `+workloadCols+` FROM workloads w LEFT JOIN users x ON x.id = w.created_by
-WHERE w.name = ? AND w.state != 'removed'`, name))
-	if err != nil {
-		return rec, errors.New("no such app")
-	}
-	var createdBy string
-	s.db.QueryRow(`SELECT created_by FROM workloads WHERE id = ?`, rec.id).Scan(&createdBy)
-	if createdBy != u.ID && !u.IsAdmin {
+// ownDeployment loads a deployment its consumer, or an admin of its cloud, may see.
+func (s *Server) ownDeployment(name string, u account) (workloadRec, error) {
+	rec, err := scanWorkload(s.db.QueryRow(`SELECT `+workloadCols+workloadFrom+` WHERE w.name = ? AND w.state != 'removed'`, name))
+	if err != nil || (rec.createdBy != u.ID && !u.manages(rec.orgID)) {
 		return rec, errors.New("no such app")
 	}
 	return rec, nil
 }
 
-func (s *Server) listApps(where string, args ...any) ([]appView, error) {
-	rows, err := s.db.Query(`SELECT `+workloadCols+` FROM workloads w LEFT JOIN users x ON x.id = w.created_by
-WHERE w.state != 'removed'`+where+` ORDER BY w.created_at DESC`, args...)
+func (s *Server) listDeployments(where string, args ...any) ([]deploymentView, error) {
+	rows, err := s.db.Query(`SELECT `+workloadCols+workloadFrom+` WHERE w.state != 'removed'`+where+` ORDER BY w.created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -268,47 +334,60 @@ WHERE w.state != 'removed'`+where+` ORDER BY w.created_at DESC`, args...)
 		}
 	}
 	rows.Close()
-	out := []appView{}
+	out := []deploymentView{}
 	for _, rec := range recs {
-		out = append(out, s.appStatus(rec, false))
+		out = append(out, s.deployment(rec, false))
 	}
 	return out, nil
 }
 
-func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request, u account) {
-	apps, err := s.listApps(` AND w.created_by = ?`, u.ID)
+// handleListDeployments: the person's own apps; ?all=1 lets an admin see
+// every app in the scope (an organization's admin: every app in it).
+func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, u account) {
+	var where string
+	var args []any
+	if (u.IsAdmin || u.runsOrg()) && r.URL.Query().Get("all") != "" {
+		cond, a := s.scopeOf(r, u).cond("w.org_id")
+		where, args = ` AND `+cond, a
+	} else {
+		where, args = ` AND w.created_by = ?`, []any{u.ID}
+	}
+	out, err := s.listDeployments(where, args...)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	for i := range apps {
-		apps[i].Owner = ""
-	}
-	writeJSON(w, 200, apps)
+	writeJSON(w, 200, out)
 }
 
-func sizeOf(name string) (string, [2]int, bool) {
-	if name == "" {
-		name = "small"
-	}
-	sz, ok := appSizes[name]
-	return name, sz, ok
-}
-
-// handleCreateApp deploys an image as a service; its address comes back at
-// once and works as soon as it runs on a laptop.
-func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request, u account) {
+// handleCreateDeployment deploys an image as a service; its address comes back
+// at once and works as soon as a copy runs. The size is small, medium, large,
+// or custom with its own CPU and memory. An organization's app may have a
+// lease: it stops when the lease ends.
+func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, u account) {
 	var req struct {
-		Name  string `json:"name"`
-		Image string `json:"image"`
-		Port  int    `json:"port"`
-		Size  string `json:"size"`
+		Name         string            `json:"name"`
+		Image        string            `json:"image"`
+		Port         int               `json:"port"`
+		Size         string            `json:"size"`
+		CPUMilli     int               `json:"cpu_milli"` // custom size only
+		MemMB        int               `json:"mem_mb"`    // custom size only
+		Mode         string            `json:"mode"`
+		Replicas     int               `json:"replicas"`
+		Env          map[string]string `json:"env"`
+		LeaseMinutes int               `json:"lease_minutes"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
 	req.Name, req.Image = strings.ToLower(strings.TrimSpace(req.Name)), strings.TrimSpace(req.Image)
-	size, sz, ok := sizeOf(req.Size)
+	if req.Size == "" {
+		req.Size = "small"
+	}
+	cpu, mem := req.CPUMilli, req.MemMB
+	if units, ok := appSizes[req.Size]; ok {
+		cpu, mem = units*unitCPU, units*unitMem
+	}
 	switch {
 	case !appNameRe.MatchString(req.Name):
 		fail(w, 400, "the name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
@@ -316,73 +395,51 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request, u accou
 	case reservedNames[req.Name]:
 		fail(w, 409, "that name is taken: pick another")
 		return
-	case !ok:
-		fail(w, 400, "size must be small, medium or large")
+	case appSizes[req.Size] == 0 && req.Size != "custom":
+		fail(w, 400, "size must be small, medium, large or custom")
+		return
+	case cpu < customMinCPU || cpu > customMaxCPU || mem < customMinMem || mem > customMaxMem:
+		fail(w, 400, fmt.Sprintf("a custom size is %g to %d cores and %d MB to %d GB",
+			float64(customMinCPU)/1000, customMaxCPU/1000, customMinMem, customMaxMem/1024))
+		return
+	case req.LeaseMinutes < 0 || req.LeaseMinutes > 7*24*60:
+		fail(w, 400, "a lease is 1 minute to 7 days")
 		return
 	}
-	_, code, err := s.createWorkload(proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image,
-		Port: req.Port, CPUMilli: sz[0], MemMB: sz[1], Replicas: 1, Owner: u.Email}, u.ID, size)
+	org := s.scopeOf(r, u).target(u)
+	var leaseUntil int64
+	if req.LeaseMinutes > 0 {
+		leaseUntil = time.Now().Add(time.Duration(req.LeaseMinutes) * time.Minute).UnixMilli()
+	}
+	_, code, err := s.createWorkload(workloadSpec{
+		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
+			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
+		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil})
 	if err != nil {
 		fail(w, code, err.Error())
 		return
 	}
-	log.Printf("web: %s deployed %s (%s, %s)", u.Email, req.Name, req.Image, size)
-	rec, _ := s.ownWorkload(req.Name, u)
-	writeJSON(w, 200, s.appStatus(rec, false))
+	log.Printf("web: %s deployed %s (%s, %s: %d mCPU %d MB, %s) in %q", u.Email, req.Name, req.Image, req.Size, cpu, mem, req.Mode, org)
+	rec, _ := s.ownDeployment(req.Name, u)
+	writeJSON(w, 200, s.deployment(rec, false))
 }
 
-// handleCreateJob runs a command to completion in one of a few ready-made
-// environments (or any image), on whichever laptop has room.
-func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request, u account) {
-	var req struct {
-		Image   string `json:"image"`
-		Command string `json:"command"`
-		Size    string `json:"size"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	req.Command = strings.TrimSpace(req.Command)
-	size, sz, ok := sizeOf(req.Size)
-	switch {
-	case req.Command == "":
-		fail(w, 400, "enter a command to run")
-		return
-	case len(req.Command) > 8000:
-		fail(w, 400, "the command is too long")
-		return
-	case !ok:
-		fail(w, 400, "size must be small, medium or large")
-		return
-	}
-	name := "job-" + newSecret()[:6]
-	_, code, err := s.createWorkload(proto.WorkloadRequest{Name: name, Kind: proto.KindJob, Image: strings.TrimSpace(req.Image),
-		Cmd: []string{"sh", "-c", req.Command}, CPUMilli: sz[0], MemMB: sz[1], Retries: 2, Owner: u.Email}, u.ID, size)
-	if err != nil {
-		fail(w, code, err.Error())
-		return
-	}
-	log.Printf("web: %s started %s (%s)", u.Email, name, req.Image)
-	rec, _ := s.ownWorkload(name, u)
-	writeJSON(w, 200, s.appStatus(rec, false))
-}
-
-func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request, u account) {
-	rec, err := s.ownWorkload(r.PathValue("name"), u)
+func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request, u account) {
+	rec, err := s.ownDeployment(r.PathValue("name"), u)
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
 	}
-	writeJSON(w, 200, s.appStatus(rec, true))
+	writeJSON(w, 200, s.deployment(rec, true))
 }
 
-func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request, u account) {
+func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request, u account) {
 	name := r.PathValue("name")
-	if _, err := s.ownWorkload(name, u); err != nil {
+	if _, err := s.ownDeployment(name, u); err != nil {
 		fail(w, 404, err.Error())
 		return
 	}
-	if code, err := s.removeWorkload(name); err != nil {
+	if code, err := s.stopWorkload(name, "removed"); err != nil {
 		fail(w, code, err.Error())
 		return
 	}
@@ -390,17 +447,17 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request, u accou
 	writeJSON(w, 200, map[string]string{"removed": name})
 }
 
-// window reads ?minutes= for graphs: 5 minutes to 24 hours, 30 by default.
+// window reads ?minutes= for graphs: 5 minutes to 30 days, 30 minutes by default.
 func window(r *http.Request) time.Duration {
 	m, err := strconv.Atoi(r.URL.Query().Get("minutes"))
 	if err != nil || m <= 0 {
 		m = 30
 	}
-	return time.Duration(min(max(m, 5), 24*60)) * time.Minute
+	return time.Duration(min(max(m, 5), 30*24*60)) * time.Minute
 }
 
-func (s *Server) handleAppMetrics(w http.ResponseWriter, r *http.Request, u account) {
-	rec, err := s.ownWorkload(r.PathValue("name"), u)
+func (s *Server) handleDeploymentMetrics(w http.ResponseWriter, r *http.Request, u account) {
+	rec, err := s.ownDeployment(r.PathValue("name"), u)
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
@@ -414,103 +471,246 @@ func (s *Server) handleAppMetrics(w http.ResponseWriter, r *http.Request, u acco
 	writeJSON(w, 200, map[string]any{"usage": pts, "cpu_milli": rec.cpu, "mem_mb": rec.mem})
 }
 
-// --- providers
+// followFor is how long logs stream after the dashboard last asked.
+const followFor = 30 * time.Second
 
-// handleProviderKey gives a signed-in provider a one-time key: the laptop that
-// joins with it is theirs. The desktop app asks for one when it sets up a laptop.
-func (s *Server) handleProviderKey(w http.ResponseWriter, r *http.Request, u account) {
-	k, err := s.createKey(u.ID, 1, 1)
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	log.Printf("web: %s asked for a key to share a laptop", u.Email)
-	writeJSON(w, 200, k)
-}
-
-type providerMachine struct {
-	proto.MachineView
-	PoolMS     int64   `json:"pool_ms"`  // time in the pool, able to take work
-	UsageMS    int64   `json:"usage_ms"` // time apps ran here, added up
-	CPUHours   float64 `json:"cpu_hours"`
-	Credits    float64 `json:"credits"`
-	AppsServed int     `json:"apps_served"`
-}
-
-func (s *Server) providerView(m machineRow, now int64) providerMachine {
-	v := providerMachine{MachineView: m.MachineView, PoolMS: m.poolTime(now)}
-	var usage, milliMS float64
-	s.db.QueryRow(`SELECT COALESCE(SUM(e - i.started_at), 0), COALESCE(SUM((e - i.started_at) * w.cpu_milli), 0), COUNT(DISTINCT i.workload_id)
-FROM (SELECT *, CASE WHEN ended_at > 0 THEN ended_at ELSE ? END AS e FROM instances) i
-JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = ? AND i.started_at > 0`, now, m.ID).Scan(&usage, &milliMS, &v.AppsServed)
-	v.UsageMS = int64(usage)
-	v.CPUHours = milliMS / 1000 / 3_600_000
-	v.Credits = v.CPUHours * creditsPerCPUHour
-	return v
-}
-
-func (s *Server) handleProviderMachines(w http.ResponseWriter, r *http.Request, u account) {
-	ms, err := s.machines(` AND m.owner_id = ?`, u.ID)
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	now := nowMS()
-	out := []providerMachine{}
-	for _, m := range ms {
-		out = append(out, s.providerView(m, now))
-	}
-	writeJSON(w, 200, out)
-}
-
-// handleMachineMetrics graphs a laptop: the whole device, and Meshly's part of
-// it. Its provider and admins may look.
-func (s *Server) handleMachineMetrics(w http.ResponseWriter, r *http.Request, u account) {
-	ms, err := s.machines(` AND m.id = ?`, r.PathValue("id"))
-	if err != nil || len(ms) == 0 || (ms[0].ownerID != u.ID && !u.IsAdmin) {
-		fail(w, 404, "no such laptop")
-		return
-	}
-	device, err1 := s.metrics.machineSeries(ms[0].ID, "", window(r))
-	meshly, err2 := s.metrics.machineSeries(ms[0].ID, "*", window(r))
-	if err := errors.Join(err1, err2); err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"device": device, "meshly": meshly})
-}
-
-// --- admins
-
-func (s *Server) handleAdminMachines(w http.ResponseWriter, r *http.Request, u account) {
-	ms, err := s.machines("")
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	now := nowMS()
-	out := []providerMachine{}
-	for _, m := range ms {
-		out = append(out, s.providerView(m, now))
-	}
-	writeJSON(w, 200, out)
-}
-
-func (s *Server) handleAdminRemoveMachine(w http.ResponseWriter, r *http.Request, u account) {
-	id, err := s.removeMachine(r.PathValue("id"))
+// handleDeploymentLogs returns each copy's latest log lines. With ?follow=1
+// the agents send new lines every few seconds for the next followFor, so the
+// dashboard can show them live while someone watches.
+func (s *Server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request, u account) {
+	rec, err := s.ownDeployment(r.PathValue("name"), u)
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
 	}
-	log.Printf("web: admin %s removed laptop %s", u.Email, id)
-	writeJSON(w, 200, map[string]string{"removed": id})
-}
-
-func (s *Server) handleAdminApps(w http.ResponseWriter, r *http.Request, u account) {
-	apps, err := s.listApps("")
+	if r.URL.Query().Get("follow") != "" {
+		var was int64
+		s.db.QueryRow(`SELECT logs_until FROM workloads WHERE id = ?`, rec.id).Scan(&was)
+		s.db.Exec(`UPDATE workloads SET logs_until = ? WHERE id = ?`, time.Now().Add(followFor).UnixMilli(), rec.id)
+		if was < nowMS() {
+			// Just started following: tell the agents now, not at their next sync.
+			for _, m := range s.ids(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND state IN `+active, rec.id) {
+				s.db.Exec(`UPDATE machines SET version = version + 1 WHERE id = ?`, m)
+				s.waits.wake(m)
+			}
+		}
+	}
+	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, ''), i.state, i.output, i.updated_at FROM instances i
+LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? AND (i.state IN `+active+` OR i.output != '')
+ORDER BY i.created_at DESC LIMIT 5`, rec.id)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, apps)
+	defer rows.Close()
+	type logsView struct {
+		Instance string `json:"instance"`
+		Role     string `json:"role"`
+		Machine  string `json:"machine"`
+		State    string `json:"state"`
+		Logs     string `json:"logs"`
+		Updated  int64  `json:"updated"`
+	}
+	out := []logsView{}
+	for rows.Next() {
+		var l logsView
+		rows.Scan(&l.Instance, &l.Role, &l.Machine, &l.State, &l.Logs, &l.Updated)
+		out = append(out, l)
+	}
+	writeJSON(w, 200, out)
+}
+
+// --- providers
+
+// handleMachineMetrics graphs a machine: the whole device, and the platform's
+// part of it. Its provider and the admins of its cloud may look.
+func (s *Server) handleMachineMetrics(w http.ResponseWriter, r *http.Request, u account) {
+	ms, err := s.machines(` AND m.id = ?`, r.PathValue("id"))
+	if err != nil || len(ms) == 0 || (ms[0].ownerID != u.ID && !u.manages(ms[0].orgID)) {
+		fail(w, 404, "no such machine")
+		return
+	}
+	device, err1 := s.metrics.machineSeries(ms[0].ID, "", window(r))
+	apps, err2 := s.metrics.machineSeries(ms[0].ID, "*", window(r))
+	if err := errors.Join(err1, err2); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"device": device, "apps": apps})
+}
+
+// --- failovers
+
+type failoverView struct {
+	App         string `json:"app"`
+	FromMachine string `json:"from_machine"`
+	ToMachine   string `json:"to_machine,omitempty"`
+	How         string `json:"how,omitempty"` // standby promoted, new copy
+	Reason      string `json:"reason"`
+	DownAt      int64  `json:"down_at"`
+	DetectedAt  int64  `json:"detected_at"`
+	ServingAt   int64  `json:"serving_at,omitempty"` // 0 while not yet serving again
+	Seconds     float64 `json:"seconds,omitempty"`   // down to serving again
+}
+
+func (s *Server) failoversOf(where string, args ...any) []failoverView {
+	rows, err := s.db.Query(`SELECT w.name, COALESCE(fm.name, f.from_machine), COALESCE(tm.name, f.to_machine), f.how, f.reason,
+  f.down_at, f.detected_at, f.serving_at
+FROM failovers f JOIN workloads w ON w.id = f.workload_id
+LEFT JOIN machines fm ON fm.id = f.from_machine LEFT JOIN machines tm ON tm.id = f.to_machine
+WHERE TRUE`+where+` ORDER BY f.detected_at DESC LIMIT 100`, args...)
+	out := []failoverView{}
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f failoverView
+		rows.Scan(&f.App, &f.FromMachine, &f.ToMachine, &f.How, &f.Reason, &f.DownAt, &f.DetectedAt, &f.ServingAt)
+		if f.ServingAt > 0 {
+			f.Seconds = float64(f.ServingAt-f.DownAt) / 1000
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// handleFailovers: an admin's scope, or a consumer's own apps.
+func (s *Server) handleFailovers(w http.ResponseWriter, r *http.Request, u account) {
+	if u.IsAdmin || u.runsOrg() {
+		cond, args := s.scopeOf(r, u).cond("w.org_id")
+		writeJSON(w, 200, s.failoversOf(` AND `+cond, args...))
+		return
+	}
+	writeJSON(w, 200, s.failoversOf(` AND w.created_by = ?`, u.ID))
+}
+
+// --- admins
+
+type cloudSummary struct {
+	Cloud       string         `json:"cloud"` // "community" or an organization's name
+	OrgID       string         `json:"org_id,omitempty"`
+	Capacity    map[string]int `json:"capacity"` // promises by status
+	Mem         map[string]int `json:"mem_mb"`   // memory shared, by status
+	MemFree     int            `json:"mem_free_mb"`
+	Machines    int            `json:"machines"`
+	Deployments map[string]int `json:"deployments"` // by status
+	Members     int            `json:"members"`
+}
+
+// handleOverview sums up each cloud in the scope: capacity by status (the
+// lifecycle the admin watches), memory, machines and apps.
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, u account) {
+	sc := s.scopeOf(r, u)
+	caps, err := s.capacities(sc, "")
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	clouds := map[string]*cloudSummary{}
+	get := func(org, name string) *cloudSummary {
+		c := clouds[org]
+		if c == nil {
+			if name == "" {
+				name = "community"
+			}
+			c = &cloudSummary{Cloud: name, OrgID: org, Capacity: map[string]int{}, Mem: map[string]int{}, Deployments: map[string]int{}}
+			for _, st := range []string{capPromised, capProvisioned, capUsable, capUsed, capOffline} {
+				c.Capacity[st], c.Mem[st] = 0, 0
+			}
+			clouds[org] = c
+		}
+		return c
+	}
+	if sc.All || sc.Org == "" {
+		get("", "community")
+	}
+	orgRows, _ := s.db.Query(`SELECT id, name FROM orgs`)
+	orgNames := map[string]string{}
+	for orgRows != nil && orgRows.Next() {
+		var id, name string
+		orgRows.Scan(&id, &name)
+		orgNames[id] = name
+		if sc.All || sc.Org == id {
+			get(id, name)
+		}
+	}
+	if orgRows != nil {
+		orgRows.Close()
+	}
+	for _, c := range caps {
+		cs := get(c.OrgID, orgNames[c.OrgID])
+		cs.Capacity[c.Status]++
+		cs.Mem[c.Status] += c.AllocMem
+		cs.MemFree += c.FreeMem
+		if c.MachineID != "" && c.Status != capOffline {
+			cs.Machines++
+		}
+	}
+	deps, _ := s.listDeployments(``)
+	for _, d := range deps {
+		if cs := clouds[d.OrgID]; cs != nil {
+			cs.Deployments[d.Status]++
+		}
+	}
+	for org, cs := range clouds {
+		cond, args := scope{Org: org}.cond("org_id")
+		s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE `+cond, args...).Scan(&cs.Members)
+	}
+	out := []cloudSummary{}
+	if c := clouds[""]; c != nil {
+		out = append(out, *c)
+	}
+	for org, c := range clouds {
+		if org != "" {
+			out = append(out, *c)
+		}
+	}
+	cond, args := sc.cond("w.org_id")
+	waiting := s.failoversOf(` AND f.serving_at = 0 AND `+cond, args...)
+	writeJSON(w, 200, map[string]any{"clouds": out, "capacity": caps, "failovers": len(waiting)})
+}
+
+// handleTrends graphs the platform over time (VictoriaMetrics): memory shared
+// by status, apps by state, and failover times, for the scope's cloud.
+func (s *Server) handleTrends(w http.ResponseWriter, r *http.Request, u account) {
+	sc := s.scopeOf(r, u)
+	sel := ""
+	if !sc.All {
+		sel = `org="` + orgLabel(sc.Org) + `"`
+	}
+	win := window(r)
+	mem, err1 := s.metrics.trend(`sum by (status) (cc_capacity_mem_mb{`+sel+`})`, "status", win)
+	deps, err2 := s.metrics.trend(`sum by (state) (cc_deployments{`+sel+`})`, "state", win)
+	if err := errors.Join(err1, err2); err != nil {
+		fail(w, 502, err.Error())
+		return
+	}
+	out := map[string]any{"mem_mb": mem, "deployments": deps}
+	if sc.All { // failover times are labelled by app only
+		fo, err := s.metrics.trend(`max by (app) (cc_failover_seconds)`, "app", win)
+		if err != nil {
+			fail(w, 502, err.Error())
+			return
+		}
+		out["failover_seconds"] = fo
+	}
+	writeJSON(w, 200, out)
+}
+
+// handleAdminRemoveMachine takes a machine out of the pool: the platform admin
+// any machine, an organization's admin its servers.
+func (s *Server) handleAdminRemoveMachine(w http.ResponseWriter, r *http.Request, u account) {
+	ms, err := s.machines(` AND m.id = ?`, r.PathValue("id"))
+	if err != nil || len(ms) == 0 || !u.manages(ms[0].orgID) {
+		fail(w, 404, "no such machine")
+		return
+	}
+	id, err := s.removeMachine(ms[0].ID)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	log.Printf("web: admin %s removed machine %s", u.Email, id)
+	writeJSON(w, 200, map[string]string{"removed": id})
 }

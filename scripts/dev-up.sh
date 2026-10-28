@@ -1,0 +1,73 @@
+#!/bin/bash
+# Local stack for working on the dashboard and the agent: Piko, and the control
+# plane on :9080 with its own database, which starts empty (the first account
+# to sign up becomes the admin). Machines join the way real ones do: promise
+# one in the dashboard (Provide → Add a machine → A Linux server), then start a
+# local agent here with the key from its join command.
+# Needs the cc-pg and cc-vm test containers (see README) and podman, as root in WSL.
+# Usage: scripts/dev-up.sh                            start, or restart, keeping the data
+#        scripts/dev-up.sh agent NAME [KEY [CPU MEM]]  start a local agent; the key only the first
+#                                                     time; CPU in millicores, MEM in MB (default 2000 2048)
+#        scripts/dev-up.sh down                       stop everything
+#        scripts/dev-up.sh reset                      stop everything and delete all the data
+set -u
+cd "$(dirname "$0")/.."
+R=$(pwd)
+W=/tmp/cc-dev
+SECRET=dev-secret-123
+export CGO_ENABLED=0
+
+stop() {
+  pkill -f "[/]tmp/cc-dev/" 2>/dev/null
+  pkill -f "[p]iko server --proxy.bind-addr 127.0.0.1:9100" 2>/dev/null # one started from elsewhere
+  sleep 1
+  for c in $(podman ps -a --format '{{.Names}}' | grep '^fyp-'); do podman rm -f "$c" >/dev/null 2>&1; done
+}
+
+# agent NAME [KEY [CPU MEM]]: without a key, the machine must have joined before.
+agent() {
+  local name=$1 key=${2:-} dir=$W/agents/$1
+  [ -n "$key" ] || [ -f "$dir/identity.json" ] || { echo "$name has not joined yet: pass the key from the dashboard" >&2; return 1; }
+  mkdir -p "$dir"
+  [ $# -ge 4 ] && echo "$3 $4" > "$dir/size"
+  local size
+  size=$(cat "$dir/size" 2>/dev/null || echo "2000 2048")
+  pkill -f "[/]tmp/cc-dev/agent .*-name $name " 2>/dev/null
+  setsid $W/agent -cp http://127.0.0.1:9080 -piko-url http://127.0.0.1:9001 ${key:+-key $key} -name "$name" \
+    -cpu ${size% *} -mem ${size#* } -state-dir "$dir" -local "" >> $W/$name.log 2>&1 < /dev/null &
+  echo "agent $name started (log: $W/$name.log)"
+}
+
+case "${1:-}" in
+down)
+  stop; echo stopped; exit 0 ;;
+reset)
+  stop
+  podman exec cc-pg psql -U cc -d cc -qc 'DROP SCHEMA IF EXISTS dev CASCADE;' >/dev/null 2>&1
+  rm -rf $W
+  echo "stopped, and the data is deleted"; exit 0 ;;
+agent)
+  [ $# -ge 2 ] || { echo "usage: scripts/dev-up.sh agent NAME [KEY [CPU MEM]]" >&2; exit 1; }
+  mkdir -p $W && go build -o $W/agent ./cmd/agent || exit 1
+  shift; agent "$@"; exit ;;
+esac
+
+PIKO=${PIKO:-$(command -v piko || echo "$R/dist/Meshly/agent/piko")}
+[ -x "$PIKO" ] || { echo "piko v0.10.1 not found: go install github.com/andydunstall/piko@v0.10.1, or set PIKO=" >&2; exit 1; }
+stop
+mkdir -p $W/agents && cp "$PIKO" $W/piko
+go build -o $W/controlplane ./cmd/controlplane && go build -o $W/agent ./cmd/agent || exit 1
+podman start cc-pg cc-vm >/dev/null 2>&1; sleep 2
+podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/null 2>&1
+setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.0.0.1:9001 --admin.bind-addr 127.0.0.1:9002 \
+  --cluster.gossip.bind-addr 127.0.0.1:9003 --upstream.auth.hmac-secret-key $SECRET > $W/piko.log 2>&1 < /dev/null &
+DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 PIKO_SECRET=$SECRET \
+  PIKO_ADMIN=http://127.0.0.1:9002 setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
+  -tunnel-url http://127.0.0.1:9001 -meter-every 20s -app-url 'http://{name}.apps.localhost:9100/' > $W/cp.log 2>&1 < /dev/null &
+sleep 2
+for d in $W/agents/*/; do # machines that joined before come back
+  [ -f "$d/identity.json" ] && agent "$(basename "$d")"
+done
+echo "up: http://localhost:9080 (the first account to sign up becomes the admin)"
+echo "add a machine: promise it in the dashboard, then: scripts/dev-up.sh agent NAME KEY"
+echo "an app through Piko: curl -H 'x-piko-endpoint: APP' http://127.0.0.1:9100/"

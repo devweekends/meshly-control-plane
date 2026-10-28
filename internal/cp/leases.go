@@ -1,0 +1,253 @@
+package cp
+
+import (
+	"database/sql"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Leases and credits. A lease is one copy of an app holding units of a
+// provider's capacity, from the moment it runs until it stops (or, for a
+// standby that is promoted, until its role changes). Every MeterEvery the meter
+// bills each lease for the time since it was last billed: the consumer pays,
+// the provider earns, as two rows of the credit ledger. Balances are sums.
+// Inside an organization nobody pays: its leases only record usage.
+//
+// Credits are kept as millicredits (1 credit = 1000).
+
+const (
+	// ratePrimary is what one unit costs per minute while it serves.
+	ratePrimaryMC = 1000
+	// rateStandbyMC: a warm standby holds capacity but serves nobody.
+	rateStandbyMC = 250
+	// welcomeMC is given to every new account, so a consumer can deploy at once.
+	welcomeMC = 500_000
+)
+
+func rateMC(role string) int64 {
+	if role == "standby" {
+		return rateStandbyMC
+	}
+	return ratePrimaryMC
+}
+
+// openLease starts billing an instance that has started running (or has just
+// changed role). It does nothing if the instance already has an open lease.
+func openLease(tx *sql.Tx, instanceID string, now int64) error {
+	_, err := tx.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
+SELECT ?, i.id, i.workload_id, i.machine_id, w.created_by, m.owner_id, w.org_id, w.units, i.role, ?, ?
+FROM instances i JOIN workloads w ON w.id = i.workload_id JOIN machines m ON m.id = i.machine_id
+WHERE i.id = ? AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.instance_id = i.id AND l.end_at = 0)`,
+		newID("l"), now, now, instanceID)
+	return err
+}
+
+func (s *Server) meterLoop() {
+	t := time.NewTicker(s.cfg.MeterEvery)
+	defer t.Stop()
+	for range t.C {
+		if err := s.meterOnce(nowMS()); err != nil {
+			log.Printf("meter: %v", err)
+		}
+	}
+}
+
+// meterOnce closes the leases of copies that stopped, then bills every lease
+// up to now (or up to its end). Billing moves billed_until forward in the same
+// transaction as the ledger rows, so no minute is billed twice.
+func (s *Server) meterOnce(now int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE leases l SET end_at = i.ended_at FROM instances i
+WHERE i.id = l.instance_id AND l.end_at = 0 AND i.ended_at > 0`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT l.id, l.consumer_id, l.provider_id, l.units, l.role, l.billed_until, l.end_at, w.name, l.org_id IS NOT NULL
+FROM leases l JOIN workloads w ON w.id = l.workload_id
+WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
+	if err != nil {
+		return err
+	}
+	type bill struct {
+		id, consumer, provider, role, app string
+		units                             int64
+		from, to                          int64
+		inOrg                             bool
+	}
+	var bills []bill
+	for rows.Next() {
+		var b bill
+		var end int64
+		rows.Scan(&b.id, &b.consumer, &b.provider, &b.units, &b.role, &b.from, &end, &b.app, &b.inOrg)
+		b.to = now
+		if end > 0 {
+			b.to = end
+		}
+		bills = append(bills, b)
+	}
+	rows.Close()
+	for _, b := range bills {
+		mc := b.units * rateMC(b.role) * (b.to - b.from) / 60_000
+		if mc > 0 && !b.inOrg {
+			if b.consumer != "" {
+				tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, at) VALUES(?,?,?,?,?)`,
+					b.consumer, b.id, -mc, "ran "+b.app+" ("+b.role+")", now)
+			}
+			if b.provider != "" {
+				tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, at) VALUES(?,?,?,?,?)`,
+					b.provider, b.id, mc, "hosted "+b.app+" ("+b.role+")", now)
+			}
+		}
+		tx.Exec(`UPDATE leases SET billed_until = ? WHERE id = ?`, b.to, b.id)
+	}
+	return tx.Commit()
+}
+
+// credits is a person's balance and what they earned and spent, in credits.
+type credits struct {
+	Balance float64 `json:"balance"`
+	Earned  float64 `json:"earned"`
+	Spent   float64 `json:"spent"`
+}
+
+func (s *Server) creditsOf(userID string) credits {
+	var bal, earned, spent int64
+	s.db.QueryRow(`SELECT COALESCE(SUM(delta_mc), 0),
+  COALESCE(SUM(delta_mc) FILTER (WHERE lease_id != '' AND delta_mc > 0), 0),
+  COALESCE(SUM(-delta_mc) FILTER (WHERE lease_id != '' AND delta_mc < 0), 0)
+FROM credit_ledger WHERE user_id = ?`, userID).Scan(&bal, &earned, &spent)
+	return credits{Balance: float64(bal) / 1000, Earned: float64(earned) / 1000, Spent: float64(spent) / 1000}
+}
+
+type ledgerEntry struct {
+	At     int64   `json:"at"`
+	Delta  float64 `json:"delta"`
+	Reason string  `json:"reason"`
+}
+
+// handleCredits: the person's balance and their last ledger rows.
+func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request, u account) {
+	rows, err := s.db.Query(`SELECT at, delta_mc, reason FROM credit_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 200`, u.ID)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []ledgerEntry{}
+	for rows.Next() {
+		var e ledgerEntry
+		var mc int64
+		rows.Scan(&e.At, &mc, &e.Reason)
+		e.Delta = float64(mc) / 1000
+		out = append(out, e)
+	}
+	writeJSON(w, 200, map[string]any{"credits": s.creditsOf(u.ID), "ledger": out,
+		"rates": map[string]any{"unit": map[string]int{"cpu_milli": unitCPU, "mem_mb": unitMem},
+			"per_unit_minute": float64(ratePrimaryMC) / 1000, "standby_per_unit_minute": float64(rateStandbyMC) / 1000}})
+}
+
+type leaseView struct {
+	ID       string  `json:"id"`
+	App      string  `json:"app"`
+	Role     string  `json:"role"`
+	Machine  string  `json:"machine"`
+	Consumer string  `json:"consumer"`
+	Provider string  `json:"provider"`
+	Org      string  `json:"org,omitempty"`
+	Units    int     `json:"units"` // what it is billed for
+	CPUMilli int     `json:"cpu_milli"`
+	MemMB    int     `json:"mem_mb"`
+	Start    int64   `json:"start"`
+	End      int64   `json:"end,omitempty"` // 0 while open
+	Credits  float64 `json:"credits"`       // billed so far
+}
+
+// handleLeases lists leases in the scope (admins), or the person's own as
+// consumer or provider.
+func (s *Server) handleLeases(w http.ResponseWriter, r *http.Request, u account) {
+	sc := s.scopeOf(r, u)
+	cond, args := sc.cond("l.org_id")
+	if !u.IsAdmin && !u.runsOrg() {
+		cond += ` AND (l.consumer_id = ? OR l.provider_id = ?)`
+		args = append(args, u.ID, u.ID)
+	}
+	rows, err := s.db.Query(`SELECT l.id, w.name, l.role, COALESCE(m.name, l.machine_id), COALESCE(c.email, ''), COALESCE(p.email, ''),
+  COALESCE(o.name, ''), l.units, w.cpu_milli, w.mem_mb, l.start_at, l.end_at,
+  COALESCE((SELECT SUM(-delta_mc) FROM credit_ledger x WHERE x.lease_id = l.id AND x.delta_mc < 0), 0)
+FROM leases l JOIN workloads w ON w.id = l.workload_id LEFT JOIN machines m ON m.id = l.machine_id
+LEFT JOIN users c ON c.id = l.consumer_id LEFT JOIN users p ON p.id = l.provider_id LEFT JOIN orgs o ON o.id = l.org_id
+WHERE `+cond+` ORDER BY l.start_at DESC LIMIT 300`, args...)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []leaseView{}
+	for rows.Next() {
+		var v leaseView
+		var mc int64
+		rows.Scan(&v.ID, &v.App, &v.Role, &v.Machine, &v.Consumer, &v.Provider, &v.Org, &v.Units, &v.CPUMilli, &v.MemMB, &v.Start, &v.End, &mc)
+		v.Credits = float64(mc) / 1000
+		out = append(out, v)
+	}
+	writeJSON(w, 200, out)
+}
+
+// usageView is what one app used, summed over its leases: how long its copies
+// ran and how much CPU and memory they held meanwhile. In an organization this
+// is the record of who used what, since nobody pays credits there.
+type usageView struct {
+	App       string  `json:"app"`
+	Removed   bool    `json:"removed,omitempty"`
+	Owner     string  `json:"owner"` // email; empty once the person was removed
+	Org       string  `json:"org,omitempty"`
+	CPUMilli  int     `json:"cpu_milli"`
+	MemMB     int     `json:"mem_mb"`
+	Copies    int     `json:"copies"`  // leases: one per copy and role
+	Running   int     `json:"running"` // of them, open now
+	Minutes   float64 `json:"minutes"` // copy-minutes
+	CoreHours float64 `json:"core_hours"`
+	GBHours   float64 `json:"gb_hours"`
+}
+
+// handleUsage sums leases by app: in the scope for admins (an organization's
+// admin: every member's apps), the person's own apps otherwise or with ?mine=1.
+func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request, u account) {
+	cond, args := s.scopeOf(r, u).cond("l.org_id")
+	if (!u.IsAdmin && !u.runsOrg()) || r.URL.Query().Get("mine") != "" {
+		cond += ` AND l.consumer_id = ?`
+		args = append(args, u.ID)
+	}
+	now := nowMS()
+	rows, err := s.db.Query(`SELECT w.name, w.state = 'removed', COALESCE(c.email, ''), COALESCE(o.name, ''), w.cpu_milli, w.mem_mb,
+  COUNT(*), COUNT(*) FILTER (WHERE l.end_at = 0),
+  COALESCE(SUM((CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END) - l.start_at), 0)
+FROM leases l JOIN workloads w ON w.id = l.workload_id LEFT JOIN users c ON c.id = l.consumer_id LEFT JOIN orgs o ON o.id = l.org_id
+WHERE `+cond+`
+GROUP BY w.id, w.name, w.state, c.email, o.name, w.cpu_milli, w.mem_mb ORDER BY 9 DESC`, append([]any{now}, args...)...)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []usageView{}
+	for rows.Next() {
+		var v usageView
+		var ms int64
+		rows.Scan(&v.App, &v.Removed, &v.Owner, &v.Org, &v.CPUMilli, &v.MemMB, &v.Copies, &v.Running, &ms)
+		if i := strings.IndexByte(v.App, '~'); i > 0 { // a removed app's name was freed
+			v.App = v.App[:i]
+		}
+		hours := float64(ms) / 3_600_000
+		v.Minutes = hours * 60
+		v.CoreHours = hours * float64(v.CPUMilli) / 1000
+		v.GBHours = hours * float64(v.MemMB) / 1024
+		out = append(out, v)
+	}
+	writeJSON(w, 200, out)
+}

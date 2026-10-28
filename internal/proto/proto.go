@@ -31,11 +31,22 @@ const (
 	KindJob     = "job"     // runs to completion, returns exit code and output
 )
 
+// Instance roles. A primary serves visitors through its Piko tunnel; a standby
+// runs warm with no tunnel and becomes the primary when the primary is lost.
+const (
+	RolePrimary = "primary"
+	RoleStandby = "standby"
+)
+
 type EnrollRequest struct {
 	Key      string `json:"key"`
 	Name     string `json:"name"`
 	CPUMilli int    `json:"cpu_milli"`
 	MemMB    int    `json:"mem_mb"`
+	// What the machine really has, so an offer can be checked against it.
+	OS         string `json:"os,omitempty"` // windows-wsl, linux, mac
+	HWCPUMilli int    `json:"hw_cpu_milli,omitempty"`
+	HWMemMB    int    `json:"hw_mem_mb,omitempty"`
 }
 
 type EnrollResponse struct {
@@ -51,6 +62,7 @@ type InstanceReport struct {
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Output   string `json:"output,omitempty"` // logs: a job's output, or a service's recent lines
 	Error    string `json:"error,omitempty"`
+	Tunnel   bool   `json:"tunnel,omitempty"` // its Piko tunnel is connected: visitors reach it
 }
 
 // DeviceReport is the whole computer as its own OS measures it. On Windows the
@@ -71,6 +83,9 @@ type HostReport struct {
 	FreeCPUMilli int           `json:"free_cpu_milli"`   // usable for new work after the owner's reserve
 	FreeMemMB    int           `json:"free_mem_mb"`      // usable for new work after the owner's reserve
 	Device       *DeviceReport `json:"device,omitempty"` // the whole computer, when the desktop app reports it
+	// The most this machine can offer: its cores, and its memory, before any reserve.
+	HWCPUMilli int `json:"hw_cpu_milli,omitempty"`
+	HWMemMB    int `json:"hw_mem_mb,omitempty"`
 }
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -110,6 +125,8 @@ type LocalStatus struct {
 	RuntimeError  string          `json:"runtime_error,omitempty"`
 	OfferCPUMilli int             `json:"offer_cpu_milli"`
 	OfferMemMB    int             `json:"offer_mem_mb"`
+	MaxCPUMilli   int             `json:"max_cpu_milli"` // the largest offer this machine allows
+	MaxMemMB      int             `json:"max_mem_mb"`
 	ReserveMemMB  int             `json:"reserve_mem_mb"`
 	Host          HostReport      `json:"host"`
 	Instances     []LocalInstance `json:"instances"`
@@ -147,6 +164,11 @@ type InstanceSpec struct {
 	Attempt  int      `json:"attempt"`
 	Endpoint string   `json:"endpoint,omitempty"`
 	Owner    string   `json:"owner,omitempty"` // the consumer: their containers share one network
+	// Role is primary (tunnel open) or standby (running warm, no tunnel).
+	Role string            `json:"role,omitempty"`
+	Env  map[string]string `json:"env,omitempty"` // passed to the container with --env-file
+	// FollowLogs: someone is watching this app's logs, so send them every few seconds.
+	FollowLogs bool `json:"follow_logs,omitempty"`
 }
 
 // SyncResponse always carries the machine's full desired state.
@@ -179,7 +201,18 @@ type WorkloadRequest struct {
 	Replicas int      `json:"replicas"`
 	Retries  int      `json:"retries"`
 	Owner    string   `json:"owner"` // who asked for it, shown in the CLI
+	// Mode is spot (one copy), standby (one copy plus a warm standby) or active
+	// (Replicas copies all serving). Empty means spot.
+	Mode string            `json:"mode,omitempty"`
+	Env  map[string]string `json:"env,omitempty"`
 }
+
+// Deployment modes.
+const (
+	ModeSpot    = "spot"
+	ModeStandby = "standby"
+	ModeActive  = "active"
+)
 
 type MachineView struct {
 	ID           string     `json:"id"`

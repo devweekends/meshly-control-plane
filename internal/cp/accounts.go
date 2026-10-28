@@ -18,26 +18,67 @@ import (
 	"unicode/utf8"
 )
 
-// Accounts: everyone who uses Meshly, whether they share a laptop (provider),
-// run apps (consumer), or both. A password is kept only as a salted
+// Accounts: everyone who uses the platform. A person signs up into the
+// community cloud, as a provider (shares machines) or a consumer (runs apps):
+// the role picks their landing page, and anyone may do both. Or they create
+// an organization and become its admin, or open an organization's invite link
+// and become a member (see orgs.go). An account belongs to one cloud.
+//
+// The platform admin (is_admin) runs everything; the first person to sign up
+// is it. A password is kept only as a salted
 // PBKDF2-SHA256 hash. Logging in creates a random session token: the web app
-// keeps it in an HttpOnly cookie, the desktop app in its settings file (it
-// sends it as a Bearer token), and the database keeps only its hash.
+// keeps it in an HttpOnly cookie, the desktop app and the CLI in their settings
+// files (sent as a Bearer token), and the database keeps only its hash.
 
 const (
 	sessionCookie = "meshly_session"
 	sessionTTL    = 30 * 24 * time.Hour
 	passwordIters = 600_000 // OWASP's figure for PBKDF2-HMAC-SHA256
-	// desktopClient marks requests from the desktop app: log-in answers them
-	// with the session token, since they have no cookie jar to keep it in.
-	desktopClient = "X-Meshly-Client"
+	// clientHeader marks requests from the desktop app ("desktop") or the CLI
+	// ("cli"): log-in answers them with the session token, since they have no
+	// cookie jar to keep it in.
+	clientHeader = "X-Meshly-Client"
+)
+
+// Roles in the community cloud, and in an organization.
+const (
+	roleProvider = "provider"
+	roleConsumer = "consumer"
+
+	orgAdmin  = "admin"  // runs the organization: servers, members, every app
+	orgMember = "member" // deploys apps on the organization's servers
 )
 
 type account struct {
 	ID      string `json:"id"`
 	Email   string `json:"email"`
 	Name    string `json:"name"`
+	Role    string `json:"role"`
+	OrgID   string `json:"org_id,omitempty"`
+	OrgName string `json:"org_name,omitempty"`
+	OrgRole string `json:"org_role,omitempty"` // admin or member, in an organization
 	IsAdmin bool   `json:"is_admin"`
+}
+
+// runsOrg: an organization's admin.
+func (u account) runsOrg() bool { return u.OrgID != "" && u.OrgRole == orgAdmin }
+
+// manages says whether u may see and change everything in a cloud: the
+// platform admin anywhere, an organization's admin in their organization.
+func (u account) manages(orgID string) bool {
+	return u.IsAdmin || (orgID != "" && orgID == u.OrgID && u.OrgRole == orgAdmin)
+}
+
+const accountCols = `u.id, u.email, u.name, u.role, COALESCE(u.org_id, ''), COALESCE(o.name, ''), u.org_role, u.is_admin`
+
+func scanAccount(sc interface{ Scan(...any) error }, extra ...any) (account, error) {
+	var u account
+	err := sc.Scan(append([]any{&u.ID, &u.Email, &u.Name, &u.Role, &u.OrgID, &u.OrgName, &u.OrgRole, &u.IsAdmin}, extra...)...)
+	return u, err
+}
+
+func (s *Server) accountByID(id string) (account, error) {
+	return scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM users u LEFT JOIN orgs o ON o.id = u.org_id WHERE u.id = ?`, id))
 }
 
 var emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
@@ -88,6 +129,13 @@ type credentials struct {
 	Email    string `json:"email"`
 	Name     string `json:"name"`
 	Password string `json:"password"`
+	// Sign-up only: the cloud, and in the community cloud provider or consumer.
+	Role string `json:"role"`
+	Org  struct {
+		Mode   string `json:"mode"`   // community (default), create, invite
+		Name   string `json:"name"`   // create: the organization's name
+		Invite string `json:"invite"` // invite: the code from the invite link
+	} `json:"org"`
 }
 
 // sessionReply is what sign-up and log-in answer: the person, and for the
@@ -114,24 +162,60 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "use a password of 8 to 200 characters")
 		return
 	}
+	if c.Role == "" {
+		c.Role = roleConsumer
+	}
+	if c.Role != roleProvider && c.Role != roleConsumer {
+		fail(w, 400, "role must be provider or consumer")
+		return
+	}
+	// In an organization everyone deploys (its servers join with its key), so
+	// the role is consumer; credits are for the community cloud only.
+	var orgID, orgRole string
+	switch c.Org.Mode {
+	case "", "community":
+	case "invite":
+		if err := s.db.QueryRow(`SELECT id FROM orgs WHERE invite_code = ?`, strings.TrimSpace(c.Org.Invite)).Scan(&orgID); err != nil {
+			fail(w, 400, "this invite link is not valid any more: ask your organization's admin for a new one")
+			return
+		}
+		orgRole, c.Role = orgMember, roleConsumer
+	case "create":
+		id, err := s.createOrg(c.Org.Name)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		orgID, orgRole, c.Role = id, orgAdmin, roleConsumer
+	default:
+		fail(w, 400, "org.mode must be community, create or invite")
+		return
+	}
 	hash, err := hashPassword(c.Password)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	// The first person to sign up runs this Meshly: they become its admin.
-	u := account{ID: newID("u"), Email: c.Email, Name: c.Name}
-	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, created_at, is_admin)
-VALUES(?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, u.ID, u.Email, u.Name, hash, nowMS()); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+	// The first person to sign up runs this platform: they become its admin.
+	id, now := newID("u"), nowMS()
+	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, role, org_id, org_role, created_at, is_admin)
+VALUES(?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Name, hash, c.Role, nullStr(orgID), orgRole, now); err != nil {
+		if isUnique(err) {
 			fail(w, 409, "an account with this email already exists: log in instead")
 			return
 		}
 		fail(w, 500, err.Error())
 		return
 	}
-	s.db.QueryRow(`SELECT is_admin FROM users WHERE id = ?`, u.ID).Scan(&u.IsAdmin)
-	log.Printf("accounts: %s signed up (admin: %v)", u.Email, u.IsAdmin)
+	if orgID == "" {
+		s.db.Exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, at) VALUES(?,?,'welcome credits',?)`, id, welcomeMC, now)
+	}
+	u, err := s.accountByID(id)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	log.Printf("accounts: %s signed up as %s%s in %q (platform admin: %v)", u.Email, u.Role, u.OrgRole, u.OrgName, u.IsAdmin)
 	s.replySession(w, r, u)
 }
 
@@ -140,10 +224,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &c) {
 		return
 	}
-	var u account
 	var hash string
-	err := s.db.QueryRow(`SELECT id, email, name, is_admin, pass_hash FROM users WHERE email = ?`, normEmail(c.Email)).
-		Scan(&u.ID, &u.Email, &u.Name, &u.IsAdmin, &hash)
+	u, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+`, u.pass_hash FROM users u LEFT JOIN orgs o ON o.id = u.org_id
+WHERE u.email = ?`, normEmail(c.Email)), &hash)
 	if err != nil || !passwordMatches(hash, c.Password) {
 		fail(w, 401, "wrong email or password")
 		return
@@ -155,16 +238,95 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // replySession starts a session: a cookie for the web app, the token itself
 // for the desktop app.
 func (s *Server) replySession(w http.ResponseWriter, r *http.Request, u account) {
-	token := newSecret()
-	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?,?,?)`,
-		hashToken(token), u.ID, time.Now().Add(sessionTTL).UnixMilli())
+	token, client := newSecret(), clientOf(r)
+	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, client, expires_at) VALUES(?,?,?,?)`,
+		hashToken(token), u.ID, client, time.Now().Add(sessionTTL).UnixMilli())
 	reply := sessionReply{User: u}
-	if r.Header.Get(desktopClient) == "desktop" {
+	if client != "web" {
 		reply.Token = token
 	} else {
 		http.SetCookie(w, cookie(r, token, int(sessionTTL.Seconds())))
 	}
 	writeJSON(w, 200, reply)
+}
+
+// clientOf is web, desktop or cli.
+func clientOf(r *http.Request) string {
+	switch c := r.Header.Get(clientHeader); c {
+	case "desktop", "cli":
+		return c
+	}
+	return "web"
+}
+
+// handleSetRole switches a person between provider and consumer (their
+// landing page); a platform admin may also change anyone's role and admin flag.
+func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request, u account) {
+	var req struct {
+		UserID string `json:"user_id"`
+		Role   string `json:"role"`
+		Admin  *bool  `json:"admin"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	target := u.ID
+	if req.UserID != "" && req.UserID != u.ID {
+		if !u.IsAdmin {
+			fail(w, 403, "only an admin can change someone else")
+			return
+		}
+		target = req.UserID
+	}
+	if req.Role != "" {
+		if req.Role != roleProvider && req.Role != roleConsumer {
+			fail(w, 400, "role must be provider or consumer")
+			return
+		}
+		s.db.Exec(`UPDATE users SET role = ? WHERE id = ?`, req.Role, target)
+	}
+	if req.Admin != nil {
+		if !u.IsAdmin {
+			fail(w, 403, "only an admin can make admins")
+			return
+		}
+		s.db.Exec(`UPDATE users SET is_admin = ? WHERE id = ?`, *req.Admin, target)
+	}
+	v, err := s.accountByID(target)
+	if err != nil {
+		fail(w, 404, "no such person")
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+// handleUsers lists people in the scope, with their credits (admins).
+func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request, u account) {
+	cond, args := s.scopeOf(r, u).cond("u.org_id")
+	rows, err := s.db.Query(`SELECT `+accountCols+`, u.created_at FROM users u LEFT JOIN orgs o ON o.id = u.org_id
+WHERE `+cond+` ORDER BY u.created_at`, args...)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	type userView struct {
+		account
+		Created int64   `json:"created"`
+		Credits credits `json:"credits"`
+	}
+	out := []userView{}
+	for rows.Next() {
+		var v userView
+		var err error
+		if v.account, err = scanAccount(rows, &v.Created); err == nil {
+			out = append(out, v)
+		}
+	}
+	rows.Close()
+	for i := range out {
+		out[i].Credits = s.creditsOf(out[i].ID)
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -207,25 +369,24 @@ func cookie(r *http.Request, value string, maxAge int) *http.Cookie {
 		SameSite: http.SameSiteLaxMode, Secure: secure}
 }
 
-// sessionToken is the session cookie, or the desktop app's Bearer token.
+// sessionToken is the session cookie, or the desktop app's or CLI's Bearer token.
 func sessionToken(r *http.Request) string {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
 		return c.Value
 	}
-	if r.Header.Get(desktopClient) == "desktop" {
+	if clientOf(r) != "web" {
 		return bearer(r)
 	}
 	return ""
 }
 
 func (s *Server) currentUser(r *http.Request) (account, bool) {
-	var u account
 	t := sessionToken(r)
 	if t == "" {
-		return u, false
+		return account{}, false
 	}
-	err := s.db.QueryRow(`SELECT u.id, u.email, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
-WHERE s.token_hash = ? AND s.expires_at > ?`, hashToken(t), nowMS()).Scan(&u.ID, &u.Email, &u.Name, &u.IsAdmin)
+	u, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM sessions s JOIN users u ON u.id = s.user_id
+LEFT JOIN orgs o ON o.id = u.org_id WHERE s.token_hash = ? AND s.expires_at > ?`, hashToken(t), nowMS()))
 	return u, err == nil
 }
 
@@ -241,10 +402,22 @@ func (s *Server) signedIn(h func(http.ResponseWriter, *http.Request, account)) h
 	})
 }
 
-// adminOnly runs h for a logged-in admin.
+// adminOnly runs h for the platform admin.
 func (s *Server) adminOnly(h func(http.ResponseWriter, *http.Request, account)) http.HandlerFunc {
 	return s.signedIn(func(w http.ResponseWriter, r *http.Request, u account) {
 		if !u.IsAdmin {
+			fail(w, 403, "only an admin can do that")
+			return
+		}
+		h(w, r, u)
+	})
+}
+
+// staffOnly runs h for the platform admin or an organization's admin; scopeOf
+// keeps an organization's admin inside their organization.
+func (s *Server) staffOnly(h func(http.ResponseWriter, *http.Request, account)) http.HandlerFunc {
+	return s.signedIn(func(w http.ResponseWriter, r *http.Request, u account) {
+		if !u.IsAdmin && !u.runsOrg() {
 			fail(w, 403, "only an admin can do that")
 			return
 		}

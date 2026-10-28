@@ -17,10 +17,10 @@ func bumpVersion(tx *sql.Tx, machineID string) error {
 
 func desiredInstances(db *sql.DB, machineID string) ([]proto.InstanceSpec, error) {
 	rows, err := db.Query(`
-SELECT i.id, w.name, w.kind, w.image, w.cmd, w.port, w.cpu_milli, w.mem_mb, i.attempt, w.created_by
+SELECT i.id, w.name, w.kind, w.image, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt, w.created_by, i.role, w.logs_until > ?
 FROM instances i
 JOIN workloads w ON w.id = i.workload_id
-WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, machineID)
+WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS(), machineID)
 	if err != nil {
 		return nil, err
 	}
@@ -28,11 +28,15 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, machine
 	out := []proto.InstanceSpec{}
 	for rows.Next() {
 		var s proto.InstanceSpec
-		var cmd string
-		if err := rows.Scan(&s.ID, &s.Workload, &s.Kind, &s.Image, &cmd, &s.Port, &s.CPUMilli, &s.MemMB, &s.Attempt, &s.Owner); err != nil {
+		var cmd, env string
+		if err := rows.Scan(&s.ID, &s.Workload, &s.Kind, &s.Image, &cmd, &env, &s.Port, &s.CPUMilli, &s.MemMB, &s.Attempt,
+			&s.Owner, &s.Role, &s.FollowLogs); err != nil {
 			return nil, err
 		}
 		s.Cmd = decodeCmd(cmd)
+		if e := decodeEnv(env); len(e) > 0 {
+			s.Env = e
+		}
 		if s.Kind == proto.KindService {
 			s.Endpoint = s.Workload
 		}

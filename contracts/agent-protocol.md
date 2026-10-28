@@ -1,0 +1,89 @@
+# Agent protocol
+
+How an agent (on a provider's laptop or an organization's server) talks to the
+control plane. The Go types are in `internal/proto/proto.go`; this file is the
+contract both sides keep.
+
+The agent only ever dials out: one HTTPS long poll to the control plane, and one
+WebSocket per app to Piko's upstream port.
+
+## Join: `POST /agent/v1/enroll`
+
+Once per machine, with the one-time key from a capacity promise (dashboard,
+desktop app or `ccloud join`).
+
+```json
+{"key": "ek_…", "name": "lab-server-1", "cpu_milli": 2000, "mem_mb": 2048,
+ "os": "linux", "hw_cpu_milli": 8000, "hw_mem_mb": 16000}
+```
+
+- The key: 1 use, 1 hour, tied to a provider, their organization (or the community) and the promise.
+- The offer is capped at the hardware: CPU less a tenth, memory less the larger of 512 MB and a tenth.
+- Joining again with a new key for the same promise retires the old machine.
+
+Answer: `{"machine_id": "m-…", "token": "…", "mode": "meshly"}`. The agent keeps
+it in `identity.json` (0600); the server keeps only the token's SHA-256.
+
+## Sync: `POST /agent/v1/sync` (Bearer machine token)
+
+A long poll: the server answers at once if what the machine should run changed
+since `have_version`, otherwise holds the request up to `-hold` (10 s) and
+answers early when it changes. Every request is also the machine's heartbeat.
+
+| Timer | Value |
+|---|---|
+| server hold | 10 s |
+| agent request timeout | 35 s |
+| nginx proxy timeout | 90 s |
+| offline after no sync | 30 s |
+| down at once if no sync for 15 s and its Piko tunnels are gone | 15 s |
+| instances lost after | 2 min |
+
+Request (`SyncRequest`):
+
+- `have_version`: the desired-state version the agent runs.
+- `instances[]`: `{id, state, exit_code?, output?, error?, tunnel}`, with state
+  one of starting, running, exited, failed, evicted; `tunnel` says its Piko
+  tunnel is connected; `output` is the last 200 lines (16 KB), sent every 30 s,
+  or with every sync while someone follows the app's logs.
+- `host`: free CPU and memory after the owner's reserve, busy %, totals,
+  `hw_cpu_milli`/`hw_mem_mb`, and on Windows the whole computer's numbers.
+- `offer_cpu_milli`, `offer_mem_mb`: the owner's current offer.
+- `runtime_error`: set after 3 failed checks of Podman (about 9 s): the machine
+  becomes unhealthy and its apps move.
+- `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
+- `samples[]`: metrics every 5 s: device, the platform's share (`*`), each container.
+
+The agent ends a held request early (and sends a fresh one) whenever an app's
+state, the runtime's health or (at most every 10 s) the free capacity changes.
+
+Answer (`SyncResponse`), always the full desired state:
+
+- `version`
+- `instances[]`: `{id, workload, kind, image, cmd, port, cpu_milli, mem_mb, attempt,
+  endpoint, owner, role, env, follow_logs}`
+  - `role`: `primary` serves (tunnel open) or `standby` (running warm, no tunnel).
+  - `env`: written to a 0600 file and passed with `--env-file`.
+- `piko_token`, `piko_token_exp`: a JWT (HS256, the secret shared with Piko)
+  listing the endpoints this machine may serve, valid 10 minutes, fresh on every sync.
+
+## Tunnels
+
+The agent opens one tunnel per primary copy with Piko's Go library
+(`github.com/andydunstall/piko/client`, v0.10.1): a WebSocket to
+`<tunnel_url>/piko/v1/upstream/<app>` carrying visitors' requests, forwarded to
+the container's port on 127.0.0.1. A tunnel is renewed make-before-break when
+its token has less than 4 minutes left.
+
+Fencing: with no successful sync for 60 s, the agent closes its tunnels until the
+control plane confirms its work again, so a machine that slept through a failover
+never serves a stale copy.
+
+## Local API (127.0.0.1:7070, the desktop app and `ccloud`)
+
+| Call | |
+|---|---|
+| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here |
+| `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
+| `POST /local/pause` / `resume` | stop and start sharing |
+| `POST /local/device` | the whole computer's CPU and memory (Windows) |

@@ -9,8 +9,8 @@ import (
 	"fyp/internal/cp"
 )
 
-// envOr lets a setting come from the environment (FYP_...), so scripts can pass
-// it without new arguments.
+// envOr lets a setting come from the environment, so systemd units and scripts
+// can pass it (and keep secrets out of the process list).
 func envOr(k, d string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -21,26 +21,31 @@ func envOr(k, d string) string {
 func main() {
 	var c cp.Config
 	flag.StringVar(&c.Addr, "addr", ":8080", "listen address")
-	flag.StringVar(&c.DBPath, "db", "controlplane.db", "SQLite database file")
-	flag.StringVar(&c.MetricsPath, "metrics-db", "", "SQLite file for metrics readings (default: next to -db)")
-	flag.StringVar(&c.AdminToken, "admin-token", "dev-admin-token", "admin token for the fyp CLI")
-	flag.StringVar(&c.MemberToken, "member-token", "", "optional CLI token that may run workloads and see the pool")
-	flag.StringVar(&c.PikoSecret, "piko-secret", "", "HMAC secret shared with the Piko server (required)")
+	flag.StringVar(&c.DatabaseURL, "database-url", envOr("DATABASE_URL", "postgres://cc:cc@127.0.0.1:5433/cc"), "PostgreSQL URL (env DATABASE_URL)")
+	flag.StringVar(&c.VMURL, "vm-url", envOr("VM_URL", ""), "VictoriaMetrics URL, e.g. http://127.0.0.1:8428 (env VM_URL; empty = SQLite metrics)")
+	flag.StringVar(&c.MetricsPath, "metrics-db", "metrics.db", "SQLite file for metrics when -vm-url is empty")
+	flag.StringVar(&c.PikoAdmin, "piko-admin", envOr("PIKO_ADMIN", ""), "Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002 (env PIKO_ADMIN)")
+	flag.StringVar(&c.PublicURL, "public-url", envOr("PUBLIC_URL", ""), "this control plane's public address, shown in join commands (env PUBLIC_URL)")
+	flag.StringVar(&c.TunnelURL, "tunnel-url", envOr("TUNNEL_URL", ""), "Piko's public upstream address agents connect to (env TUNNEL_URL)")
+	flag.StringVar(&c.AdminToken, "admin-token", envOr("ADMIN_TOKEN", ""), "admin token for the fyp CLI (env ADMIN_TOKEN)")
+	flag.StringVar(&c.MemberToken, "member-token", envOr("MEMBER_TOKEN", ""), "optional CLI token that may run workloads and see the pool (env MEMBER_TOKEN)")
+	flag.StringVar(&c.PikoSecret, "piko-secret", envOr("PIKO_SECRET", ""), "HMAC secret shared with the Piko server (env PIKO_SECRET, required)")
 	flag.DurationVar(&c.Hold, "hold", 10*time.Second, "longest a sync request is held open")
 	flag.DurationVar(&c.OfflineAfter, "offline-after", 30*time.Second, "no sync for this long marks a machine offline")
 	flag.DurationVar(&c.LostAfter, "lost-after", 2*time.Minute, "silence this long marks a machine's instances lost")
-	flag.DurationVar(&c.TokenTTL, "token-ttl", 24*time.Hour, "lifetime of Piko tokens (renewed on every sync)")
-	flag.StringVar(&c.AppURL, "app-url", envOr("FYP_APP_URL", "http://{name}.localhost:8000/"), "public address of an app; {name} becomes its name (env FYP_APP_URL)")
-	flag.StringVar(&c.DownloadDir, "download-dir", "", "folder with Meshly.zip, the provider app the web app offers (empty = none)")
-	flag.String("mode", "meshly", "ignored: Meshly is the only mode (kept so old scripts still start)")
+	flag.DurationVar(&c.FastDownAfter, "fast-down-after", 15*time.Second, "silence this long with its Piko tunnels gone marks a machine down at once")
+	flag.DurationVar(&c.TokenTTL, "token-ttl", 10*time.Minute, "lifetime of Piko tokens (renewed on every sync)")
+	flag.DurationVar(&c.MeterEvery, "meter-every", time.Minute, "how often leases are billed")
+	flag.StringVar(&c.AppURL, "app-url", envOr("APP_URL", "http://{name}.localhost:8000/"), "public address of an app; {name} becomes its name (env APP_URL)")
+	flag.StringVar(&c.DownloadDir, "download-dir", "", "folder with Meshly.zip, ccloud-linux-amd64 and agent-linux-amd64 (empty = none)")
 	flag.Parse()
 	if c.PikoSecret == "" {
 		log.Fatal("-piko-secret is required")
 	}
 	// A healthy agent's request can be held for up to -hold, so its last-seen time
 	// can be that old. Offline must allow at least two rounds, or idle machines flap.
-	if c.OfflineAfter < 2*c.Hold {
-		log.Fatalf("-offline-after (%s) must be at least twice -hold (%s)", c.OfflineAfter, c.Hold)
+	if c.OfflineAfter < 2*c.Hold || c.FastDownAfter <= c.Hold {
+		log.Fatalf("-offline-after (%s) must be at least twice -hold (%s), and -fast-down-after more than -hold", c.OfflineAfter, c.Hold)
 	}
 	s, err := cp.New(c)
 	if err != nil {

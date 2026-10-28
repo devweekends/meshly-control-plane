@@ -7,16 +7,48 @@ import (
 	"strings"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"fyp/internal/proto"
 )
 
-// Metrics store: the readings agents send with each sync, one every ~5 s for
-// the whole device, for all of Meshly's containers together, and for each
-// instance. They live in their own SQLite file with their own connections and
-// are written in the background, so a stream of readings never slows down
-// scheduling. Readings are kept for metricsKeep.
+// Metrics ingest: the readings agents send with each sync, one every ~5 s for
+// the whole device, for all of the platform's containers on it together, and
+// for each instance; plus platform-wide numbers the control plane works out
+// every minute. Production keeps them in VictoriaMetrics (metrics_vm.go). With
+// no VictoriaMetrics configured, the SQLite store below keeps machine and
+// instance readings for a day, so development needs nothing extra.
+
+type metricsBackend interface {
+	add(machine string, ss []proto.Sample)
+	machineSeries(machine, instance string, window time.Duration) ([]point, error)
+	instancesSeries(ids []string, window time.Duration) ([]point, error)
+	// addPlatform and trend are for platform-wide numbers (VictoriaMetrics only).
+	addPlatform(ps []platformSample)
+	trend(query, byLabel string, window time.Duration) (map[string][]tsPoint, error)
+	Close()
+}
+
+// platformSample is one platform-wide number, e.g. capacity units by status.
+type platformSample struct {
+	Name   string
+	Labels map[string]string
+	Value  float64
+}
+
+// tsPoint is one step of a trend line.
+type tsPoint struct {
+	At int64   `json:"t"`
+	V  float64 `json:"v"`
+}
 
 const metricsKeep = 24 * time.Hour
+
+func (m *metricsStore) addPlatform([]platformSample) {}
+
+func (m *metricsStore) trend(string, string, time.Duration) (map[string][]tsPoint, error) {
+	return map[string][]tsPoint{}, nil
+}
 
 type metricsStore struct {
 	db   *sql.DB
