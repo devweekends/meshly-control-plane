@@ -63,7 +63,11 @@ Answer (`SyncResponse`), always the full desired state:
 - `instances[]`: `{id, workload, kind, image, cmd, port, cpu_milli, mem_mb, attempt,
   endpoint, owner, role, env, follow_logs}`
   - `role`: `primary` serves (tunnel open) or `standby` (running warm, no tunnel).
-  - `env`: written to a 0600 file and passed with `--env-file`.
+  - `env`: written to a 0600 file, passed with `--env-file`, and deleted once the
+    container is created. It holds the app's plain variables and its secrets as its
+    cloud allows: an organization's server gets every real value; a community
+    machine gets stand-in keys (`ccs_…`) for API keys, and real values only for
+    secrets the app uses itself.
 - `piko_token`, `piko_token_exp`: a JWT (HS256, the secret shared with Piko)
   listing the endpoints this machine may serve, valid 10 minutes, fresh on every sync.
 

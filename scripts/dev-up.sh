@@ -56,13 +56,15 @@ PIKO=${PIKO:-$(command -v piko || echo "$R/dist/Meshly/agent/piko")}
 [ -x "$PIKO" ] || { echo "piko v0.10.1 not found: go install github.com/andydunstall/piko@v0.10.1, or set PIKO=" >&2; exit 1; }
 stop
 mkdir -p $W/agents && cp "$PIKO" $W/piko
+# Apps' secrets are sealed with this key: made once, deleted by reset with the data it sealed.
+[ -s $W/secrets.key ] || head -c 32 /dev/urandom | base64 > $W/secrets.key
 go build -o $W/controlplane ./cmd/controlplane && go build -o $W/agent ./cmd/agent || exit 1
 podman start cc-pg cc-vm >/dev/null 2>&1; sleep 2
 podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/null 2>&1
 setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.0.0.1:9001 --admin.bind-addr 127.0.0.1:9002 \
   --cluster.gossip.bind-addr 127.0.0.1:9003 --upstream.auth.hmac-secret-key $SECRET > $W/piko.log 2>&1 < /dev/null &
 DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 PIKO_SECRET=$SECRET \
-  PIKO_ADMIN=http://127.0.0.1:9002 setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
+  PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $W/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
   -tunnel-url http://127.0.0.1:9001 -meter-every 20s -app-url 'http://{name}.apps.localhost:9100/' > $W/cp.log 2>&1 < /dev/null &
 sleep 2
 for d in $W/agents/*/; do # machines that joined before come back

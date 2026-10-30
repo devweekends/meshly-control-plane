@@ -28,6 +28,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Machine registry: join (capped at the hardware), check-in | `internal/cp/registry.go` |
 | Scheduler: `Strategy` (Community, Org, Standby), standby promotion, failovers | `internal/cp/scheduler.go` |
 | Desired state, versions, wake-ups | `internal/cp/desired.go` |
+| Secrets: sealed storage, where each one goes, the `/egress` proxy for community API keys | `internal/cp/secrets.go`, `internal/cp/egress.go` |
 | Health: offline 30 s, lost 2 min, Piko tunnel status (down in ~15 s), lease ends | `internal/cp/liveness.go` |
 | Leases, the per-minute credit meter (community only), usage | `internal/cp/leases.go` |
 | Metrics ingest: VictoriaMetrics, SQLite fallback | `internal/cp/metrics_vm.go`, `internal/cp/metrics.go` |
@@ -47,6 +48,24 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | active | 2–5, all serving | Piko spreads requests over the others; a replacement starts |
 
 Every failover is recorded (from, to, how, seconds back to serving) and shown in the dashboard.
+
+## Secrets
+
+An app's secrets are stored encrypted (AES-256-GCM under `SECRETS_KEY`) and never shown again; the dashboard shows each one's name and where it is. Where a secret goes depends on the cloud:
+
+| | Organization cloud | Community cloud |
+|---|---|---|
+| Plain variable | in the container | in the container |
+| API key (a secret with a host) | in the container | **stays in the control plane**: the container gets a stand-in key (`ccs_…`) |
+| Secret the app uses itself (signing key, database password) | in the container | in the container, and the dashboard warns that the machine's owner can read it |
+
+A community app calls its API through the control plane, with the stand-in key where the real key would go (Bearer, Basic auth, a header of its own, or the query):
+
+```
+app ──Bearer ccs_…──► https://<cp>/egress/v1/chat ──Bearer sk-…──► https://api.openai.com/v1/chat
+```
+
+The control plane checks the stand-in key (signed, and its copy still running), puts the real key in its place, calls that key's one host over HTTPS on a public address only, and streams the answer back. A key may name a variable for the API's address (`OPENAI_BASE_URL`): it is set to `/egress` in the community cloud, so SDKs that read it need no code change. Each copy may make 10 calls a second (`-egress-rate`); calls are counted per key; a key kept in the control plane can be changed in place (`PUT /api/v1/deployments/{name}/secrets/{secret}`), with no restart. Code in `internal/cp/secrets.go` and `internal/cp/egress.go`.
 
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
@@ -70,8 +89,8 @@ Tests (`go test ./...`) use the same Postgres and VictoriaMetrics, and skip thos
 ## Deploy
 
 - `scripts/package-provider.sh SERVER_URL TUNNEL_URL` builds `dist/Meshly.zip` (desktop app + agent for WSL) and `dist/download/{ccloud,agent}-linux-amd64`; copy them to the control plane's `-download-dir`.
-- The control plane reads `DATABASE_URL`, `VM_URL`, `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL` and `ADMIN_TOKEN` from its environment.
-- nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port.
+- The control plane reads `DATABASE_URL`, `VM_URL`, `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN` and `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) from its environment.
+- nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`.
 
 ## How the owner of a shared laptop is protected
 
@@ -86,4 +105,5 @@ Tests (`go test ./...`) use the same Postgres and VictoriaMetrics, and skip thos
 - Which cloud a request sees is one helper (`scopeOf` in `orgs.go`): the platform admin picks with `?org=`, everyone else is pinned to their own. The final split into two projects changes that one place.
 - An organization's server key and invite code are kept in plain text, so its admin can see them again; replacing one is a click.
 - Podman runs as root (WSL has no systemd); rootless Podman and microVMs (Kata) are later.
-- Secrets in environment variables are visible to the machine's owner (root on their machine); trust-based placement and a credential proxy are designed, not built.
+- Plain variables, and a community app's secrets that it uses itself, are visible to the machine's owner (root on their machine). Database logins through a proxy (Postgres first) and a signing service are designed, not built.
+- While an app runs on someone's laptop, its owner can use the app's stand-in key through `/egress` (never see the real key); the per-copy rate limit bounds it, and the key dies when the copy stops or moves.

@@ -198,6 +198,47 @@ paths:
       tags: [deploy]
       summary: Stop every copy and free the name
       responses: { "200": { description: Removed } }
+  /api/v1/deployments/{name}/secrets/{secret}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: secret, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [deploy]
+      summary: Change an API key kept in the control plane
+      description: |
+        Only a community app's API key (a secret with a host) changes in place: the
+        next call through /egress carries the new value, with no restart. A secret
+        inside the container (any secret of an organization's app, or one a
+        community app uses itself) changes only with a new deployment: 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [value], properties: { value: { type: string, maxLength: 8192 } } }
+      responses:
+        "200": { description: Changed }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /egress/{path}:
+    parameters:
+      - { name: path, in: path, required: true, schema: { type: string }, description: "the API's own path and query, e.g. v1/chat/completions" }
+    post:
+      tags: [egress]
+      summary: A community app's API call, with the real key added (also GET, PUT, PATCH, DELETE)
+      description: |
+        The app sends its stand-in key (ccs_…) where the real API key would go:
+        Authorization: Bearer, Basic auth, a header of its own (x-api-key) or the
+        query. The control plane checks it (signed by us, its copy still running,
+        a community app's key), puts the real key in the same place, and sends the
+        request to that key's one host over HTTPS, streaming the answer back. The
+        host comes from the secret, never from the request, and only public
+        addresses are dialled. X-Forwarded-For and the like are dropped.
+      security: [{ standIn: [] }]
+      responses:
+        "200": { description: "The API's own answer, passed through (any status)" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}/metrics:
     parameters: [{ $ref: "#/components/parameters/Name" }, { $ref: "#/components/parameters/Minutes" }]
     get:
@@ -366,6 +407,7 @@ components:
   securitySchemes:
     cookie: { type: apiKey, in: cookie, name: meshly_session }
     session: { type: http, scheme: bearer, description: "Session token for the desktop app and CLI (with X-Meshly-Client)" }
+    standIn: { type: http, scheme: bearer, description: "A community app's stand-in key (ccs_…), from its environment; Basic auth, another header or the query work too" }
   parameters:
     Org:
       name: org
@@ -505,7 +547,37 @@ components:
           description: "spot: one copy; standby: one plus a warm standby on another machine; active: replicas copies all serving"
         replicas: { type: integer, minimum: 2, maximum: 5, description: active mode only }
         env: { type: object, additionalProperties: { type: string }, description: "passed to the container with --env-file" }
+        secrets: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/SecretRequest" } }
         lease_minutes: { type: integer, description: "organization apps: stop when the lease ends (0 = no end)" }
+    SecretRequest:
+      type: object
+      description: |
+        Stored encrypted, never shown again. An organization's app gets every
+        secret in its container. A community app gets a stand-in key (ccs_…) for
+        an API key (a secret with a host) and calls the API through /egress; a
+        secret it uses itself goes into the container, where the machine's owner
+        can read it.
+      required: [name, value]
+      properties:
+        name: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
+        value: { type: string, maxLength: 8192, description: one line }
+        host: { type: string, example: api.openai.com, description: "makes it an API key: the one host it is sent to (a name, no port or IP)" }
+        url_env: { type: string, example: OPENAI_BASE_URL, description: "API keys: a variable set to the API's address (/egress in the community cloud)" }
+        url_path: { type: string, example: /v1, description: added to that address }
+    Secret:
+      type: object
+      description: A secret as anyone sees it afterwards, never its value
+      properties:
+        name: { type: string }
+        host: { type: string }
+        url_env: { type: string }
+        url_path: { type: string }
+        where:
+          type: string
+          enum: [control-plane, container, visible]
+          description: "control-plane: a community API key behind a stand-in key; container: an organization's app; visible: a community app uses it itself, so the machine's owner can read it"
+        uses: { type: integer, description: calls through /egress }
+        last_used: { type: integer }
     Copy:
       type: object
       properties:
@@ -532,6 +604,7 @@ components:
         mode: { type: string }
         replicas: { type: integer }
         env: { type: object, additionalProperties: { type: string } }
+        secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
         url: { type: string }
         status: { type: string, enum: [serving, starting, waiting, retrying, failed, expired, done] }
         detail: { type: string }

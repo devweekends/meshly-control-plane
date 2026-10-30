@@ -55,6 +55,8 @@ type Config struct {
 	MeterEvery    time.Duration // how often leases are billed
 	AppURL        string        // a service's public address; "{name}" becomes its name
 	DownloadDir   string        // holds Meshly.zip and the Linux agent/CLI; empty = none
+	SecretsKey    string        // 32 bytes in base64 that encrypt apps' secrets; empty = no secrets
+	EgressRate    float64       // API calls a second each copy of a community app may make through /egress
 }
 
 type Server struct {
@@ -63,9 +65,17 @@ type Server struct {
 	metrics metricsBackend
 	waits   *notifier
 	assign  chan struct{}
+	vault   *vault // nil without SECRETS_KEY
+	// egressTransport calls the APIs behind /egress (public addresses only).
+	egressTransport http.RoundTripper
+	egressLimit     *egressLimiter
 }
 
 func New(cfg Config) (*Server, error) {
+	vault, err := newVault(cfg.SecretsKey)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.AppURL == "" {
 		cfg.AppURL = "http://{name}.localhost:8000/"
 	}
@@ -94,7 +104,8 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	return &Server{cfg: cfg, db: db, metrics: ms, waits: newNotifier(), assign: make(chan struct{}, 1)}, nil
+	return &Server{cfg: cfg, db: db, metrics: ms, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
+		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate)}, nil
 }
 
 func (s *Server) Close() {
@@ -372,6 +383,7 @@ type workloadSpec struct {
 	CreatedBy, Size, OrgID string
 	Units                  int
 	LeaseUntil             int64
+	Secrets                []secretInput // stored sealed, never in env (secrets.go)
 }
 
 func validEnv(env map[string]string) error {
@@ -427,6 +439,10 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	if err := validEnv(req.Env); err != nil {
 		return proto.WorkloadView{}, 400, err
 	}
+	secrets, err := s.checkSecrets(spec.Secrets, req.Env)
+	if err != nil {
+		return proto.WorkloadView{}, 400, err
+	}
 	if req.CPUMilli <= 0 {
 		req.CPUMilli = unitCPU
 	}
@@ -459,15 +475,32 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	if req.Kind == proto.KindJob {
 		state = "queued"
 	}
-	_, err := s.db.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
+	// The app and its secrets are saved together: the scheduler never sees one without the other.
+	id := newID("w")
+	tx, err := s.db.Begin()
+	if err != nil {
+		return proto.WorkloadView{}, 500, err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
   owner,created_by,org_id,lease_until,state,created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID("w"), req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
 		req.CPUMilli, req.MemMB, spec.Units, spec.Size, req.Mode, req.Replicas, req.Retries,
 		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, nowMS())
 	if err != nil {
 		if isUnique(err) {
 			return proto.WorkloadView{}, 409, errors.New("that name is taken: pick another")
 		}
+		return proto.WorkloadView{}, 500, err
+	}
+	for _, x := range secrets {
+		sid := newID("s")
+		if _, err := tx.Exec(`INSERT INTO secrets(id, workload_id, name, host, url_env, url_path, value, created_at) VALUES(?,?,?,?,?,?,?,?)`,
+			sid, id, x.Name, x.Host, x.URLEnv, x.URLPath, s.vault.seal(sid, x.Value), nowMS()); err != nil {
+			return proto.WorkloadView{}, 500, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return proto.WorkloadView{}, 500, err
 	}
 	log.Printf("workload %s created: %s %s (%s), owner %s, org %q", req.Name, req.Kind, req.Image, req.Mode, req.Owner, spec.OrgID)
@@ -570,6 +603,7 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, id)
 	if final == "removed" {
 		tx.Exec(`UPDATE workloads SET state = 'removed', name = name || '~' || ? WHERE id = ?`, strconv.FormatInt(now, 10), id)
+		tx.Exec(`DELETE FROM secrets WHERE workload_id = ?`, id) // nothing will use them again
 	} else {
 		tx.Exec(`UPDATE workloads SET state = ? WHERE id = ?`, final, id)
 	}

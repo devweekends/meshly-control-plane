@@ -38,6 +38,8 @@ func main() {
 	flag.DurationVar(&c.MeterEvery, "meter-every", time.Minute, "how often leases are billed")
 	flag.StringVar(&c.AppURL, "app-url", envOr("APP_URL", "http://{name}.localhost:8000/"), "public address of an app; {name} becomes its name (env APP_URL)")
 	flag.StringVar(&c.DownloadDir, "download-dir", "", "folder with Meshly.zip, ccloud-linux-amd64 and agent-linux-amd64 (empty = none)")
+	flag.StringVar(&c.SecretsKey, "secrets-key", envOr("SECRETS_KEY", ""), "32 random bytes in base64 that encrypt apps' secrets, e.g. openssl rand -base64 32 (env SECRETS_KEY; empty = apps cannot have secrets)")
+	flag.Float64Var(&c.EgressRate, "egress-rate", 10, "API calls a second each copy of a community app may make through /egress")
 	flag.Parse()
 	if c.PikoSecret == "" {
 		log.Fatal("-piko-secret is required")

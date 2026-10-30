@@ -16,6 +16,7 @@ import (
 // (metrics.go), so a stream of readings never slows down scheduling.
 //
 // Times are milliseconds since the epoch (BIGINT); credits are millicredits.
+// A secret's value is sealed (secrets.go): the database never holds it in clear.
 const schema = `
 CREATE TABLE IF NOT EXISTS orgs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, server_key TEXT NOT NULL UNIQUE, invite_code TEXT NOT NULL UNIQUE,
@@ -54,6 +55,11 @@ CREATE TABLE IF NOT EXISTS workloads(
   owner TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', org_id TEXT REFERENCES orgs(id),
   lease_until BIGINT NOT NULL DEFAULT 0, logs_until BIGINT NOT NULL DEFAULT 0,
   state TEXT NOT NULL, created_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS secrets(
+  id TEXT PRIMARY KEY, workload_id TEXT NOT NULL, name TEXT NOT NULL,
+  host TEXT NOT NULL DEFAULT '', url_env TEXT NOT NULL DEFAULT '', url_path TEXT NOT NULL DEFAULT '',
+  value TEXT NOT NULL, uses BIGINT NOT NULL DEFAULT 0, last_used BIGINT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL, UNIQUE(workload_id, name));
 CREATE TABLE IF NOT EXISTS instances(
   id TEXT PRIMARY KEY, workload_id TEXT NOT NULL, machine_id TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'primary', attempt INTEGER NOT NULL, state TEXT NOT NULL, exit_code INTEGER,

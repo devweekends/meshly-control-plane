@@ -61,6 +61,12 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("DELETE /api/v1/deployments/{name}", s.signedIn(s.handleDeleteDeployment))
 	api("GET /api/v1/deployments/{name}/metrics", s.signedIn(s.handleDeploymentMetrics))
 	api("GET /api/v1/deployments/{name}/logs", s.signedIn(s.handleDeploymentLogs))
+	api("PUT /api/v1/deployments/{name}/secrets/{secret}", s.signedIn(s.handleSetSecret))
+	// Community apps' API calls: the real key is added here (egress.go). The app
+	// proves itself with its stand-in token, not a session.
+	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+		mux.HandleFunc(m+" /egress/", s.handleEgress)
+	}
 	// Providers: share
 	api("GET /api/v1/capacity", s.signedIn(s.handleListCapacity))
 	api("POST /api/v1/capacity", s.signedIn(s.handlePromiseCapacity))
@@ -175,6 +181,7 @@ type deploymentView struct {
 	Mode       string            `json:"mode"`
 	Replicas   int               `json:"replicas"`
 	Env        map[string]string `json:"env,omitempty"`
+	Secrets    []secretView      `json:"secrets,omitempty"` // names and where they are: never values
 	URL        string            `json:"url,omitempty"`
 	Status     string            `json:"status"` // serving, starting, waiting, retrying, failed, expired, done
 	Detail     string            `json:"detail,omitempty"`
@@ -215,6 +222,9 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 		OrgName: rec.orgName, Created: rec.created, LeaseUntil: rec.leaseUntil, Copies: []copyView{}}
 	if e := decodeEnv(rec.env); len(e) > 0 {
 		v.Env = e
+	}
+	if sv := s.secretsOf(rec.id, rec.orgID); len(sv) > 0 {
+		v.Secrets = sv
 	}
 	if rec.kind == proto.KindService {
 		v.URL = s.appURL(rec.name)
@@ -375,6 +385,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 		Mode         string            `json:"mode"`
 		Replicas     int               `json:"replicas"`
 		Env          map[string]string `json:"env"`
+		Secrets      []secretInput     `json:"secrets"`
 		LeaseMinutes int               `json:"lease_minutes"`
 	}
 	if !readJSON(w, r, &req) {
@@ -414,7 +425,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	_, code, err := s.createWorkload(workloadSpec{
 		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
 			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
-		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil})
+		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets})
 	if err != nil {
 		fail(w, code, err.Error())
 		return

@@ -8,41 +8,52 @@ import (
 )
 
 // Desired-state store: what should run on each machine, with a version number
-// that goes up on every change. Every sync reply carries the whole list.
+// that goes up on every change. Every sync reply carries the whole list, each
+// copy's secrets included as its cloud allows (secrets.go).
 
 func bumpVersion(tx *sql.Tx, machineID string) error {
 	_, err := tx.Exec(`UPDATE machines SET version = version + 1 WHERE id = ?`, machineID)
 	return err
 }
 
-func desiredInstances(db *sql.DB, machineID string) ([]proto.InstanceSpec, error) {
-	rows, err := db.Query(`
-SELECT i.id, w.name, w.kind, w.image, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt, w.created_by, i.role, w.logs_until > ?
+func (s *Server) desiredInstances(machineID string) ([]proto.InstanceSpec, error) {
+	rows, err := s.db.Query(`
+SELECT i.id, w.id, COALESCE(w.org_id, ''), w.name, w.kind, w.image, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt,
+  w.created_by, i.role, w.logs_until > ?
 FROM instances i
 JOIN workloads w ON w.id = i.workload_id
 WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS(), machineID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []proto.InstanceSpec{}
+	var clouds [][2]string // each copy's workload and organization, for its secrets
 	for rows.Next() {
-		var s proto.InstanceSpec
-		var cmd, env string
-		if err := rows.Scan(&s.ID, &s.Workload, &s.Kind, &s.Image, &cmd, &env, &s.Port, &s.CPUMilli, &s.MemMB, &s.Attempt,
-			&s.Owner, &s.Role, &s.FollowLogs); err != nil {
+		var sp proto.InstanceSpec
+		var workload, org, cmd, env string
+		if err := rows.Scan(&sp.ID, &workload, &org, &sp.Workload, &sp.Kind, &sp.Image, &cmd, &env, &sp.Port, &sp.CPUMilli, &sp.MemMB,
+			&sp.Attempt, &sp.Owner, &sp.Role, &sp.FollowLogs); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		s.Cmd = decodeCmd(cmd)
+		sp.Cmd = decodeCmd(cmd)
 		if e := decodeEnv(env); len(e) > 0 {
-			s.Env = e
+			sp.Env = e
 		}
-		if s.Kind == proto.KindService {
-			s.Endpoint = s.Workload
+		if sp.Kind == proto.KindService {
+			sp.Endpoint = sp.Workload
 		}
-		out = append(out, s)
+		out = append(out, sp)
+		clouds = append(clouds, [2]string{workload, org})
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Env = s.addSecrets(out[i].Env, clouds[i][0], clouds[i][1], out[i].ID)
+	}
+	return out, nil
 }
 
 func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
@@ -50,7 +61,7 @@ func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
 	if err := s.db.QueryRow(`SELECT version FROM machines WHERE id = ?`, machineID).Scan(&resp.Version); err != nil {
 		return resp, err
 	}
-	insts, err := desiredInstances(s.db, machineID)
+	insts, err := s.desiredInstances(machineID)
 	if err != nil {
 		return resp, err
 	}
