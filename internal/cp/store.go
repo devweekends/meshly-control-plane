@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS failovers(
   id BIGSERIAL PRIMARY KEY, workload_id TEXT NOT NULL, from_instance TEXT NOT NULL UNIQUE, from_machine TEXT NOT NULL,
   to_instance TEXT NOT NULL DEFAULT '', to_machine TEXT NOT NULL DEFAULT '', how TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL, down_at BIGINT NOT NULL, detected_at BIGINT NOT NULL, serving_at BIGINT NOT NULL DEFAULT 0);
+-- Added later; ADD COLUMN IF NOT EXISTS upgrades a database in place.
+-- workloads.digest is the build every copy should run (images.go), set at
+-- digest_at; instances.digest is the build a copy runs. While a redeploy
+-- replaces copies (rollout.go), rollout_at is when it began and rollout_from
+-- the build to go back to if the new one fails; rollout_error says why the last did.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS digest_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

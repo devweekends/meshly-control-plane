@@ -2,8 +2,10 @@ package cp
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -55,6 +57,8 @@ func newTestServerWith(t *testing.T, edit func(*Config)) (*Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No registry in tests: apps run their tag unless a test sets a fake one.
+	s.digestOf = func(context.Context, string) (string, error) { return "", errors.New("no registry in tests") }
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { ts.Close(); s.Close() })
 	return s, ts.URL

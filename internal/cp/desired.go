@@ -18,7 +18,7 @@ func bumpVersion(tx *sql.Tx, machineID string) error {
 
 func (s *Server) desiredInstances(machineID string) ([]proto.InstanceSpec, error) {
 	rows, err := s.db.Query(`
-SELECT i.id, w.id, COALESCE(w.org_id, ''), w.name, w.kind, w.image, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt,
+SELECT i.id, w.id, COALESCE(w.org_id, ''), w.name, w.kind, w.image, i.digest, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt,
   w.created_by, i.role, w.logs_until > ?
 FROM instances i
 JOIN workloads w ON w.id = i.workload_id
@@ -30,12 +30,13 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS()
 	var clouds [][2]string // each copy's workload and organization, for its secrets
 	for rows.Next() {
 		var sp proto.InstanceSpec
-		var workload, org, cmd, env string
-		if err := rows.Scan(&sp.ID, &workload, &org, &sp.Workload, &sp.Kind, &sp.Image, &cmd, &env, &sp.Port, &sp.CPUMilli, &sp.MemMB,
+		var workload, org, image, digest, cmd, env string
+		if err := rows.Scan(&sp.ID, &workload, &org, &sp.Workload, &sp.Kind, &image, &digest, &cmd, &env, &sp.Port, &sp.CPUMilli, &sp.MemMB,
 			&sp.Attempt, &sp.Owner, &sp.Role, &sp.FollowLogs); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		sp.Image = pinned(image, digest) // the copy's own build: during a redeploy, old and new differ
 		sp.Cmd = decodeCmd(cmd)
 		if e := decodeEnv(env); len(e) > 0 {
 			sp.Env = e

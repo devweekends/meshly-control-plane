@@ -25,6 +25,8 @@ import (
 type workloadRow struct {
 	id, name, kind, state, owner, mode, orgID string
 	replicas, retries, cpu, mem               int
+	digest                                    string // the build new copies run ("" = the tag)
+	rolloutAt                                 int64  // a redeploy is replacing copies (rollout.go)
 }
 
 // candidate is an online machine, seen from one workload.
@@ -135,8 +137,8 @@ func (s *Server) assignLoop() {
 }
 
 func (s *Server) assignOnce() {
-	rows, err := s.db.Query(`SELECT id, name, kind, state, owner, mode, COALESCE(org_id, ''), replicas, retries, cpu_milli, mem_mb
-FROM workloads WHERE state IN ('active','queued') ORDER BY created_at`)
+	rows, err := s.db.Query(`SELECT id, name, kind, state, owner, mode, COALESCE(org_id, ''), replicas, retries, cpu_milli, mem_mb,
+  digest, rollout_at FROM workloads WHERE state IN ('active','queued') ORDER BY created_at`)
 	if err != nil {
 		log.Printf("scheduler: %v", err)
 		return
@@ -144,12 +146,15 @@ FROM workloads WHERE state IN ('active','queued') ORDER BY created_at`)
 	var ws []workloadRow
 	for rows.Next() {
 		var w workloadRow
-		rows.Scan(&w.id, &w.name, &w.kind, &w.state, &w.owner, &w.mode, &w.orgID, &w.replicas, &w.retries, &w.cpu, &w.mem)
+		rows.Scan(&w.id, &w.name, &w.kind, &w.state, &w.owner, &w.mode, &w.orgID, &w.replicas, &w.retries, &w.cpu, &w.mem,
+			&w.digest, &w.rolloutAt)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		for s.placeOne(w) {
+		// A redeploy goes first: a new build that failed is rolled back before
+		// anything else is placed on it.
+		for s.rolloutStep(w) || s.placeOne(w) {
 		}
 	}
 }
@@ -180,6 +185,7 @@ func (s *Server) placeOne(w workloadRow) bool {
 	tx.QueryRow(`SELECT COUNT(*) FILTER (WHERE role = 'primary'), COUNT(*) FILTER (WHERE role = 'standby')
 FROM instances WHERE workload_id = ? AND state IN `+active, w.id).Scan(&primaries, &standbys)
 	tx.QueryRow(`SELECT COALESCE(MAX(attempt), 0) FROM instances WHERE workload_id = ?`, w.id).Scan(&attempts)
+	tx.QueryRow(`SELECT digest FROM workloads WHERE id = ?`, w.id).Scan(&w.digest) // a redeploy may have just changed it
 
 	role, strategy := proto.RolePrimary, poolStrategy(w)
 	switch {
@@ -217,9 +223,8 @@ FROM instances WHERE workload_id = ? AND state IN `+active, w.id).Scan(&primarie
 		tx.Commit()  // keeps a failover record opened above
 		return false // no room right now; tried again on the next change or tick
 	}
-	id := newID("i")
-	if _, err := tx.Exec(`INSERT INTO instances(id, workload_id, machine_id, role, attempt, state, created_at, updated_at)
-VALUES(?, ?, ?, ?, ?, 'assigned', ?, ?)`, id, w.id, c.ID, role, attempts+1, now, now); err != nil {
+	id, err := addCopy(tx, w, c.ID, role, attempts+1, now)
+	if err != nil {
 		log.Printf("scheduler: %v", err)
 		return false
 	}
@@ -234,6 +239,15 @@ VALUES(?, ?, ?, ?, ?, 'assigned', ?, ?)`, id, w.id, c.ID, role, attempts+1, now,
 	return true
 }
 
+// addCopy records a new copy of w on machine, running w's build. The caller
+// bumps the machine's version, commits and wakes it.
+func addCopy(tx *sql.Tx, w workloadRow, machine, role string, attempt int, now int64) (string, error) {
+	id := newID("i")
+	_, err := tx.Exec(`INSERT INTO instances(id, workload_id, machine_id, role, attempt, state, digest, created_at, updated_at)
+VALUES(?, ?, ?, ?, ?, 'assigned', ?, ?, ?)`, id, w.id, machine, role, attempt, w.digest, now, now)
+	return id, err
+}
+
 // pick chooses the best machine with room for w under strategy, or none.
 func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (candidate, bool) {
 	rows, err := tx.Query(machineQuery + ` AND m.status = 'online' ORDER BY m.created_at`)
@@ -244,14 +258,14 @@ func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (
 	ms := scanMachines(rows)
 	type here struct{ bad, failed, mine int }
 	counts := map[string]*here{}
-	r2, err := tx.Query(`SELECT machine_id, state, updated_at FROM instances WHERE workload_id = ?`, w.id)
+	r2, err := tx.Query(`SELECT machine_id, state, updated_at, digest FROM instances WHERE workload_id = ?`, w.id)
 	if err != nil {
 		return candidate{}, false
 	}
 	for r2.Next() {
-		var m, state string
+		var m, state, digest string
 		var at int64
-		r2.Scan(&m, &state, &at)
+		r2.Scan(&m, &state, &at, &digest)
 		h := counts[m]
 		if h == nil {
 			h = &here{}
@@ -260,7 +274,9 @@ func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (
 		switch {
 		case state == proto.StateLost || state == proto.StateEvicted:
 			h.bad++
-		case state == proto.StateFailed && at > now-failedRecently.Milliseconds():
+		case state == proto.StateFailed && at > now-failedRecently.Milliseconds() && digest == w.digest:
+			// Only this build's failures: a redeploy that failed here and was
+			// rolled back says nothing about the machine and the old build.
 			h.failed++
 		case state == proto.StateAssigned || state == proto.StateStarting || state == proto.StateRunning:
 			h.mine++
@@ -335,16 +351,22 @@ ORDER BY (state = 'running') DESC, created_at LIMIT 1`, w.id).Scan(&id, &machine
 	if err != nil {
 		return "", false
 	}
-	tx.Exec(`UPDATE instances SET role = 'primary', updated_at = ? WHERE id = ?`, now, id)
-	if started > 0 {
-		// Billing follows the role: the standby lease ends, a primary one starts.
-		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, id)
-		openLease(tx, id, now)
-	}
+	makePrimary(tx, id, started, now)
 	tx.Exec(`UPDATE failovers SET to_instance = ?, to_machine = ?, how = 'standby promoted' WHERE workload_id = ? AND to_instance = ''`, id, machine, w.id)
 	if bumpVersion(tx, machine) != nil {
 		return "", false
 	}
 	log.Printf("scheduler: %s standby %s on %s promoted to primary", w.name, id, machine)
 	return machine, true
+}
+
+// makePrimary turns a standby copy into a primary: its machine opens the
+// tunnel once it hears. Billing follows the role: the standby lease ends, a
+// primary one starts.
+func makePrimary(tx *sql.Tx, id string, started, now int64) {
+	tx.Exec(`UPDATE instances SET role = 'primary', updated_at = ? WHERE id = ?`, now, id)
+	if started > 0 {
+		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, id)
+		openLease(tx, id, now)
+	}
 }

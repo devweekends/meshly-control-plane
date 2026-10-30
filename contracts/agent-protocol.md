@@ -62,6 +62,11 @@ Answer (`SyncResponse`), always the full desired state:
 - `version`
 - `instances[]`: `{id, workload, kind, image, cmd, port, cpu_milli, mem_mb, attempt,
   endpoint, owner, role, env, follow_logs}`
+  - `image`: pinned to a build when the control plane could ask its registry,
+    as the full name at a digest (`docker.io/alice/api@sha256:…`), so every
+    copy runs the same build and an old one on disk is never reused; otherwise
+    the name as deployed. During a redeploy a machine's old and new copies of
+    one app carry different digests.
   - `role`: `primary` serves (tunnel open) or `standby` (running warm, no tunnel).
   - `env`: written to a 0600 file, passed with `--env-file`, and deleted once the
     container is created. It holds the app's plain variables and its secrets as its
@@ -76,8 +81,11 @@ Answer (`SyncResponse`), always the full desired state:
 The agent opens one tunnel per primary copy with Piko's Go library
 (`github.com/andydunstall/piko/client`, v0.10.1): a WebSocket to
 `<tunnel_url>/piko/v1/upstream/<app>` carrying visitors' requests, forwarded to
-the container's port on 127.0.0.1. A tunnel is renewed make-before-break when
-its token has less than 4 minutes left.
+the container's port on 127.0.0.1. A tunnel opens only once the app accepts
+connections on that port (checked every second until it does), so visitors are
+never sent to a copy still starting; `tunnel: true` in the report therefore
+means the copy serves. A tunnel is renewed make-before-break when its token has
+less than 4 minutes left.
 
 Fencing: with no successful sync for 60 s, the agent closes its tunnels until the
 control plane confirms its work again, so a machine that slept through a failover
