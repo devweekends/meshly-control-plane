@@ -29,6 +29,8 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Scheduler: `Strategy` (Community, Org, Standby), standby promotion, failovers | `internal/cp/scheduler.go` |
 | Desired state, versions, wake-ups | `internal/cp/desired.go` |
 | Secrets: sealed storage, where each one goes, the `/egress` proxy for community API keys | `internal/cp/secrets.go`, `internal/cp/egress.go` |
+| Images: the digest a tag points to, asked of its registry (HEAD, anonymous token, public addresses only) | `internal/cp/images.go` |
+| Redeploy: a new build replaces the copies one at a time, at the same address, rolled back if it fails | `internal/cp/rollout.go` |
 | Health: offline 30 s, lost 2 min, Piko tunnel status (down in ~15 s), lease ends | `internal/cp/liveness.go` |
 | Leases, the per-minute credit meter (community only), usage | `internal/cp/leases.go` |
 | Metrics ingest: VictoriaMetrics, SQLite fallback | `internal/cp/metrics_vm.go`, `internal/cp/metrics.go` |
@@ -66,6 +68,20 @@ app ──Bearer ccs_…──► https://<cp>/egress/v1/chat ──Bearer sk-�
 ```
 
 The control plane checks the stand-in key (signed, and its copy still running), puts the real key in its place, calls that key's one host over HTTPS on a public address only, and streams the answer back. A key may name a variable for the API's address (`OPENAI_BASE_URL`): it is set to `/egress` in the community cloud, so SDKs that read it need no code change. Each copy may make 10 calls a second (`-egress-rate`); calls are counted per key; a key kept in the control plane can be changed in place (`PUT /api/v1/deployments/{name}/secrets/{secret}`), with no restart. Code in `internal/cp/secrets.go` and `internal/cp/egress.go`.
+
+## Redeploy: a new build at the same address
+
+A deploy pins the build the image's tag points to (its digest), and machines run that exact build, so every copy runs the same code. After pushing a new build to the same tag, **Redeploy** on the app's page asks the registry again. A new digest replaces the copies one at a time: a new copy starts, and an old one stops only once the new one serves (Piko spreads visitors over both meanwhile). A tunnel opens only once its app answers on its port.
+
+| Mode | How the copies are replaced |
+|---|---|
+| spot | a new copy on another machine, then the old one stops; with no room elsewhere, it restarts in place (a short gap) |
+| standby | the standby is replaced first, promoted beside the old primary, then the old primary stops and a fresh standby follows |
+| active | one copy at a time; the others keep serving |
+
+If a copy of the new build fails, or does not serve within 15 minutes, the app goes back to the build it ran and the page says why. A failed app runs again after a redeploy.
+
+Measured locally (two agents, a request every 100 ms): the switch took about 6 s, and one request failed, at the moment the old copy's tunnel closed. Piko v0.10.1 learns that a tunnel is going away from the next request it sends there, and answers that one with 502 instead of trying another copy.
 
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
@@ -107,3 +123,4 @@ Tests (`go test ./...`) use the same Postgres and VictoriaMetrics, and skip thos
 - Podman runs as root (WSL has no systemd); rootless Podman and microVMs (Kata) are later.
 - Plain variables, and a community app's secrets that it uses itself, are visible to the machine's owner (root on their machine). Database logins through a proxy (Postgres first) and a signing service are designed, not built.
 - While an app runs on someone's laptop, its owner can use the app's stand-in key through `/egress` (never see the real key); the per-copy rate limit bounds it, and the key dies when the copy stops or moves.
+- Redeploy needs a registry the control plane can ask: public images on public addresses (`-private-registries` lets a local registry in for development). Private registries, a deploy hook and automatic updates are later.

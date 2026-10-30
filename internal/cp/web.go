@@ -59,6 +59,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/deployments", s.signedIn(s.handleCreateDeployment))
 	api("GET /api/v1/deployments/{name}", s.signedIn(s.handleGetDeployment))
 	api("DELETE /api/v1/deployments/{name}", s.signedIn(s.handleDeleteDeployment))
+	api("POST /api/v1/deployments/{name}/redeploy", s.signedIn(s.handleRedeploy))
 	api("GET /api/v1/deployments/{name}/metrics", s.signedIn(s.handleDeploymentMetrics))
 	api("GET /api/v1/deployments/{name}/logs", s.signedIn(s.handleDeploymentLogs))
 	api("PUT /api/v1/deployments/{name}/secrets/{secret}", s.signedIn(s.handleSetSecret))
@@ -167,6 +168,15 @@ type copyView struct {
 	Error   string `json:"error,omitempty"`
 	Started int64  `json:"started,omitempty"`
 	Updated int64  `json:"updated"`
+	Digest  string `json:"digest,omitempty"` // the build it runs
+}
+
+// rolloutView is a redeploy under way: copies on the new build that serve
+// (or, standbys, run warm), out of the copies the app wants.
+type rolloutView struct {
+	Done  int   `json:"done"`
+	Of    int   `json:"of"`
+	Since int64 `json:"since"`
 }
 
 type deploymentView struct {
@@ -194,23 +204,30 @@ type deploymentView struct {
 	Copies     []copyView        `json:"copies"`
 	Logs       string            `json:"logs,omitempty"` // details only
 	Failovers  []failoverView    `json:"failovers,omitempty"`
+	Digest     string            `json:"digest,omitempty"`       // the build every copy should run; empty: never pinned
+	DigestAt   int64             `json:"digest_at,omitempty"`    // when it became that build
+	Rollout    *rolloutView      `json:"rollout,omitempty"`      // a redeploy under way
+	UpdateErr  string            `json:"update_error,omitempty"` // why the last redeploy was rolled back (for a day)
 }
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
+	digest, rolloutError                                                                string
 	port, cpu, mem, units, replicas                                                     int
-	created, leaseUntil                                                                 int64
+	created, leaseUntil, digestAt, rolloutAt                                            int64
 }
 
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
-  COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until`
+  COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
+  w.digest, w.digest_at, w.rollout_at, w.rollout_error`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
 func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
-		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil)
+		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError)
 	return w, err
 }
 
@@ -219,7 +236,8 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	v := deploymentView{Name: rec.name, Kind: rec.kind, Image: rec.image, Port: rec.port, Size: rec.size, Units: rec.units,
 		CPUMilli: rec.cpu, MemMB: rec.mem, Mode: rec.mode, Replicas: rec.replicas, Owner: rec.owner, OrgID: rec.orgID,
-		OrgName: rec.orgName, Created: rec.created, LeaseUntil: rec.leaseUntil, Copies: []copyView{}}
+		OrgName: rec.orgName, Created: rec.created, LeaseUntil: rec.leaseUntil, Copies: []copyView{},
+		Digest: rec.digest, DigestAt: rec.digestAt}
 	if e := decodeEnv(rec.env); len(e) > 0 {
 		v.Env = e
 	}
@@ -229,14 +247,14 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	if rec.kind == proto.KindService {
 		v.URL = s.appURL(rec.name)
 	}
-	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.output
+	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
 	var lastLogs, lastErr string
 	if err == nil {
 		for rows.Next() {
 			var c copyView
 			var out string
-			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &out)
+			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out)
 			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
 				lastLogs = out
 			}
@@ -247,7 +265,7 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 		rows.Close()
 	}
-	var serving, starting, live int
+	var serving, starting, answering, live int
 	recentFail := false
 	for _, c := range v.Copies {
 		switch c.State {
@@ -257,6 +275,7 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 				serving++
 			} else if c.Role == proto.RolePrimary {
 				starting++
+				answering++ // running: its tunnel opens once the app answers on its port
 			}
 		case proto.StateAssigned, proto.StateStarting:
 			live++
@@ -281,12 +300,33 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		v.Status = "done"
 	case serving > 0:
 		v.Status = "serving"
+	case starting > 0 && answering == starting && rec.port > 0:
+		v.Status, v.Detail = "starting", fmt.Sprintf("started: waiting for the app to answer on port %d", rec.port)
 	case starting > 0:
 		v.Status, v.Detail = "starting", "downloading the image and starting it"
 	case recentFail:
 		v.Status, v.Detail = "retrying", lastErr+": trying another machine"
 	default:
 		v.Status, v.Detail = "waiting", s.waitingReason(rec)
+	}
+	if rec.rolloutAt > 0 && rec.state == "active" {
+		wantP, wantS := workloadRow{mode: rec.mode, replicas: rec.replicas}.wants()
+		ro := &rolloutView{Of: wantP + wantS, Since: rec.rolloutAt}
+		for _, c := range v.Copies {
+			if c.Digest == rec.digest && c.State == proto.StateRunning && (c.Tunnel || c.Role == proto.RoleStandby) {
+				ro.Done++
+			}
+		}
+		ro.Done = min(ro.Done, ro.Of)
+		v.Rollout = ro
+		if v.Status == "serving" {
+			v.Detail = fmt.Sprintf("updating to the new build: %d of %d copies done", ro.Done, ro.Of)
+		}
+	} else if rec.rolloutError != "" && nowMS()-rec.digestAt < (24*time.Hour).Milliseconds() {
+		v.UpdateErr = rec.rolloutError
+		if v.Status == "serving" {
+			v.Detail = "the last redeploy was rolled back, " + rec.rolloutError
+		}
 	}
 	if details {
 		v.Logs = lastLogs

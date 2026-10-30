@@ -239,6 +239,30 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{name}/redeploy:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    post:
+      tags: [deploy]
+      summary: Check the image's tag again; a new build replaces the copies one at a time, at the same address
+      description: >-
+        The control plane asks the registry which digest the tag points to now. A new one becomes the
+        build every copy should run: a new copy starts, and an old one stops once the new one serves.
+        If the new build fails, the app goes back to the one it ran (see update_error). The same build
+        changes nothing, unless the app had failed: then it runs again. Services only.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: { type: boolean, description: the app's build changed, or a failed app runs again }
+                  rolling: { type: boolean, description: copies are being replaced }
+                  digest: { type: string, description: the build the tag points to now }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}/metrics:
     parameters: [{ $ref: "#/components/parameters/Name" }, { $ref: "#/components/parameters/Minutes" }]
     get:
@@ -590,6 +614,7 @@ components:
         error: { type: string }
         started: { type: integer }
         updated: { type: integer }
+        digest: { type: string, description: the build it runs }
     Deployment:
       type: object
       properties:
@@ -617,6 +642,16 @@ components:
         copies: { type: array, items: { $ref: "#/components/schemas/Copy" } }
         logs: { type: string }
         failovers: { type: array, items: { $ref: "#/components/schemas/Failover" } }
+        digest: { type: string, description: "the build every copy should run (sha256:…); absent: never pinned, machines run the tag" }
+        digest_at: { type: integer, description: when it became that build }
+        rollout:
+          type: object
+          description: a redeploy under way
+          properties:
+            done: { type: integer, description: copies on the new build that serve (standbys, run warm) }
+            of: { type: integer, description: copies the app wants }
+            since: { type: integer }
+        update_error: { type: string, description: why the last redeploy was rolled back (shown for a day) }
     Capacity:
       type: object
       properties:

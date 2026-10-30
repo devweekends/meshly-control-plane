@@ -14,6 +14,8 @@
 //	registry.go   machines: join, check-in, removal
 //	scheduler.go  placement strategies (Community, Org, Standby), standby promotion
 //	desired.go    desired state, versions and the notifier that wakes held syncs
+//	images.go     image digests: what a tag points to, asked of its registry
+//	rollout.go    redeploy: an app's copies replaced by a new build, one at a time
 //	liveness.go   health: offline, lost, Piko tunnel status, lease ends
 //	leases.go     leases and the per-minute credit meter
 //	metrics*.go   metrics ingest: VictoriaMetrics, or SQLite when none is set
@@ -22,6 +24,7 @@
 package cp
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -57,6 +60,9 @@ type Config struct {
 	DownloadDir   string        // holds Meshly.zip and the Linux agent/CLI; empty = none
 	SecretsKey    string        // 32 bytes in base64 that encrypt apps' secrets; empty = no secrets
 	EgressRate    float64       // API calls a second each copy of a community app may make through /egress
+	// PrivateRegistries lets image checks reach registries on loopback and
+	// private addresses, over plain HTTP too: for a local registry in development.
+	PrivateRegistries bool
 }
 
 type Server struct {
@@ -69,6 +75,9 @@ type Server struct {
 	// egressTransport calls the APIs behind /egress (public addresses only).
 	egressTransport http.RoundTripper
 	egressLimit     *egressLimiter
+	// digestOf asks an image's registry which digest its tag points to now
+	// (images.go); tests put a fake registry here.
+	digestOf func(ctx context.Context, image string) (string, error)
 }
 
 func New(cfg Config) (*Server, error) {
@@ -105,7 +114,8 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	return &Server{cfg: cfg, db: db, metrics: ms, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
-		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate)}, nil
+		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
+		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest}, nil
 }
 
 func (s *Server) Close() {
@@ -307,9 +317,14 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			tx.Exec(`UPDATE instances SET state = 'failed', tunnel = FALSE, error = ?, output = ?, updated_at = ?, `+endInstance+` WHERE id = ?`,
 				rep.Error, rep.Output, now, now, rep.ID)
 			// One failure may be the machine's fault: try another machine. Failing on
-			// several machines, or again and again, means the workload itself is broken.
+			// several machines, or again and again, means the build itself is broken.
+			// Only failures of the build the workload runs now count, since it became
+			// its target: an older build's, or a redeploy's that was rolled back, say
+			// nothing about it. (Attempt numbers count every copy ever placed, so a
+			// long-lived service would give up on its first failure.)
 			var machines, attempts int
-			tx.QueryRow(`SELECT COUNT(DISTINCT machine_id), COALESCE(MAX(attempt), 0) FROM instances WHERE workload_id = ? AND state = 'failed'`, wid).
+			tx.QueryRow(`SELECT COUNT(DISTINCT i.machine_id), COUNT(*) FROM instances i JOIN workloads w ON w.id = i.workload_id
+WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.created_at >= w.digest_at`, wid).
 				Scan(&machines, &attempts)
 			switch {
 			case machines >= failMachines || attempts >= failAttempts:
@@ -475,18 +490,30 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	if req.Kind == proto.KindJob {
 		state = "queued"
 	}
+	// Pin the build the tag points to now, so every copy (and every retry of a
+	// job) runs the same one. A registry the control plane cannot ask (private,
+	// or down) is no reason to refuse: machines then run the tag as before.
+	// Asked before the transaction, which a slow registry would hold open.
+	ctx, cancel := context.WithTimeout(context.Background(), imageCheckTimeout)
+	digest, err := s.digestOf(ctx, req.Image)
+	cancel()
+	if err != nil {
+		log.Printf("workload %s: %s not pinned to a digest (%v): machines run the tag", req.Name, req.Image, err)
+		digest = ""
+	}
 	// The app and its secrets are saved together: the scheduler never sees one without the other.
 	id := newID("w")
+	now := nowMS()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return proto.WorkloadView{}, 500, err
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
-  owner,created_by,org_id,lease_until,state,created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
+  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
 		req.CPUMilli, req.MemMB, spec.Units, spec.Size, req.Mode, req.Replicas, req.Retries,
-		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, nowMS())
+		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, now, digest, now)
 	if err != nil {
 		if isUnique(err) {
 			return proto.WorkloadView{}, 409, errors.New("that name is taken: pick another")

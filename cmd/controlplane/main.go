@@ -40,6 +40,8 @@ func main() {
 	flag.StringVar(&c.DownloadDir, "download-dir", "", "folder with Meshly.zip, ccloud-linux-amd64 and agent-linux-amd64 (empty = none)")
 	flag.StringVar(&c.SecretsKey, "secrets-key", envOr("SECRETS_KEY", ""), "32 random bytes in base64 that encrypt apps' secrets, e.g. openssl rand -base64 32 (env SECRETS_KEY; empty = apps cannot have secrets)")
 	flag.Float64Var(&c.EgressRate, "egress-rate", 10, "API calls a second each copy of a community app may make through /egress")
+	flag.BoolVar(&c.PrivateRegistries, "private-registries", os.Getenv("PRIVATE_REGISTRIES") != "",
+		"let image checks reach registries on loopback and private addresses, plain HTTP too: development only (env PRIVATE_REGISTRIES)")
 	flag.Parse()
 	if c.PikoSecret == "" {
 		log.Fatal("-piko-secret is required")
