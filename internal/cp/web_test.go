@@ -131,14 +131,26 @@ func signupBody(email, role, org string) map[string]any {
 	return body
 }
 
-// orgOf is an organization's admin's view of it: server key and invite link.
+// orgOf is an organization's admin's view of it: its invite links.
 func orgOf(t *testing.T, admin *client) orgDetail {
 	t.Helper()
 	var d orgDetail
-	if code := admin.do("GET", "/api/v1/org", nil, &d); code != 200 || !strings.HasPrefix(d.ServerKey, "sk_") || !strings.Contains(d.InviteURL, "/signup?invite=") {
+	if code := admin.do("GET", "/api/v1/org", nil, &d); code != 200 || !strings.Contains(d.InviteURL, "/signup?invite=") ||
+		!strings.Contains(d.MaintainerURL, "/signup?invite=") || d.MaintainerURL == d.InviteURL {
 		t.Fatalf("org: %d %+v", code, d)
 	}
 	return d
+}
+
+// serverKey is the own server key of an organization's admin or server maintainer.
+func serverKey(t *testing.T, cl *client) string {
+	t.Helper()
+	var k serverKeyView
+	if code := cl.do("GET", "/api/v1/org/server-key", nil, &k); code != 200 || !strings.HasPrefix(k.ServerKey, "sk_") ||
+		!strings.HasSuffix(k.JoinCommand, " --key "+k.ServerKey) {
+		t.Fatalf("server key: %d %+v", code, k)
+	}
+	return k.ServerKey
 }
 
 // agentClient is a machine's agent: it enrolls and syncs.
@@ -286,7 +298,7 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 	if code := carol.do("POST", "/api/v1/capacity", map[string]any{"name": "x", "cpu_milli": 2000, "mem_mb": 2048}, nil); code != 403 {
 		t.Fatalf("an organization promised capacity in the portal: %d", code)
 	}
-	m2 := enroll(t, base, acme.ServerKey, "acme-server")
+	m2 := enroll(t, base, serverKey(t, carol), "acme-server")
 	m2.sync(proto.SyncRequest{})
 	var acmeCaps []capacityView
 	if carol.do("GET", "/api/v1/capacity", nil, &acmeCaps); len(acmeCaps) != 1 || acmeCaps[0].MachineID != m2.id || acmeCaps[0].Status != capUsable {
@@ -504,8 +516,10 @@ func TestOfferCappedByHardware(t *testing.T) {
 	}
 }
 
-// An organization: servers join with its server key, members with its invite
-// link; its admin runs it, members deploy, and nobody outside sees any of it.
+// An organization: server maintainers and members come in through their
+// invite links; the admin and each maintainer join servers with their own
+// key; the admin runs it all, a maintainer sees their servers, everyone
+// deploys, and nobody outside sees any of it.
 func TestOrganization(t *testing.T) {
 	s, base := newTestServer(t)
 	alice := newWeb(t, base) // the platform admin
@@ -514,10 +528,13 @@ func TestOrganization(t *testing.T) {
 	signup(t, carol, "carol@lab.test", roleConsumer, "create:Lab")
 	lab := orgOf(t, carol)
 
-	// Members: only through the invite link.
-	var inv map[string]string
-	if code := newWeb(t, base).do("GET", "/api/v1/invites/"+strings.SplitN(lab.InviteURL, "invite=", 2)[1], nil, &inv); code != 200 || inv["org_name"] != "Lab" {
-		t.Fatalf("invite lookup: %d %v", code, inv)
+	// People: only through the invite links, each in its role.
+	for url, role := range map[string]string{lab.InviteURL: orgMember, lab.MaintainerURL: orgMaintainer} {
+		var inv map[string]string
+		if code := newWeb(t, base).do("GET", "/api/v1/invites/"+strings.SplitN(url, "invite=", 2)[1], nil, &inv); code != 200 ||
+			inv["org_name"] != "Lab" || inv["org_role"] != role {
+			t.Fatalf("invite lookup: %d %v", code, inv)
+		}
 	}
 	for _, org := range []map[string]string{{"mode": "invite", "invite": "nope"}, {"mode": "join", "id": lab.ID}} {
 		body := signupBody("mallory@x.test", roleConsumer, "")
@@ -530,36 +547,82 @@ func TestOrganization(t *testing.T) {
 	if u := signup(t, erin, "erin@lab.test", roleProvider, "invite:"+lab.InviteURL); u.OrgRole != orgMember || u.Role != roleConsumer {
 		t.Fatalf("erin: %+v", u)
 	}
-	for _, p := range []string{"/api/v1/org", "/api/v1/org/members", "/api/v1/admin/overview"} {
+	for _, p := range []string{"/api/v1/org", "/api/v1/org/members", "/api/v1/admin/overview", "/api/v1/org/server-key"} {
 		if code := erin.do("GET", p, nil, nil); code != 403 {
 			t.Fatalf("a member opened %s: %d", p, code)
 		}
 	}
+	ahmed := newWeb(t, base) // looks after a lab's servers
+	if u := signup(t, ahmed, "ahmed@lab.test", roleConsumer, "invite:"+lab.MaintainerURL); u.OrgID != lab.ID || u.OrgRole != orgMaintainer {
+		t.Fatalf("ahmed: %+v", u)
+	}
+	for _, p := range []string{"/api/v1/org", "/api/v1/org/members", "/api/v1/admin/overview"} {
+		if code := ahmed.do("GET", p, nil, nil); code != 403 {
+			t.Fatalf("a maintainer opened %s: %d", p, code)
+		}
+	}
 
-	// Servers: any number join with the server key, until it is replaced.
-	s1, s2 := enroll(t, base, lab.ServerKey, "lab-1"), enroll(t, base, lab.ServerKey, "lab-2")
-	s1.sync(proto.SyncRequest{})
-	s2.sync(proto.SyncRequest{})
+	// Servers: the admin's own, and the maintainer's, each with their own key.
+	carolKey, ahmedKey := serverKey(t, carol), serverKey(t, ahmed)
+	if carolKey == ahmedKey || serverKey(t, ahmed) != ahmedKey {
+		t.Fatalf("server keys: carol %s, ahmed %s", carolKey, ahmedKey)
+	}
+	s1 := enroll(t, base, carolKey, "lab-1")
+	s2, s3 := enroll(t, base, ahmedKey, "lab-2"), enroll(t, base, ahmedKey, "lab-3")
+	for _, m := range []*agentClient{s1, s2, s3} {
+		m.sync(proto.SyncRequest{})
+	}
 	var servers []capacityView
-	if carol.do("GET", "/api/v1/capacity", nil, &servers); len(servers) != 2 || servers[0].OrgID != lab.ID {
+	if carol.do("GET", "/api/v1/capacity", nil, &servers); len(servers) != 3 || servers[0].OrgID != lab.ID || servers[0].Provider != "carol@lab.test" {
 		t.Fatalf("lab's servers: %+v", servers)
 	}
-	var fresh orgDetail
-	if code := carol.do("POST", "/api/v1/org/server-key", nil, &fresh); code != 200 || fresh.ServerKey == lab.ServerKey {
+	if carol.do("GET", "/api/v1/capacity?mine=1", nil, &servers); len(servers) != 1 || servers[0].MachineID != s1.id {
+		t.Fatalf("carol's own servers: %+v", servers)
+	}
+	carolCap := servers[0].ID
+	if ahmed.do("GET", "/api/v1/capacity", nil, &servers); len(servers) != 2 || servers[0].Provider != "ahmed@lab.test" || servers[0].ProviderName != "ahmed" {
+		t.Fatalf("ahmed's servers: %+v", servers)
+	}
+	if code := ahmed.do("GET", "/api/v1/machines/"+s2.id+"/metrics", nil, nil); code != 200 {
+		t.Fatalf("ahmed's own server's graphs: %d", code)
+	}
+	if code := ahmed.do("GET", "/api/v1/machines/"+s1.id+"/metrics", nil, nil); code != 404 {
+		t.Fatalf("ahmed read carol's server: %d", code)
+	}
+	if code := ahmed.do("DELETE", "/api/v1/capacity/"+carolCap, nil, nil); code != 404 {
+		t.Fatalf("ahmed removed carol's server: %d", code)
+	}
+	var people []memberView
+	if carol.do("GET", "/api/v1/org/members", nil, &people); len(people) != 3 || people[2].Email != "ahmed@lab.test" || people[2].Servers != 2 {
+		t.Fatalf("lab's people: %+v", people)
+	}
+
+	// A key works for any number of servers, until its person replaces it.
+	var fresh serverKeyView
+	if code := ahmed.do("POST", "/api/v1/org/server-key", nil, &fresh); code != 200 || fresh.ServerKey == ahmedKey {
 		t.Fatalf("new server key: %d %+v", code, fresh)
 	}
 	if code := (&client{t: t, base: base, c: http.DefaultClient}).do("POST", "/agent/v1/enroll",
-		proto.EnrollRequest{Key: lab.ServerKey, Name: "late", CPUMilli: 1000, MemMB: 1024}, nil); code != 403 {
+		proto.EnrollRequest{Key: ahmedKey, Name: "late", CPUMilli: 1000, MemMB: 1024}, nil); code != 403 {
 		t.Fatalf("the replaced server key still works: %d", code)
 	}
-	if _, code := s1.sync(proto.SyncRequest{}); code != 200 {
+	if _, code := s2.sync(proto.SyncRequest{}); code != 200 {
 		t.Fatalf("a server that joined before stopped syncing: %d", code)
 	}
-	if carol.do("POST", "/api/v1/org/invite", nil, &fresh); fresh.InviteURL == lab.InviteURL {
-		t.Fatal("the invite link did not change")
+	if serverKey(t, carol) != carolKey {
+		t.Fatal("ahmed's new key replaced carol's")
 	}
-	if code := newWeb(t, base).do("POST", "/api/v1/auth/signup", signupBody("late@lab.test", roleConsumer, "invite:"+lab.InviteURL), nil); code != 400 {
-		t.Fatalf("the replaced invite link still works: %d", code)
+	var links orgDetail
+	if carol.do("POST", "/api/v1/org/invite", nil, &links); links.InviteURL == lab.InviteURL || links.MaintainerURL != lab.MaintainerURL {
+		t.Fatalf("the invite link did not change alone: %+v", links)
+	}
+	if carol.do("POST", "/api/v1/org/maintainer-invite", nil, &links); links.MaintainerURL == lab.MaintainerURL {
+		t.Fatal("the maintainer link did not change")
+	}
+	for _, url := range []string{lab.InviteURL, lab.MaintainerURL} {
+		if code := newWeb(t, base).do("POST", "/api/v1/auth/signup", signupBody("late@lab.test", roleConsumer, "invite:"+url), nil); code != 400 {
+			t.Fatalf("a replaced invite link still works: %d", code)
+		}
 	}
 
 	// A member deploys onto the servers; the admin sees it; nobody pays.
@@ -570,7 +633,7 @@ func TestOrganization(t *testing.T) {
 	s.assignOnce()
 	var spec proto.InstanceSpec
 	var host *agentClient
-	for _, m := range []*agentClient{s1, s2} {
+	for _, m := range []*agentClient{s1, s2, s3} {
 		if d, _ := m.sync(proto.SyncRequest{}); len(d.Instances) == 1 {
 			spec, host = d.Instances[0], m
 		}
@@ -605,12 +668,18 @@ func TestOrganization(t *testing.T) {
 	if code := zed.do("DELETE", "/api/v1/admin/machines/"+s1.id, nil, nil); code != 404 {
 		t.Fatalf("zed removed a lab server: %d", code)
 	}
-	if code := zed.do("GET", "/api/v1/org?org="+lab.ID, nil, &fresh); code != 200 || fresh.ID == lab.ID {
-		t.Fatalf("zed read lab's keys: %d %+v", code, fresh)
+	if code := zed.do("GET", "/api/v1/org?org="+lab.ID, nil, &links); code != 200 || links.ID == lab.ID {
+		t.Fatalf("zed read lab's links: %d %+v", code, links)
+	}
+	if code := zed.do("POST", "/agent/v1/enroll", proto.EnrollRequest{Key: carolKey, Name: "x", CPUMilli: 1000, MemMB: 1024}, &struct{}{}); code != 200 {
+		t.Fatalf("enroll with carol's key: %d", code)
+	}
+	if zed.do("GET", "/api/v1/capacity", nil, &caps); len(caps) != 0 {
+		t.Fatalf("a server joined with carol's key went to zed's organization: %+v", caps)
 	}
 	// The platform admin can look at Lab.
-	if code := alice.do("GET", "/api/v1/org?org="+lab.ID, nil, &fresh); code != 200 || fresh.ID != lab.ID {
-		t.Fatalf("the platform admin's view of lab: %d %+v", code, fresh)
+	if code := alice.do("GET", "/api/v1/org?org="+lab.ID, nil, &links); code != 200 || links.ID != lab.ID {
+		t.Fatalf("the platform admin's view of lab: %d %+v", code, links)
 	}
 
 	// Members: an organization keeps an admin; removing a member stops their apps.
@@ -628,6 +697,34 @@ func TestOrganization(t *testing.T) {
 	}
 	if carol.do("GET", "/api/v1/deployments?all=1", nil, &all); len(all) != 0 {
 		t.Fatalf("a removed member's apps still run: %+v", all)
+	}
+
+	// A maintainer made a member brings no more servers; removing one takes
+	// their servers out of the pool.
+	au := account{}
+	ahmed.do("GET", "/api/v1/me", nil, &struct{ User *account }{&au})
+	if code := carol.do("PUT", "/api/v1/org/members/"+au.ID, map[string]string{"org_role": orgMember}, nil); code != 200 {
+		t.Fatalf("ahmed made a member: %d", code)
+	}
+	if code := ahmed.do("GET", "/api/v1/org/server-key", nil, nil); code != 403 {
+		t.Fatalf("a member opened their server key: %d", code)
+	}
+	if code := ahmed.do("POST", "/agent/v1/enroll", proto.EnrollRequest{Key: fresh.ServerKey, Name: "x", CPUMilli: 1000, MemMB: 1024}, nil); code != 403 {
+		t.Fatalf("a member's old key still works: %d", code)
+	}
+	carol.do("PUT", "/api/v1/org/members/"+au.ID, map[string]string{"org_role": orgMaintainer}, nil)
+	if k := serverKey(t, ahmed); k == fresh.ServerKey {
+		t.Fatal("a maintainer again got their old key back")
+	}
+	var gone map[string]int
+	if code := carol.do("DELETE", "/api/v1/org/members/"+au.ID, nil, &gone); code != 200 || gone["servers_removed"] != 2 {
+		t.Fatalf("remove ahmed: %d %v", code, gone)
+	}
+	if carol.do("GET", "/api/v1/capacity", nil, &servers); len(servers) != 2 || servers[0].MachineID != s1.id {
+		t.Fatalf("lab's servers after ahmed left: %+v", servers)
+	}
+	if _, code := s2.sync(proto.SyncRequest{}); code == 200 {
+		t.Fatal("a removed maintainer's server still syncs")
 	}
 }
 

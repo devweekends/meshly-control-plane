@@ -21,8 +21,9 @@ import (
 // Accounts: everyone who uses the platform. A person signs up into the
 // community cloud, as a provider (shares machines) or a consumer (runs apps):
 // the role picks their landing page, and anyone may do both. Or they create
-// an organization and become its admin, or open an organization's invite link
-// and become a member (see orgs.go). An account belongs to one cloud.
+// an organization and become its admin, or open one of an organization's
+// invite links and become a server maintainer or a member (see orgs.go). An
+// account belongs to one cloud.
 //
 // The platform admin (is_admin) runs everything; the first person to sign up
 // is it. A password is kept only as a salted
@@ -45,8 +46,9 @@ const (
 	roleProvider = "provider"
 	roleConsumer = "consumer"
 
-	orgAdmin  = "admin"  // runs the organization: servers, members, every app
-	orgMember = "member" // deploys apps on the organization's servers
+	orgAdmin      = "admin"      // runs the organization: every server, person and app; may bring servers too
+	orgMaintainer = "maintainer" // brings their own servers (a lab's, say) with their own key, and deploys
+	orgMember     = "member"     // a consumer: deploys apps on the organization's servers
 )
 
 type account struct {
@@ -56,12 +58,18 @@ type account struct {
 	Role    string `json:"role"`
 	OrgID   string `json:"org_id,omitempty"`
 	OrgName string `json:"org_name,omitempty"`
-	OrgRole string `json:"org_role,omitempty"` // admin or member, in an organization
+	OrgRole string `json:"org_role,omitempty"` // admin, maintainer or member, in an organization
 	IsAdmin bool   `json:"is_admin"`
 }
 
 // runsOrg: an organization's admin.
 func (u account) runsOrg() bool { return u.OrgID != "" && u.OrgRole == orgAdmin }
+
+// bringsServers: someone in an organization whose servers join it with their
+// own server key, its admin or a server maintainer.
+func (u account) bringsServers() bool {
+	return u.OrgID != "" && (u.OrgRole == orgAdmin || u.OrgRole == orgMaintainer)
+}
 
 // manages says whether u may see and change everything in a cloud: the
 // platform admin anywhere, an organization's admin in their organization.
@@ -134,7 +142,7 @@ type credentials struct {
 	Org  struct {
 		Mode   string `json:"mode"`   // community (default), create, invite
 		Name   string `json:"name"`   // create: the organization's name
-		Invite string `json:"invite"` // invite: the code from the invite link
+		Invite string `json:"invite"` // invite: the code from an invite link
 	} `json:"org"`
 }
 
@@ -169,17 +177,19 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "role must be provider or consumer")
 		return
 	}
-	// In an organization everyone deploys (its servers join with its key), so
-	// the role is consumer; credits are for the community cloud only.
+	// In an organization everyone deploys (its servers join with their
+	// people's keys), so the role is consumer; credits are for the community
+	// cloud only. The invite link says whether they bring servers.
 	var orgID, orgRole string
 	switch c.Org.Mode {
 	case "", "community":
 	case "invite":
-		if err := s.db.QueryRow(`SELECT id FROM orgs WHERE invite_code = ?`, strings.TrimSpace(c.Org.Invite)).Scan(&orgID); err != nil {
+		inv, err := s.inviteOf(c.Org.Invite)
+		if err != nil {
 			fail(w, 400, "this invite link is not valid any more: ask your organization's admin for a new one")
 			return
 		}
-		orgRole, c.Role = orgMember, roleConsumer
+		orgID, orgRole, c.Role = inv.OrgID, inv.OrgRole, roleConsumer
 	case "create":
 		id, err := s.createOrg(c.Org.Name)
 		if err != nil {

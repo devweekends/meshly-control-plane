@@ -19,7 +19,7 @@ import (
 // A secret's value is sealed (secrets.go): the database never holds it in clear.
 const schema = `
 CREATE TABLE IF NOT EXISTS orgs(
-  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, server_key TEXT NOT NULL UNIQUE, invite_code TEXT NOT NULL UNIQUE,
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, invite_code TEXT NOT NULL UNIQUE,
   created_at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass_hash TEXT NOT NULL,
@@ -92,6 +92,19 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_at BIGINT NOT NULL DEFAUL
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAULT '';
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
+-- Organizations (orgs.go): each person who brings servers has their own
+-- server key (users.server_key), and the servers that join with it are theirs.
+-- maintainer_code is the invite link for those people, invite_code the one for
+-- consumers. The organization-wide server key is gone: servers it brought in
+-- become its first admin's, and keep running (an agent uses its key only once).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS server_key TEXT UNIQUE;
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS maintainer_code TEXT UNIQUE;
+UPDATE orgs SET maintainer_code = replace(gen_random_uuid()::text, '-', '') WHERE maintainer_code IS NULL;
+ALTER TABLE orgs DROP COLUMN IF EXISTS server_key;
+UPDATE machines m SET owner_id = a.id FROM (SELECT DISTINCT ON (org_id) org_id, id FROM users
+  WHERE org_id IS NOT NULL AND org_role = 'admin' ORDER BY org_id, created_at) a WHERE m.org_id = a.org_id AND m.owner_id = '';
+UPDATE capacity c SET owner_id = a.id FROM (SELECT DISTINCT ON (org_id) org_id, id FROM users
+  WHERE org_id IS NOT NULL AND org_role = 'admin' ORDER BY org_id, created_at) a WHERE c.org_id = a.org_id AND c.owner_id = '';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

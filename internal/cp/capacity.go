@@ -54,7 +54,8 @@ type capacityView struct {
 	Name         string `json:"name"`
 	Status       string `json:"status"`
 	Detail       string `json:"detail,omitempty"`
-	Provider     string `json:"provider"`
+	Provider     string `json:"provider"` // email; in an organization, whose key the server joined with
+	ProviderName string `json:"provider_name"`
 	OrgID        string `json:"org_id,omitempty"`
 	OrgName      string `json:"org_name,omitempty"`
 	PromisedCPU  int    `json:"promised_cpu_milli"`
@@ -105,7 +106,7 @@ func (s *Server) capacities(sc scope, ownerID string) ([]capacityView, error) {
 		cond += ` AND c.owner_id = ?`
 		args = append(args, ownerID)
 	}
-	rows, err := s.db.Query(`SELECT c.id, c.name, COALESCE(u.email, ''), COALESCE(c.org_id, ''), COALESCE(o.name, ''),
+	rows, err := s.db.Query(`SELECT c.id, c.name, COALESCE(u.email, ''), COALESCE(u.name, ''), COALESCE(c.org_id, ''), COALESCE(o.name, ''),
   c.cpu_milli, c.mem_mb, c.created_at, COALESCE(c.machine_id, '')
 FROM capacity c LEFT JOIN users u ON u.id = c.owner_id LEFT JOIN orgs o ON o.id = c.org_id
 WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
@@ -115,7 +116,7 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 	var out []capacityView
 	for rows.Next() {
 		var v capacityView
-		rows.Scan(&v.ID, &v.Name, &v.Provider, &v.OrgID, &v.OrgName, &v.PromisedCPU, &v.PromisedMem, &v.Created, &v.MachineID)
+		rows.Scan(&v.ID, &v.Name, &v.Provider, &v.ProviderName, &v.OrgID, &v.OrgName, &v.PromisedCPU, &v.PromisedMem, &v.Created, &v.MachineID)
 		out = append(out, v)
 	}
 	rows.Close()
@@ -158,8 +159,9 @@ WHERE l.machine_id = ? AND x.delta_mc > 0`, m.ID).Scan(&mc)
 	return out, nil
 }
 
-// handleListCapacity: a provider's own promises; admins see the whole scope
-// (an organization's admin: its servers).
+// handleListCapacity: a provider's own promises (a server maintainer: their
+// servers); admins see the whole scope (an organization's admin: every server
+// of it), or with ?mine=1 their own.
 func (s *Server) handleListCapacity(w http.ResponseWriter, r *http.Request, u account) {
 	owner := u.ID
 	if (u.IsAdmin || u.runsOrg()) && r.URL.Query().Get("mine") == "" {
@@ -207,11 +209,11 @@ func (s *Server) publicURL() string {
 
 // handlePromiseCapacity: a provider promises capacity and gets the key that
 // lets one machine join as it. The promise starts as "promised". Community
-// cloud only: an organization's servers join with its server key.
+// cloud only: an organization's servers join with their people's server keys.
 func (s *Server) handlePromiseCapacity(w http.ResponseWriter, r *http.Request, u account) {
 	org := s.scopeOf(r, u).target(u)
 	if org != "" {
-		fail(w, 403, "an organization's servers join with its server key: the admin finds it under Servers")
+		fail(w, 403, "an organization's servers join with a server key: its admin and server maintainers find theirs under Servers")
 		return
 	}
 	var req struct {
