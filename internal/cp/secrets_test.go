@@ -163,7 +163,7 @@ func TestOrganizationSecrets(t *testing.T) {
 	fakeAPI(t, s)
 	carol := newWeb(t, base)
 	signup(t, carol, "carol@lab.test", roleConsumer, "create:Lab")
-	srv := enroll(t, base, orgOf(t, carol).ServerKey, "lab-1")
+	srv := enroll(t, base, serverKey(t, carol), "lab-1")
 	srv.sync(proto.SyncRequest{})
 	var dep deploymentView
 	if code := carol.do("POST", "/api/v1/deployments", map[string]any{"name": "lab-bot", "image": "docker.io/library/nginx", "port": 80,

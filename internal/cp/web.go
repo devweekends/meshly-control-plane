@@ -78,10 +78,13 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/leases", s.signedIn(s.handleLeases))
 	api("GET /api/v1/usage", s.signedIn(s.handleUsage))
 	api("GET /api/v1/failovers", s.signedIn(s.handleFailovers))
-	// An organization's admin: its server key, invite link and members
+	// An organization's admin and server maintainers: their own server key
+	api("GET /api/v1/org/server-key", s.serversOnly(s.handleServerKey))
+	api("POST /api/v1/org/server-key", s.serversOnly(s.handleNewServerKey))
+	// An organization's admin: its invite links and people
 	api("GET /api/v1/org", s.orgAdminOnly(s.handleOrg))
-	api("POST /api/v1/org/server-key", s.orgAdminOnly(s.handleNewServerKey))
 	api("POST /api/v1/org/invite", s.orgAdminOnly(s.handleNewInvite))
+	api("POST /api/v1/org/maintainer-invite", s.orgAdminOnly(s.handleNewMaintainerInvite))
 	api("GET /api/v1/org/members", s.orgAdminOnly(s.handleOrgMembers))
 	api("PUT /api/v1/org/members/{id}", s.orgAdminOnly(s.handleSetMember))
 	api("DELETE /api/v1/org/members/{id}", s.orgAdminOnly(s.handleRemoveMember))

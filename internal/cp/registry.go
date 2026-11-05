@@ -77,11 +77,12 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	var orgID sql.NullString
 	err = tx.QueryRow(`SELECT uses_left, expires_at, owner_id, org_id, capacity_id FROM keys WHERE key = ? FOR UPDATE`, req.Key).
 		Scan(&uses, &exp, &ownerID, &orgID, &capID)
-	// An organization's server key: any number of servers, until its admin
-	// replaces it. The server belongs to the organization, not to a person.
+	// A person's server key (orgs.go): any number of servers, until they
+	// replace it. The server is theirs, in their organization.
 	serverKey := false
 	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRow(`SELECT id FROM orgs WHERE server_key = ?`, req.Key).Scan(&orgID)
+		err = tx.QueryRow(`SELECT id, org_id FROM users WHERE server_key = ? AND org_id IS NOT NULL AND org_role IN (?, ?)`,
+			req.Key, orgAdmin, orgMaintainer).Scan(&ownerID, &orgID)
 		serverKey = err == nil
 	}
 	if errors.Is(err, sql.ErrNoRows) || (!serverKey && (uses <= 0 || exp < nowMS())) {

@@ -10,9 +10,10 @@ Consumers deploy a container image and get a public URL (`https://<app>.<apps-do
 ### How an organization works
 
 1. Anyone signs up and picks **New organization**: they become its **admin**.
-2. The admin's **Servers** page shows the organization's **server key** and the command that uses it. Whoever runs a Linux server (Podman, systemd, root) runs `sudo ccloud join --server URL --key sk_…`: it asks how much CPU and memory to share and installs the agent. Any number of servers join with the key, without an account, until the admin replaces it (servers that joined stay).
-3. The **Members** page has the **invite link**. Whoever signs up through it is a **member**: they deploy, see their apps, logs, metrics and usage. Admins also see every app, the servers, the members and everyone's usage; they can make a member admin or remove them (their apps stop).
-4. Nobody else sees the organization: the platform admin (the first account) is the only one who can look at another cloud (`?org=`).
+2. The admin's **Members** page has two **invite links**. Whoever signs up through the **maintainer link** is a **server maintainer** (say, a university lab's maintainer): they bring their own servers. Whoever signs up through the **invite link** is a **member**: a consumer who deploys. Each link can be replaced; people who joined stay.
+3. The admin and every server maintainer have **their own server key**, on their **Servers** / **My servers** page with the command that uses it. On a Linux server (Podman, systemd, root) they run `sudo ccloud join --server URL --key sk_…`: it asks how much CPU and memory to share and installs the agent. Any number of servers join with one key, until its person replaces it (servers that joined stay). A server belongs to the person whose key it joined with.
+4. A server maintainer sees their own servers. Everyone deploys, onto all of the organization's servers, and sees their apps, logs, metrics and usage. The admin sees every server (and whose it is), every person (with their servers and apps), every app and everyone's usage; they change roles or remove a person (their apps stop and their servers leave the pool).
+5. Nobody else sees the organization: the platform admin (the first account) is the only one who can look at another cloud (`?org=`).
 
 Words: a **deployment** (workload) is what a consumer asked for; a **copy** (instance) runs on one machine as its **primary** (serving through a Piko tunnel) or **standby** (warm, no tunnel); an app's **size** is small, medium, large or custom CPU and memory, billed in **units** of ¼ core + 256 MB (whichever resource needs more); a **capacity promise** is what a provider shares, through the statuses **promised → provisioned → usable → used → offline**; a **lease** records one copy's use of a machine and, in the community cloud, bills its units by the minute.
 
@@ -23,7 +24,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Contracts: dashboard/desktop/CLI API, agent protocol | `contracts/openapi.yaml`, `contracts/agent-protocol.md` |
 | API: config, Agent API (enroll, long-poll sync) | `internal/cp/api.go` |
 | Router auth: sign-up (community provider/consumer, new organization, invite link), sessions | `internal/cp/accounts.go` |
-| Organizations: server key, invite link, members, who sees which cloud | `internal/cp/orgs.go` |
+| Organizations: invite links, each person's server key, members, who sees which cloud | `internal/cp/orgs.go` |
 | Capacity: promises, statuses, free memory, sizes | `internal/cp/capacity.go` |
 | Machine registry: join (capped at the hardware), check-in | `internal/cp/registry.go` |
 | Scheduler: `Strategy` (Community, Org, Standby), standby promotion, failovers | `internal/cp/scheduler.go` |
@@ -119,7 +120,7 @@ Tests (`go test ./...`) use the same Postgres and VictoriaMetrics, and skip thos
 ## On purpose, for now
 
 - Which cloud a request sees is one helper (`scopeOf` in `orgs.go`): the platform admin picks with `?org=`, everyone else is pinned to their own. The final split into two projects changes that one place.
-- An organization's server key and invite code are kept in plain text, so its admin can see them again; replacing one is a click.
+- Server keys and invite codes are kept in plain text, so their owner can see them again; replacing one is a click.
 - Podman runs as root (WSL has no systemd); rootless Podman and microVMs (Kata) are later.
 - Plain variables, and a community app's secrets that it uses itself, are visible to the machine's owner (root on their machine). Database logins through a proxy (Postgres first) and a signing service are designed, not built.
 - While an app runs on someone's laptop, its owner can use the app's stand-in key through `/egress` (never see the real key); the per-copy rate limit bounds it, and the key dies when the copy stops or moves.

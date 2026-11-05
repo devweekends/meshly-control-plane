@@ -95,26 +95,39 @@ paths:
       security: []
       parameters: [{ name: code, in: path, required: true, schema: { type: string } }]
       responses:
-        "200": { content: { application/json: { schema: { type: object, properties: { org_name: { type: string } } } } } }
+        "200": { content: { application/json: { schema: { type: object, properties: { org_name: { type: string }, org_role: { type: string, enum: [maintainer, member], description: the role the link signs you up in } } } } } }
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/org:
     get:
       tags: [organization]
-      summary: "The organization's server key, join command and invite link (its admin; the platform admin with ?org=)"
+      summary: "The organization's invite links, for server maintainers and for members (its admin; the platform admin with ?org=)"
       parameters: [{ $ref: "#/components/parameters/Org" }]
       responses:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
         "403": { $ref: "#/components/responses/Error" }
   /api/v1/org/server-key:
+    get:
+      tags: [organization]
+      summary: Your own server key and the commands that use it (an organization's admin or server maintainer); made on first use
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/ServerKey" } } } }
+        "403": { $ref: "#/components/responses/Error" }
     post:
       tags: [organization]
-      summary: Replace the server key; servers that joined stay
+      summary: Replace your server key; your servers that joined stay
       responses:
-        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/ServerKey" } } } }
+        "403": { $ref: "#/components/responses/Error" }
   /api/v1/org/invite:
     post:
       tags: [organization]
-      summary: Replace the invite link; members who joined stay
+      summary: Replace the members' invite link; people who joined stay
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
+  /api/v1/org/maintainer-invite:
+    post:
+      tags: [organization]
+      summary: Replace the server maintainers' invite link; people who joined stay
       responses:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/OrgDetail" } } } }
   /api/v1/org/members:
@@ -125,10 +138,10 @@ paths:
   /api/v1/org/members/{id}:
     put:
       tags: [organization]
-      summary: Make a member admin, or an admin member (an organization keeps at least one admin)
+      summary: "Change a person's role: admin, maintainer or member (an organization keeps at least one admin; a member's server key stops working)"
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       requestBody:
-        content: { application/json: { schema: { type: object, properties: { org_role: { type: string, enum: [admin, member] } } } } }
+        content: { application/json: { schema: { type: object, properties: { org_role: { type: string, enum: [admin, maintainer, member] } } } } }
       responses:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
         "409": { $ref: "#/components/responses/Error" }
@@ -472,7 +485,7 @@ components:
         org:
           type: object
           properties:
-            mode: { type: string, enum: [community, create, invite], default: community, description: "create: you become the new organization's admin; invite: you join as a member" }
+            mode: { type: string, enum: [community, create, invite], default: community, description: "create: you become the new organization's admin; invite: you join as a server maintainer or a member, whichever link it is" }
             name: { type: string, description: "create: its name" }
             invite: { type: string, description: "invite: the code from the invite link" }
     RoleChange:
@@ -490,7 +503,7 @@ components:
         role: { type: string, enum: [provider, consumer] }
         org_id: { type: string, description: empty for the community cloud }
         org_name: { type: string }
-        org_role: { type: string, enum: [admin, member], description: in an organization }
+        org_role: { type: string, enum: [admin, maintainer, member], description: "in an organization: admin runs it, maintainer brings servers, member deploys" }
         is_admin: { type: boolean, description: the platform admin }
     Credits:
       type: object
@@ -521,17 +534,22 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        server_key: { type: string, description: "any number of servers join with it until it is replaced" }
+        maintainer_url: { type: string, description: whoever signs up through it is a server maintainer, example: "https://meshly.vendorzone.tech/signup?invite=…" }
+        invite_url: { type: string, description: whoever signs up through it is a member, example: "https://meshly.vendorzone.tech/signup?invite=…" }
+        members: { type: integer, description: everyone, the admin included }
+        servers: { type: integer }
+    ServerKey:
+      type: object
+      properties:
+        org_name: { type: string }
+        server_key: { type: string, description: "any number of your servers join with it until you replace it" }
         download: { type: string, description: the command that installs the CLI on a server }
         join_command: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key sk_…" }
-        invite_url: { type: string, example: "https://meshly.vendorzone.tech/signup?invite=…" }
-        members: { type: integer }
-        servers: { type: integer }
     Member:
       allOf:
         - $ref: "#/components/schemas/Account"
         - type: object
-          properties: { created: { type: integer }, apps: { type: integer, description: running or waiting } }
+          properties: { created: { type: integer }, apps: { type: integer, description: running or waiting }, servers: { type: integer, description: joined with their key } }
     Usage:
       type: object
       properties:
@@ -659,7 +677,8 @@ components:
         name: { type: string }
         status: { type: string, enum: [promised, provisioned, usable, used, offline] }
         detail: { type: string }
-        provider: { type: string }
+        provider: { type: string, description: "email; in an organization, whose key the server joined with" }
+        provider_name: { type: string }
         org_id: { type: string }
         org_name: { type: string }
         promised_cpu_milli: { type: integer }
