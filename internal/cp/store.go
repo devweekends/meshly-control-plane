@@ -80,12 +80,13 @@ CREATE TABLE IF NOT EXISTS leases(
 CREATE INDEX IF NOT EXISTS leases_open ON leases(end_at, billed_until);
 -- builds: an app's source turned into an image on a builder machine. status is
 -- queued, building, done or failed; token_hash is the build's one-time
--- registry token, good only while it is building (imagegate.go).
+-- registry token (made from salt, builds.go), good only while it is building
+-- (imagegate.go).
 CREATE TABLE IF NOT EXISTS builds(
   id TEXT PRIMARY KEY, workload_id TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '',
   commit_sha TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '',
   build_cmd TEXT NOT NULL DEFAULT '', start_cmd TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', machine_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, salt TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', machine_id TEXT NOT NULL DEFAULT '',
   digest TEXT NOT NULL DEFAULT '', size_mb INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
   output TEXT NOT NULL DEFAULT '', log_at BIGINT NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL, started_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0);
@@ -109,6 +110,8 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS digest_at BIGINT NOT NULL DEFAULT
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAULT '';
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
+-- source: where an app built from source comes from (JSON, builds.go); '' for an image.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
 -- Organizations (orgs.go): each person who brings servers has their own
 -- server key (users.server_key), and the servers that join with it are theirs.

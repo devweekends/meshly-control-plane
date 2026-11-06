@@ -188,7 +188,12 @@ paths:
         "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Deployment" } } } } }
     post:
       tags: [deploy]
-      summary: Deploy an image; its URL works as soon as a copy runs
+      summary: Deploy an image, or a public GitHub repository (source) to be built; its URL works as soon as a copy runs
+      description: >-
+        With source instead of image, the app is pinned to the commit its branch points to now, its status is
+        building until a builder made its image, and it then starts like any other. It listens on $PORT (8080
+        unless port is given), and runs with NODE_ENV, RAILS_ENV, RACK_ENV and APP_ENV set to production unless
+        env sets them. Its plain variables are passed to the build too; its secrets never are.
       parameters: [{ $ref: "#/components/parameters/Org" }]
       requestBody:
         required: true
@@ -252,11 +257,34 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{name}/builds:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    get:
+      tags: [deploy]
+      summary: An app built from source's builds, newest first (30 at most)
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Build" } } } } }
+  /api/v1/deployments/{name}/builds/{build}:
+    parameters: [{ $ref: "#/components/parameters/Name" }, { name: build, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [deploy]
+      summary: One build, with its latest log lines (logs); the whole log is in the log history under the build's id
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Build" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{name}/builds/{build}/deploy:
+    parameters: [{ $ref: "#/components/parameters/Name" }, { name: build, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [deploy]
+      summary: Move the app to one of its finished builds (a rollback), replacing the copies one at a time
+      responses:
+        "200": { description: "{updated, rolling, digest}, as for a redeploy" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}/redeploy:
     parameters: [{ $ref: "#/components/parameters/Name" }]
     post:
       tags: [deploy]
-      summary: Check the image's tag again; a new build replaces the copies one at a time, at the same address
+      summary: Check the image's tag again (an app built from source builds its branch's newest commit instead, answering {build}); a new build replaces the copies one at a time, at the same address
       description: >-
         The control plane asks the registry which digest the tag points to now. A new one becomes the
         build every copy should run: a new copy starts, and an old one stops once the new one serves.
@@ -621,11 +649,13 @@ components:
         sizes: { type: object, additionalProperties: { $ref: "#/components/schemas/Size" } }
     DeploymentRequest:
       type: object
-      required: [name, image, port]
+      required: [name]
+      description: An image (with its port), or a source to build; not both.
       properties:
         name: { type: string, description: becomes the app's address }
         image: { type: string, example: docker.io/library/nginx:1.27 }
-        port: { type: integer }
+        source: { $ref: "#/components/schemas/Source" }
+        port: { type: integer, description: "the container's port; built from source: $PORT, 8080 if not given" }
         size: { type: string, enum: [small, medium, large, custom], default: small }
         cpu_milli: { type: integer, minimum: 100, maximum: 16000, description: custom size only }
         mem_mb: { type: integer, minimum: 128, maximum: 65536, description: custom size only }
@@ -638,6 +668,31 @@ components:
         env: { type: object, additionalProperties: { type: string }, description: "passed to the container with --env-file" }
         secrets: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/SecretRequest" } }
         lease_minutes: { type: integer, description: "organization apps: stop when the lease ends (0 = no end)" }
+    Source:
+      type: object
+      description: A public GitHub repository. Built with its Dockerfile if it has one, otherwise with Railpack.
+      required: [repo]
+      properties:
+        repo: { type: string, example: "https://github.com/owner/app" }
+        branch: { type: string, description: "empty: the repository's default branch" }
+        folder: { type: string, description: "the app's folder, for a repository holding several", example: apps/web }
+        build_cmd: { type: string, description: "Railpack only: instead of the build command it works out" }
+        start_cmd: { type: string, description: "Railpack only: instead of the start command it works out" }
+    Build:
+      type: object
+      properties:
+        id: { type: string }
+        commit: { type: string }
+        branch: { type: string }
+        status: { type: string, enum: [queued, building, done, failed] }
+        error: { type: string }
+        digest: { type: string, description: "done: the image it made" }
+        size_mb: { type: integer }
+        current: { type: boolean, description: the build the app runs }
+        created: { type: integer }
+        started: { type: integer }
+        finished: { type: integer }
+        logs: { type: string, description: "one build only: its latest lines" }
     SecretRequest:
       type: object
       description: |
@@ -696,7 +751,9 @@ components:
         env: { type: object, additionalProperties: { type: string } }
         secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
         url: { type: string }
-        status: { type: string, enum: [serving, starting, waiting, retrying, failed, expired, done] }
+        status: { type: string, enum: [building, serving, starting, waiting, retrying, failed, expired, done] }
+        source: { $ref: "#/components/schemas/Source" }
+        build: { $ref: "#/components/schemas/Build" }
         detail: { type: string }
         owner: { type: string }
         org_id: { type: string }

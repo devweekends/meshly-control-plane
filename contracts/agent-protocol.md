@@ -61,6 +61,10 @@ Request (`SyncRequest`):
   becomes unhealthy and its apps move.
 - `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
 - `samples[]`: metrics every 5 s: device, the platform's share (`*`), each container.
+- `builds[]` (builder machines): `{id, state, digest?, size_mb?, error?, lines?}`,
+  state one of building, done, failed; `lines` as for copies, the build's output
+  since the last answered sync (the agent stamps each line later than the one
+  before). `done` carries the digest the registry gave the pushed image.
 
 The agent ends a held request early (and sends a fresh one) whenever an app's
 state, the runtime's health or (at most every 10 s) the free capacity changes.
@@ -83,6 +87,20 @@ Answer (`SyncResponse`), always the full desired state:
     secrets the app uses itself.
 - `piko_token`, `piko_token_exp`: a JWT (HS256, the secret shared with Piko)
   listing the endpoints this machine may serve, valid 10 minutes, fresh on every sync.
+
+Also in the answer, when the control plane builds from source:
+
+- `registry`: its image registry (`host[:port]`). The agent writes a login for it
+  (`machine` and its token, 0600) and Podman uses it (`--authfile`; Docker
+  `--config`) for images there.
+- `builds[]` (builder machines only): `{id, source, commit, folder?, image, token,
+  build_cmd?, start_cmd?, env?}`. The agent downloads `source` (a .tar.gz of the
+  repository at `commit`) into a folder of its own, builds `folder` with its
+  Dockerfile if it has one (`build --pull`, `env` as build args) or else with
+  Railpack (`railpack build --name image`, `env` as `--env`, the commands if
+  given, on the BuildKit at `-buildkit-host`), pushes `image` logged in as
+  `build` with `token`, and deletes the folder and the local image. A build that
+  leaves the list is stopped. Builds time out after 15 minutes.
 
 ## Image registry: `/v2/` (HTTP Basic)
 

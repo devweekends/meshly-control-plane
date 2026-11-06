@@ -60,6 +60,9 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/deployments/{name}", s.signedIn(s.handleGetDeployment))
 	api("DELETE /api/v1/deployments/{name}", s.signedIn(s.handleDeleteDeployment))
 	api("POST /api/v1/deployments/{name}/redeploy", s.signedIn(s.handleRedeploy))
+	api("GET /api/v1/deployments/{name}/builds", s.signedIn(s.handleBuilds))
+	api("GET /api/v1/deployments/{name}/builds/{build}", s.signedIn(s.handleBuild))
+	api("POST /api/v1/deployments/{name}/builds/{build}/deploy", s.signedIn(s.handleDeployBuild))
 	api("GET /api/v1/deployments/{name}/metrics", s.signedIn(s.handleDeploymentMetrics))
 	api("GET /api/v1/deployments/{name}/logs", s.signedIn(s.handleDeploymentLogs))
 	api("GET /api/v1/deployments/{name}/logs/history", s.signedIn(s.handleDeploymentLogHistory))
@@ -202,7 +205,7 @@ type deploymentView struct {
 	Env        map[string]string `json:"env,omitempty"`
 	Secrets    []secretView      `json:"secrets,omitempty"` // names and where they are: never values
 	URL        string            `json:"url,omitempty"`
-	Status     string            `json:"status"` // serving, starting, waiting, retrying, failed, expired, done
+	Status     string            `json:"status"` // building, serving, starting, waiting, retrying, failed, expired, done
 	Detail     string            `json:"detail,omitempty"`
 	Owner      string            `json:"owner,omitempty"`
 	OrgID      string            `json:"org_id,omitempty"`
@@ -217,18 +220,20 @@ type deploymentView struct {
 	DigestAt   int64             `json:"digest_at,omitempty"`    // when it became that build
 	Rollout    *rolloutView      `json:"rollout,omitempty"`      // a redeploy under way
 	UpdateErr  string            `json:"update_error,omitempty"` // why the last redeploy was rolled back (for a day)
+	Source     *buildSource      `json:"source,omitempty"`       // built from source: where from
+	Build      *buildView        `json:"build,omitempty"`        // built from source: its newest build
 }
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
-	digest, rolloutError                                                                string
+	digest, rolloutError, source                                                        string
 	port, cpu, mem, units, replicas                                                     int
 	created, leaseUntil, digestAt, rolloutAt                                            int64
 }
 
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
-  w.digest, w.digest_at, w.rollout_at, w.rollout_error`
+  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -236,7 +241,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source)
 	return w, err
 }
 
@@ -246,7 +251,15 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	v := deploymentView{Name: rec.name, Kind: rec.kind, Image: rec.image, Port: rec.port, Size: rec.size, Units: rec.units,
 		CPUMilli: rec.cpu, MemMB: rec.mem, Mode: rec.mode, Replicas: rec.replicas, Owner: rec.owner, OrgID: rec.orgID,
 		OrgName: rec.orgName, Created: rec.created, LeaseUntil: rec.leaseUntil, Copies: []copyView{},
-		Digest: rec.digest, DigestAt: rec.digestAt}
+		Digest: rec.digest, DigestAt: rec.digestAt, Source: decodeSource(rec.source)}
+	if v.Source != nil {
+		if bs := s.buildsOf(rec, 1, ""); len(bs) > 0 {
+			v.Build = &bs[0]
+			if !details {
+				v.Build.Logs = ""
+			}
+		}
+	}
 	if e := decodeEnv(rec.env); len(e) > 0 {
 		v.Env = e
 	}
@@ -298,6 +311,12 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 	}
 	switch {
+	case rec.state == "building" && v.Build != nil && v.Build.Status == "queued":
+		v.Status, v.Detail = "building", "waiting for a builder"
+	case rec.state == "building":
+		v.Status, v.Detail = "building", "building it from "+v.Source.Repo
+	case rec.state == "failed" && v.Build != nil && v.Build.Status == proto.BuildFailed && rec.digest == "":
+		v.Status, v.Detail = "failed", "the build failed: "+v.Build.Error
 	case rec.state == "failed":
 		v.Status, v.Detail = "failed", lastErr
 		if v.Detail == "" {
@@ -427,6 +446,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	var req struct {
 		Name         string            `json:"name"`
 		Image        string            `json:"image"`
+		Source       *buildSource      `json:"source"` // instead of an image: build it from this repository
 		Port         int               `json:"port"`
 		Size         string            `json:"size"`
 		CPUMilli     int               `json:"cpu_milli"` // custom size only
@@ -471,15 +491,23 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	if req.LeaseMinutes > 0 {
 		leaseUntil = time.Now().Add(time.Duration(req.LeaseMinutes) * time.Minute).UnixMilli()
 	}
+	if req.Source != nil && req.Image != "" {
+		fail(w, 400, "give an image or a repository to build, not both")
+		return
+	}
 	_, code, err := s.createWorkload(workloadSpec{
 		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
 			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
-		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets})
+		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets, Source: req.Source})
 	if err != nil {
 		fail(w, code, err.Error())
 		return
 	}
-	log.Printf("web: %s deployed %s (%s, %s: %d mCPU %d MB, %s) in %q", u.Email, req.Name, req.Image, req.Size, cpu, mem, req.Mode, org)
+	what := req.Image
+	if req.Source != nil {
+		what = req.Source.Repo
+	}
+	log.Printf("web: %s deployed %s (%s, %s: %d mCPU %d MB, %s) in %q", u.Email, req.Name, what, req.Size, cpu, mem, req.Mode, org)
 	rec, _ := s.ownDeployment(req.Name, u)
 	writeJSON(w, 200, s.deployment(rec, false))
 }

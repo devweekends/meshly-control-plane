@@ -28,6 +28,7 @@ func (s *Server) livenessLoop() {
 
 func (s *Server) livenessOnce() {
 	now := nowMS()
+	s.expireBuilds(now)
 	for _, id := range s.ids(`SELECT id FROM machines WHERE status = 'online' AND last_seen < ?`, now-s.cfg.OfflineAfter.Milliseconds()) {
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -179,5 +180,8 @@ AND id IN (SELECT workload_id FROM instances WHERE machine_id = ? AND state IN `
 	}
 	_, err := tx.Exec(`UPDATE instances SET state = ?, tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE machine_id = ? AND state IN `+active,
 		state, now, now, machineID)
-	return err
+	if err != nil {
+		return err
+	}
+	return requeueBuilds(tx, machineID) // a builder's builds go to another one
 }

@@ -19,7 +19,7 @@ func bumpVersion(tx *sql.Tx, machineID string) error {
 func (s *Server) desiredInstances(machineID string) ([]proto.InstanceSpec, error) {
 	rows, err := s.db.Query(`
 SELECT i.id, w.id, COALESCE(w.org_id, ''), w.name, w.kind, w.image, i.digest, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt,
-  w.created_by, i.role, w.logs_until > ?
+  w.created_by, i.role, w.logs_until > ?, w.source != ''
 FROM instances i
 JOIN workloads w ON w.id = i.workload_id
 WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS(), machineID)
@@ -31,14 +31,19 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS()
 	for rows.Next() {
 		var sp proto.InstanceSpec
 		var workload, org, image, digest, cmd, env string
+		var fromSource bool
 		if err := rows.Scan(&sp.ID, &workload, &org, &sp.Workload, &sp.Kind, &image, &digest, &cmd, &env, &sp.Port, &sp.CPUMilli, &sp.MemMB,
-			&sp.Attempt, &sp.Owner, &sp.Role, &sp.FollowLogs); err != nil {
+			&sp.Attempt, &sp.Owner, &sp.Role, &sp.FollowLogs, &fromSource); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		sp.Image = pinned(image, digest) // the copy's own build: during a redeploy, old and new differ
 		sp.Cmd = decodeCmd(cmd)
-		if e := decodeEnv(env); len(e) > 0 {
+		e := decodeEnv(env)
+		if fromSource {
+			e = sourceEnv(e, sp.Port) // added here, not saved: builds see only what the owner set
+		}
+		if len(e) > 0 {
 			sp.Env = e
 		}
 		if sp.Kind == proto.KindService {
@@ -68,6 +73,12 @@ func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
 	}
 	resp.Instances = insts
 	resp.PikoToken, resp.PikoTokenExp = s.pikoToken(endpointsOf(insts))
+	if s.buildsOn() {
+		resp.Registry = s.cfg.RegistryHost
+		if resp.Builds, err = s.desiredBuilds(machineID); err != nil {
+			return resp, err
+		}
+	}
 	return resp, nil
 }
 

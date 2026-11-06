@@ -122,6 +122,38 @@ type SyncRequest struct {
 	RuntimeError string `json:"runtime_error,omitempty"`
 	// Samples are the metrics readings taken since the last sync.
 	Samples []Sample `json:"samples,omitempty"`
+	// Builds (builder machines only): how each build the control plane gave is going.
+	Builds []BuildReport `json:"builds,omitempty"`
+}
+
+const (
+	BuildBuilding = "building"
+	BuildDone     = "done"
+	BuildFailed   = "failed"
+)
+
+// BuildSpec is a build for a builder machine: turn an app's source at Commit
+// into an image, and push it to Image in the control plane's registry.
+type BuildSpec struct {
+	ID       string            `json:"id"`
+	Source   string            `json:"source"` // a .tar.gz of the repository at Commit
+	Commit   string            `json:"commit"`
+	Folder   string            `json:"folder,omitempty"` // the app's folder in the repository
+	Image    string            `json:"image"`            // where to push
+	Token    string            `json:"token"`            // the registry login for user "build", good while the build runs
+	BuildCmd string            `json:"build_cmd,omitempty"`
+	StartCmd string            `json:"start_cmd,omitempty"`
+	Env      map[string]string `json:"env,omitempty"` // build-time variables: never secrets, they would stay in the image
+}
+
+// BuildReport is how one build is going.
+type BuildReport struct {
+	ID     string    `json:"id"`
+	State  string    `json:"state"`            // building, done or failed
+	Digest string    `json:"digest,omitempty"` // done: the image pushed
+	SizeMB int       `json:"size_mb,omitempty"`
+	Error  string    `json:"error,omitempty"`
+	Lines  []LogLine `json:"lines,omitempty"` // its output since the last sync that got an answer
 }
 
 // LocalStatus is what the agent's local API tells the desktop app on the same machine.
@@ -187,6 +219,11 @@ type SyncResponse struct {
 	Instances    []InstanceSpec `json:"instances"`
 	PikoToken    string         `json:"piko_token"`
 	PikoTokenExp int64          `json:"piko_token_exp"`
+	// Registry is the control plane's image registry (host[:port]). Images there
+	// are pulled with the login "machine" and this machine's token.
+	Registry string `json:"registry,omitempty"`
+	// Builds is what a builder machine should build now.
+	Builds []BuildSpec `json:"builds,omitempty"`
 }
 
 type KeyRequest struct {

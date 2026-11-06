@@ -1,11 +1,21 @@
 package cp
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"fyp/internal/proto"
 )
+
+func setRole(cl *client, m *agentClient, role string) int {
+	return cl.do("PUT", "/api/v1/admin/machines/"+m.id+"/role", map[string]string{"role": role}, nil)
+}
 
 // Builders run no apps: placement skips them, a machine that becomes one hands
 // its copies on, and only the platform admin decides which machines they are.
@@ -23,9 +33,6 @@ func TestBuilderRole(t *testing.T) {
 		ms = append(ms, m)
 	}
 	m1, m2 := ms[0], ms[1]
-	setRole := func(cl *client, m *agentClient, role string) int {
-		return cl.do("PUT", "/api/v1/admin/machines/"+m.id+"/role", map[string]string{"role": role}, nil)
-	}
 	if code := setRole(alice, m1, machineBuilder); code != 403 {
 		t.Fatalf("a consumer made a builder: %d", code)
 	}
@@ -53,7 +60,7 @@ func TestBuilderRole(t *testing.T) {
 	m2.sync(running(sp.ID))
 
 	// m2 becomes a builder too: its copy goes, and with no machine left for
-	// apps, shop waits.
+	// apps, shop has none.
 	if code := setRole(root, m2, machineBuilder); code != 200 {
 		t.Fatalf("make m2 a builder: %d", code)
 	}
@@ -67,7 +74,7 @@ func TestBuilderRole(t *testing.T) {
 		t.Fatalf("the copy on the new builder is %q, want evicted", state)
 	}
 	var live int
-	s.db.QueryRow(`SELECT COUNT(*) FROM instances WHERE workload_id = (SELECT id FROM workloads WHERE name = 'shop') AND state IN `+active).Scan(&live)
+	s.db.QueryRow(`SELECT COUNT(*) FROM instances WHERE workload_id = (SELECT id FROM workloads WHERE name = 'shop') AND state IN ` + active).Scan(&live)
 	if live != 0 {
 		t.Fatalf("shop has %d copies with only builders online", live)
 	}
@@ -79,5 +86,234 @@ func TestBuilderRole(t *testing.T) {
 	s.assignOnce()
 	if _, ok := specOf(m1); !ok {
 		t.Fatal("shop did not come back on m1")
+	}
+}
+
+// fakeGitHub answers commit checks for alice/shop with the newest of commits.
+type fakeGitHub struct {
+	mu      sync.Mutex
+	commits []string
+}
+
+func (g *fakeGitHub) push(c string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.commits = append(g.commits, strings.Repeat(c, 40))
+}
+
+func (g *fakeGitHub) commitOf(_ context.Context, owner, repo, ref string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if owner != "alice" || repo != "shop" || len(g.commits) == 0 {
+		return "", errors.New("GitHub has no such repository or branch, or the repository is private")
+	}
+	return g.commits[len(g.commits)-1], nil
+}
+
+// sourceSetup: a control plane that builds, the platform admin, Alice, one
+// builder and one machine for apps, all synced once.
+func sourceSetup(t *testing.T) (*Server, string, *client, *fakeGitHub, *agentClient, *agentClient) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	t.Cleanup(upstream.Close)
+	s, base := newTestServerWith(t, func(c *Config) { c.RegistryURL, c.RegistryHost = upstream.URL, "registry.test" })
+	gh := &fakeGitHub{}
+	gh.push("1")
+	s.commitOf = gh.commitOf
+	root := newWeb(t, base)
+	signup(t, root, "root@example.com", roleConsumer, "")
+	alice := newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	var ms []*agentClient
+	for _, name := range []string{"b1", "m1"} {
+		k, _ := s.createKey("", "", "", 1, time.Hour)
+		m := enroll(t, base, k.Key, name)
+		m.sync(proto.SyncRequest{})
+		ms = append(ms, m)
+	}
+	if code := setRole(root, ms[0], machineBuilder); code != 200 {
+		t.Fatalf("make b1 a builder: %d", code)
+	}
+	return s, base, alice, gh, ms[0], ms[1]
+}
+
+// gate is what the registry gate answers method path for user:pass.
+func gate(t *testing.T, base, method, path, user, pass string) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, base+path, nil)
+	req.SetBasicAuth(user, pass)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// nextBuild is what the builder is given now: exactly one build.
+func nextBuild(t *testing.T, s *Server, b *agentClient) proto.BuildSpec {
+	t.Helper()
+	s.assignOnce()
+	d, _ := b.sync(proto.SyncRequest{})
+	if len(d.Builds) != 1 {
+		t.Fatalf("the builder has %d builds, want 1", len(d.Builds))
+	}
+	return d.Builds[0]
+}
+
+func report(b *agentClient, r proto.BuildReport) {
+	b.sync(proto.SyncRequest{Builds: []proto.BuildReport{r}})
+}
+
+// From a GitHub repository to a running app, and on: a redeploy builds the
+// newest commit, a failed build leaves the app on the one it runs, and an
+// older build can be deployed again.
+func TestBuildFromSource(t *testing.T) {
+	s, base, alice, gh, b1, m1 := sourceSetup(t)
+	for _, c := range []struct {
+		body map[string]any
+		want int
+	}{
+		{map[string]any{"name": "a1", "source": map[string]any{"repo": "https://gitlab.com/alice/shop"}}, 400},
+		{map[string]any{"name": "a2", "source": map[string]any{"repo": "https://github.com/bob/secret"}}, 400}, // private, or none
+		{map[string]any{"name": "a3", "source": map[string]any{"repo": "https://github.com/alice/shop", "folder": "../etc"}}, 400},
+		{map[string]any{"name": "a4", "image": "docker.io/x/y", "source": map[string]any{"repo": "https://github.com/alice/shop"}}, 400},
+	} {
+		if code := alice.do("POST", "/api/v1/deployments", c.body, nil); code != c.want {
+			t.Errorf("deploy %v: %d, want %d", c.body, code, c.want)
+		}
+	}
+
+	dep := deploy(t, alice, map[string]any{"name": "shop", "source": map[string]any{"repo": "https://github.com/alice/shop.git"},
+		"env":     map[string]string{"NEXT_PUBLIC_API": "https://api.example.com"},
+		"secrets": []map[string]string{{"name": "DB_PASSWORD", "value": "pw"}}})
+	if dep.Status != "building" || dep.Source == nil || dep.Source.Repo != "https://github.com/alice/shop" || dep.Port != sourcePort {
+		t.Fatalf("a new app from source: %s %+v port %d", dep.Status, dep.Source, dep.Port)
+	}
+	var app string
+	s.db.QueryRow(`SELECT id FROM workloads WHERE name = 'shop'`).Scan(&app)
+
+	first := nextBuild(t, s, b1)
+	if first.Source != "https://codeload.github.com/alice/shop/tar.gz/"+strings.Repeat("1", 40) ||
+		first.Image != "registry.test/apps/"+app+":"+first.ID || first.Token == "" {
+		t.Fatalf("the build: %+v", first)
+	}
+	if first.Env["NEXT_PUBLIC_API"] == "" || first.Env["DB_PASSWORD"] != "" || first.Env["NODE_ENV"] != "" {
+		t.Fatalf("a build gets the owner's plain variables only: %v", first.Env)
+	}
+	if code := gate(t, base, "PUT", "/v2/apps/"+app+"/manifests/x", "build", first.Token); code != 200 {
+		t.Fatalf("the build's token at its own repository: %d", code)
+	}
+	if code := gate(t, base, "PUT", "/v2/apps/w-00000000/manifests/x", "build", first.Token); code != 403 {
+		t.Fatalf("the build's token at another app's repository: %d", code)
+	}
+	if _, ok := specOf(m1); ok {
+		t.Fatal("a copy was placed before there is an image")
+	}
+
+	report(b1, proto.BuildReport{ID: first.ID, State: proto.BuildBuilding, Lines: []proto.LogLine{{At: 1, Text: "npm ci"}}})
+	var bv buildView
+	alice.do("GET", "/api/v1/deployments/shop/builds/"+first.ID, nil, &bv)
+	if bv.Status != proto.BuildBuilding || !strings.Contains(bv.Logs, "npm ci") {
+		t.Fatalf("a build under way: %+v", bv)
+	}
+	report(b1, proto.BuildReport{ID: first.ID, State: proto.BuildDone, Digest: build("a"), SizeMB: 154})
+	if code := gate(t, base, "PUT", "/v2/apps/"+app+"/manifests/x", "build", first.Token); code != 401 {
+		t.Fatalf("a finished build's token: %d", code)
+	}
+	s.assignOnce()
+	sp, ok := specOf(m1)
+	if !ok {
+		t.Fatal("the built app was not placed")
+	}
+	d, _ := m1.sync(proto.SyncRequest{})
+	if sp.Image != "registry.test/apps/"+app+"@"+build("a") || d.Registry != "registry.test" {
+		t.Fatalf("the copy runs %s from %q", sp.Image, d.Registry)
+	}
+	if sp.Env["PORT"] != "8080" || sp.Env["NODE_ENV"] != "production" || sp.Env["RAILS_ENV"] != "production" || sp.Env["NEXT_PUBLIC_API"] == "" {
+		t.Fatalf("the copy's environment: %v", sp.Env)
+	}
+	m1.sync(running(sp.ID))
+	if dep := getDeployment(t, alice, "shop"); dep.Status != "serving" || dep.Build == nil || !dep.Build.Current {
+		t.Fatalf("after the first build: %s %+v", dep.Status, dep.Build)
+	}
+
+	// Redeploy builds the branch's newest commit; asking again while it waits
+	// gives the same build.
+	gh.push("2")
+	var r1, r2 map[string]any
+	alice.do("POST", "/api/v1/deployments/shop/redeploy", nil, &r1)
+	alice.do("POST", "/api/v1/deployments/shop/redeploy", nil, &r2)
+	if r1["build"] == nil || r1["build"] != r2["build"] {
+		t.Fatalf("redeploy: %v, then %v", r1, r2)
+	}
+	second := nextBuild(t, s, b1)
+	if second.Commit != strings.Repeat("2", 40) {
+		t.Fatalf("the redeploy built %s", second.Commit)
+	}
+	report(b1, proto.BuildReport{ID: second.ID, State: proto.BuildFailed, Error: "npm ERR! Missing script: \"build\""})
+	if dep := getDeployment(t, alice, "shop"); dep.Status != "serving" || dep.Digest != build("a") || dep.Build.Status != proto.BuildFailed {
+		t.Fatalf("after a failed build: %s %s %+v", dep.Status, dep.Digest, dep.Build)
+	}
+
+	alice.do("POST", "/api/v1/deployments/shop/redeploy", nil, nil)
+	third := nextBuild(t, s, b1)
+	report(b1, proto.BuildReport{ID: third.ID, State: proto.BuildDone, Digest: build("b")})
+	if dep := getDeployment(t, alice, "shop"); dep.Digest != build("b") {
+		t.Fatalf("the third build was not rolled out: %s", dep.Digest)
+	}
+
+	// Back to the first build; a failed one cannot be deployed.
+	if code := alice.do("POST", "/api/v1/deployments/shop/builds/"+second.ID+"/deploy", nil, nil); code != 409 {
+		t.Fatalf("deploy a failed build: %d", code)
+	}
+	if code := alice.do("POST", "/api/v1/deployments/shop/builds/"+first.ID+"/deploy", nil, nil); code != 200 {
+		t.Fatalf("deploy the first build again: %d", code)
+	}
+	if dep := getDeployment(t, alice, "shop"); dep.Digest != build("a") {
+		t.Fatalf("back to the first build: %s", dep.Digest)
+	}
+	var bs []buildView
+	alice.do("GET", "/api/v1/deployments/shop/builds", nil, &bs)
+	if len(bs) != 3 || bs[0].ID != third.ID || bs[1].Status != proto.BuildFailed || !bs[2].Current {
+		t.Fatalf("the build history: %+v", bs)
+	}
+}
+
+// An app whose first build fails has nothing to run: it fails, says why, and
+// a redeploy tries again.
+func TestFirstBuildFails(t *testing.T) {
+	s, _, alice, _, b1, _ := sourceSetup(t)
+	deploy(t, alice, map[string]any{"name": "shop", "source": map[string]any{"repo": "https://github.com/alice/shop"}})
+	b := nextBuild(t, s, b1)
+	report(b1, proto.BuildReport{ID: b.ID, State: proto.BuildFailed, Error: "no start command found"})
+	if dep := getDeployment(t, alice, "shop"); dep.Status != "failed" || !strings.Contains(dep.Detail, "no start command") {
+		t.Fatalf("after the first build failed: %s (%s)", dep.Status, dep.Detail)
+	}
+	alice.do("POST", "/api/v1/deployments/shop/redeploy", nil, nil)
+	if dep := getDeployment(t, alice, "shop"); dep.Status != "building" {
+		t.Fatalf("a redeploy after a failed first build: %s", dep.Status)
+	}
+}
+
+// A build whose builder is lost goes to another builder, with a new token.
+func TestBuildMovesWhenItsBuilderIsLost(t *testing.T) {
+	s, base, alice, _, b1, _ := sourceSetup(t)
+	k, _ := s.createKey("", "", "", 1, time.Hour)
+	b2 := enroll(t, base, k.Key, "b2")
+	deploy(t, alice, map[string]any{"name": "shop", "source": map[string]any{"repo": "https://github.com/alice/shop"}})
+	first := nextBuild(t, s, b1)
+	b2.sync(proto.SyncRequest{})
+	tx, _ := s.db.Begin()
+	markLost(tx, b1.id, proto.StateLost, nowMS())
+	setStatus(tx, b1.id, "offline", nowMS())
+	tx.Commit()
+	s.db.Exec(`UPDATE machines SET role = 'builder' WHERE id = ?`, b2.id)
+	moved := nextBuild(t, s, b2)
+	if moved.ID != first.ID || moved.Token == first.Token {
+		t.Fatalf("the build on the lost builder: %s with token same=%v", moved.ID, moved.Token == first.Token)
+	}
+	if code := gate(t, base, "HEAD", "/v2/apps/w-00000000/manifests/x", "build", first.Token); code != 401 {
+		t.Fatalf("the lost builder's token still works: %d", code)
 	}
 }

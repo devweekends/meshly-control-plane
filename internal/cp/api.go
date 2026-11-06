@@ -49,6 +49,7 @@ type Config struct {
 	VMURL         string // VictoriaMetrics, e.g. http://127.0.0.1:8428
 	VLURL         string // VictoriaLogs for the log history, e.g. http://127.0.0.1:9428; empty = each copy's latest lines only
 	RegistryURL   string // the image registry builds push to, on this server only, e.g. http://127.0.0.1:5000; empty = no builds
+	RegistryHost  string // the registry's public name in image references, e.g. registry.meshlycloud.com; empty = no builds
 	PikoAdmin     string // Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002
 	PublicURL     string // this control plane's public address, used in commands shown to people
 	TunnelURL     string // Piko's public upstream address, where agents open app tunnels
@@ -86,6 +87,10 @@ type Server struct {
 	// digestOf asks an image's registry which digest its tag points to now
 	// (images.go); tests put a fake registry here.
 	digestOf func(ctx context.Context, image string) (string, error)
+	// commitOf asks GitHub which commit a branch points to (builds.go); tests
+	// put a fake here.
+	commitOf func(ctx context.Context, owner, repo, ref string) (string, error)
+	buildKey []byte // makes builds' registry tokens
 }
 
 func New(cfg Config) (*Server, error) {
@@ -136,7 +141,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
-		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest}, nil
+		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: githubCommit, buildKey: newBuildKey(cfg.PikoSecret)}, nil
 }
 
 func (s *Server) Close() {
@@ -404,6 +409,17 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 		log.Printf("registry: %s is leaving: offline now, its work moves at once", machineID)
 		changed = true
 	}
+	var built []builtImage
+	if len(req.Builds) > 0 {
+		if machineName == "" {
+			tx.QueryRow(`SELECT name FROM machines WHERE id = ?`, machineID).Scan(&machineName)
+		}
+		var failed []string
+		var lines []logRecord
+		built, failed, lines = s.applyBuildReports(tx, machineID, machineName, req.Builds)
+		history = append(history, lines...)
+		changed = changed || len(built) > 0 || len(failed) > 0 // the builder is free for the next build
+	}
 	if changed {
 		if err := bumpVersion(tx, machineID); err != nil {
 			return err
@@ -415,6 +431,7 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 	if s.logs != nil {
 		s.logs.add(history)
 	}
+	s.rollOutBuilds(built)
 	if changed {
 		s.kickAssigner()
 	}
@@ -449,6 +466,7 @@ type workloadSpec struct {
 	Units                  int
 	LeaseUntil             int64
 	Secrets                []secretInput // stored sealed, never in env (secrets.go)
+	Source                 *buildSource  // instead of an image: built from this repository (builds.go)
 }
 
 func validEnv(env map[string]string) error {
@@ -488,13 +506,27 @@ func (s *Server) handleCreateWorkload(w http.ResponseWriter, r *http.Request) {
 // createWorkload validates and saves a workload, then wakes the scheduler. On
 // failure it returns the HTTP status that fits the error.
 func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, error) {
-	req := spec.WorkloadRequest
+	req, src := spec.WorkloadRequest, spec.Source
+	if src != nil {
+		switch {
+		case !s.buildsOn():
+			return proto.WorkloadView{}, 400, errors.New("this cloud does not build apps from source (no image registry)")
+		case req.Kind != proto.KindService:
+			return proto.WorkloadView{}, 400, errors.New("only services are built from source")
+		}
+		if _, _, err := src.check(); err != nil {
+			return proto.WorkloadView{}, 400, err
+		}
+		if req.Port == 0 {
+			req.Port = sourcePort
+		}
+	}
 	switch {
 	case !nameRe.MatchString(req.Name):
 		return proto.WorkloadView{}, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the app's address)")
-	case req.Image == "":
+	case src == nil && req.Image == "":
 		return proto.WorkloadView{}, 400, errors.New("image is required")
-	case !imageRe.MatchString(req.Image):
+	case src == nil && !imageRe.MatchString(req.Image):
 		return proto.WorkloadView{}, 400, errors.New("that is not an image name, e.g. docker.io/library/nginx:1.27")
 	case req.Kind != proto.KindService && req.Kind != proto.KindJob:
 		return proto.WorkloadView{}, 400, errors.New("kind must be service or job")
@@ -544,26 +576,36 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	// job) runs the same one. A registry the control plane cannot ask (private,
 	// or down) is no reason to refuse: machines then run the tag as before.
 	// Asked before the transaction, which a slow registry would hold open.
-	ctx, cancel := context.WithTimeout(context.Background(), imageCheckTimeout)
-	digest, err := s.digestOf(ctx, req.Image)
-	cancel()
-	if err != nil {
-		log.Printf("workload %s: %s not pinned to a digest (%v): machines run the tag", req.Name, req.Image, err)
-		digest = ""
+	// An app built from source has no image yet: it is pinned to the commit its
+	// branch points to now, and its first build gives it one.
+	var digest, commit string
+	if src == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), imageCheckTimeout)
+		digest, err = s.digestOf(ctx, req.Image)
+		cancel()
+		if err != nil {
+			log.Printf("workload %s: %s not pinned to a digest (%v): machines run the tag", req.Name, req.Image, err)
+			digest = ""
+		}
+	} else if commit, err = s.sourceCommit(context.Background(), src); err != nil {
+		return proto.WorkloadView{}, 400, err
 	}
 	// The app and its secrets are saved together: the scheduler never sees one without the other.
 	id := newID("w")
 	now := nowMS()
+	if src != nil {
+		req.Image, state = s.registryImage(id), "building"
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return proto.WorkloadView{}, 500, err
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
-  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
+  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at,source)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
 		req.CPUMilli, req.MemMB, spec.Units, spec.Size, req.Mode, req.Replicas, req.Retries,
-		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, now, digest, now)
+		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, now, digest, now, encodeSource(src))
 	if err != nil {
 		if isUnique(err) {
 			return proto.WorkloadView{}, 409, errors.New("that name is taken: pick another")
@@ -574,6 +616,11 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, re
 		sid := newID("s")
 		if _, err := tx.Exec(`INSERT INTO secrets(id, workload_id, name, host, url_env, url_path, value, created_at) VALUES(?,?,?,?,?,?,?,?)`,
 			sid, id, x.Name, x.Host, x.URLEnv, x.URLPath, s.vault.seal(sid, x.Value), nowMS()); err != nil {
+			return proto.WorkloadView{}, 500, err
+		}
+	}
+	if src != nil {
+		if _, err := queueBuild(tx, id, src, commit, spec.CreatedBy); err != nil {
 			return proto.WorkloadView{}, 500, err
 		}
 	}

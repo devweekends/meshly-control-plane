@@ -301,6 +301,16 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, u accoun
 		fail(w, 409, "its organization's lease ended: deploy it again")
 		return
 	}
+	if rec.source != "" { // built from source: build the branch's newest commit, rolled out when done
+		id, code, err := s.rebuild(r.Context(), rec, u.ID)
+		if err != nil {
+			fail(w, code, err.Error())
+			return
+		}
+		log.Printf("web: %s redeployed %s: build %s", u.Email, rec.name, id)
+		writeJSON(w, 200, map[string]any{"updated": false, "rolling": false, "build": id})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), imageCheckTimeout)
 	digest, err := s.digestOf(ctx, rec.image)
 	cancel()

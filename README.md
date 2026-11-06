@@ -32,6 +32,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Secrets: sealed storage, where each one goes, the `/egress` proxy for community API keys | `internal/cp/secrets.go`, `internal/cp/egress.go` |
 | Images: the digest a tag points to, asked of its registry (HEAD, anonymous token, public addresses only) | `internal/cp/images.go` |
 | Image registry gate: a build pushes only its own app, while it runs; a machine pulls only the apps it has a copy of; the registry behind listens on 127.0.0.1 and never sees a token | `internal/cp/imagegate.go` |
+| Builds from source: GitHub repository → builder machine (Dockerfile, or Railpack) → registry → redeploy; builder role, history, rollback to a build | `internal/cp/builds.go`, `internal/agent/builder.go` |
 | Redeploy: a new build replaces the copies one at a time, at the same address, rolled back if it fails | `internal/cp/rollout.go` |
 | Health: offline 30 s, lost 2 min, Piko tunnel status (down in ~15 s), lease ends | `internal/cp/liveness.go` |
 | Leases, the per-minute credit meter (community only), usage | `internal/cp/leases.go` |
@@ -85,6 +86,16 @@ A deploy pins the build the image's tag points to (its digest), and machines run
 If a copy of the new build fails, or does not serve within 15 minutes, the app goes back to the build it ran and the page says why. A failed app runs again after a redeploy.
 
 Measured locally (two agents, a request every 100 ms): the switch took about 6 s, and one request failed, at the moment the old copy's tunnel closed. Piko v0.10.1 learns that a tunnel is going away from the next request it sends there, and answers that one with 502 instead of trying another copy.
+
+## Deploy from source
+
+Deploy takes a public GitHub repository instead of an image (`source: {repo, branch?, folder?, build_cmd?, start_cmd?}`). The control plane pins the branch's newest commit and queues a build; a **builder** builds it and pushes the image to the control plane's registry; the app then starts like any other, at that image's digest.
+
+- **Builders** are machines the platform admin makes one (`PUT /api/v1/admin/machines/{id}/role`). What they build runs on every machine an app moves to, so they must be trusted like the platform; they run no apps, so no app can tamper with a build. One build at a time each; a lost builder's build goes to another.
+- **How it is built:** the repository's Dockerfile if it has one, otherwise [Railpack](https://railpack.com), which works out the language and framework (a comparison of seven frameworks put it ahead of Heroku's and Paketo's buildpacks: 5 of 7 apps served unchanged, and the smallest images). A builder needs Docker (or Podman), Railpack and BuildKit (`-buildkit-host`).
+- **What an app runs with:** `$PORT` (8080 unless set) and `NODE_ENV`, `RAILS_ENV`, `RACK_ENV`, `APP_ENV` set to `production`, unless its owner sets them. Its plain variables also go to the build (`NEXT_PUBLIC_…` and the like are read then); its secrets never do, since a build keeps what it is given in the image.
+- **Credentials:** a build's only one is its registry token (an HMAC of the build, only its hash stored), good for its own app's repository and only while it runs. Machines pull with their own machine token.
+- **Redeploy** builds the branch's newest commit and rolls it out like a new image; a failed build leaves the app on the one it runs. Any finished build can be deployed again (`POST /api/v1/deployments/{name}/builds/{build}/deploy`).
 
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
