@@ -76,6 +76,19 @@ CREATE TABLE IF NOT EXISTS leases(
   consumer_id TEXT NOT NULL, provider_id TEXT NOT NULL, org_id TEXT, units INTEGER NOT NULL, role TEXT NOT NULL,
   start_at BIGINT NOT NULL, end_at BIGINT NOT NULL DEFAULT 0, billed_until BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS leases_open ON leases(end_at, billed_until);
+-- builds: an app's source turned into an image on a builder machine. status is
+-- queued, building, done or failed; token_hash is the build's one-time
+-- registry token, good only while it is building (imagegate.go).
+CREATE TABLE IF NOT EXISTS builds(
+  id TEXT PRIMARY KEY, workload_id TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '',
+  build_cmd TEXT NOT NULL DEFAULT '', start_cmd TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', machine_id TEXT NOT NULL DEFAULT '',
+  digest TEXT NOT NULL DEFAULT '', size_mb INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '', log_at BIGINT NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, started_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS builds_workload ON builds(workload_id, created_at);
+CREATE INDEX IF NOT EXISTS builds_status ON builds(status, machine_id);
 CREATE TABLE IF NOT EXISTS credit_ledger(
   id BIGSERIAL PRIMARY KEY, user_id TEXT NOT NULL, lease_id TEXT NOT NULL DEFAULT '',
   delta_mc BIGINT NOT NULL, reason TEXT NOT NULL, at BIGINT NOT NULL);

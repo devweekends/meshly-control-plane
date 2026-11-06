@@ -69,6 +69,10 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		mux.HandleFunc(m+" /egress/", s.handleEgress)
 	}
+	// The image registry, for builders and machines (imagegate.go).
+	for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+		mux.HandleFunc(m+" /v2/", s.handleRegistry)
+	}
 	// Providers: share
 	api("GET /api/v1/capacity", s.signedIn(s.handleListCapacity))
 	api("POST /api/v1/capacity", s.signedIn(s.handlePromiseCapacity))

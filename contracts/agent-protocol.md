@@ -84,6 +84,21 @@ Answer (`SyncResponse`), always the full desired state:
 - `piko_token`, `piko_token_exp`: a JWT (HS256, the secret shared with Piko)
   listing the endpoints this machine may serve, valid 10 minutes, fresh on every sync.
 
+## Image registry: `/v2/` (HTTP Basic)
+
+Images built from source live in the control plane's registry, one repository
+per app: `apps/<workload id>`. The control plane checks every request and
+passes the allowed ones to the registry behind it, without the credentials:
+
+| Who | Username | Password | May |
+|---|---|---|---|
+| a machine | `machine` | its machine token | pull the apps it has a copy of (assigned, starting or running) |
+| a build | `build` | the build's one-time token | push and pull its own app, while the build runs |
+
+Nobody lists the registry (`/v2/_catalog`) or deletes from it, and a push's
+request to copy a layer from another repository (`?mount=…&from=…`) becomes a
+plain upload.
+
 ## Tunnels
 
 The agent opens one tunnel per primary copy with Piko's Go library

@@ -31,6 +31,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Desired state, versions, wake-ups | `internal/cp/desired.go` |
 | Secrets: sealed storage, where each one goes, the `/egress` proxy for community API keys | `internal/cp/secrets.go`, `internal/cp/egress.go` |
 | Images: the digest a tag points to, asked of its registry (HEAD, anonymous token, public addresses only) | `internal/cp/images.go` |
+| Image registry gate: a build pushes only its own app, while it runs; a machine pulls only the apps it has a copy of; the registry behind listens on 127.0.0.1 and never sees a token | `internal/cp/imagegate.go` |
 | Redeploy: a new build replaces the copies one at a time, at the same address, rolled back if it fails | `internal/cp/rollout.go` |
 | Health: offline 30 s, lost 2 min, Piko tunnel status (down in ~15 s), lease ends | `internal/cp/liveness.go` |
 | Leases, the per-minute credit meter (community only), usage | `internal/cp/leases.go` |
@@ -93,6 +94,7 @@ Test databases:
 podman run -d --name cc-pg -p 127.0.0.1:5433:5432 -e POSTGRES_USER=cc -e POSTGRES_PASSWORD=cc docker.io/library/postgres:16-alpine
 podman run -d --name cc-vm -p 127.0.0.1:8428:8428 docker.io/victoriametrics/victoria-metrics:v1.106.1 -retentionPeriod=30d
 podman run -d --name cc-vl -p 127.0.0.1:9428:9428 docker.io/victoriametrics/victoria-logs:v1.53.0 -retentionPeriod=7d
+podman run -d --name cc-reg -p 127.0.0.1:5000:5000 -e REGISTRY_HTTP_RELATIVEURLS=true -e REGISTRY_STORAGE_DELETE_ENABLED=true docker.io/library/registry:3.1.1
 ```
 
 The local stack (Piko, and the control plane on :9080 with an empty database: the first account to sign up becomes the admin). Machines join as real ones do: promise one in the dashboard (Provide → Add a machine → A Linux server), then start a local agent with the key from its join command:
@@ -108,8 +110,8 @@ Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs,
 ## Deploy
 
 - `scripts/package-provider.sh SERVER_URL TUNNEL_URL` builds `dist/Meshly.zip` (desktop app + agent for WSL) and `dist/download/{ccloud,agent}-linux-amd64`; copy them to the control plane's `-download-dir`.
-- The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN` and `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) from its environment.
-- nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`.
+- The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN`, `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) and `REGISTRY_URL` (the image registry on 127.0.0.1; without it, no builds) from its environment.
+- nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`. The registry's own name sends `/v2/` to the control plane with `client_max_body_size 0` and both bufferings off (layers are large and stream).
 
 ## How the owner of a shared laptop is protected
 

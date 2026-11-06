@@ -29,9 +29,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,6 +48,7 @@ type Config struct {
 	MetricsPath   string // SQLite file for metrics when VMURL is empty
 	VMURL         string // VictoriaMetrics, e.g. http://127.0.0.1:8428
 	VLURL         string // VictoriaLogs for the log history, e.g. http://127.0.0.1:9428; empty = each copy's latest lines only
+	RegistryURL   string // the image registry builds push to, on this server only, e.g. http://127.0.0.1:5000; empty = no builds
 	PikoAdmin     string // Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002
 	PublicURL     string // this control plane's public address, used in commands shown to people
 	TunnelURL     string // Piko's public upstream address, where agents open app tunnels
@@ -72,9 +75,11 @@ type Server struct {
 	db      *sql.DB
 	metrics metricsBackend
 	logs    *logStore // nil without VictoriaLogs
-	waits   *notifier
-	assign  chan struct{}
-	vault   *vault // nil without SECRETS_KEY
+	// registry forwards the /v2/ requests imagegate.go allows; nil without RegistryURL.
+	registry http.Handler
+	waits    *notifier
+	assign   chan struct{}
+	vault    *vault // nil without SECRETS_KEY
 	// egressTransport calls the APIs behind /egress (public addresses only).
 	egressTransport http.RoundTripper
 	egressLimit     *egressLimiter
@@ -120,7 +125,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.VLURL != "" {
 		logs = newLogStore(cfg.VLURL)
 	}
-	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
+	var registry http.Handler
+	if cfg.RegistryURL != "" {
+		u, err := url.Parse(cfg.RegistryURL)
+		if err != nil || u.Host == "" {
+			db.Close()
+			return nil, fmt.Errorf("registry URL %q: want e.g. http://127.0.0.1:5000", cfg.RegistryURL)
+		}
+		registry = newRegistryProxy(u)
+	}
+	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest}, nil
 }
