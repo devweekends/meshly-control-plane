@@ -335,7 +335,7 @@ func customLimits() map[string]int {
 func (s *Server) handlePool(w http.ResponseWriter, r *http.Request, u account) {
 	sc := s.scopeOf(r, u)
 	cond, args := sc.cond("m.org_id")
-	ms, err := s.machines(` AND m.status = 'online' AND m.synced_at > 0 AND `+cond, args...)
+	ms, err := s.machines(` AND m.status = 'online' AND m.synced_at > 0 AND m.role = '' AND `+cond, args...)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return

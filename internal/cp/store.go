@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS machines(
   status TEXT NOT NULL, runtime_error TEXT NOT NULL DEFAULT '',
   last_seen BIGINT NOT NULL, synced_at BIGINT NOT NULL DEFAULT 0, version BIGINT NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL, online_since BIGINT NOT NULL DEFAULT 0, pool_ms BIGINT NOT NULL DEFAULT 0);
+-- role: '' runs apps; 'builder' turns apps' source into images and runs no apps.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS workloads(
   id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, image TEXT NOT NULL,
   port INTEGER NOT NULL, cmd TEXT NOT NULL, env TEXT NOT NULL DEFAULT '{}',

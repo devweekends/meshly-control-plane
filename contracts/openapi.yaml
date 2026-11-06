@@ -475,6 +475,17 @@ paths:
       tags: [admin]
       summary: Remove a machine from the pool (its token stops working)
       responses: { "200": { description: Removed } }
+  /api/v1/admin/machines/{id}/role:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [admin]
+      summary: Make a community machine a builder, or an ordinary machine again (the platform admin only)
+      description: A builder turns apps' source into images and runs no apps; the copies it ran move elsewhere at once.
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { role: { type: string, enum: ["builder", ""] } } }
+      responses: { "200": { description: Changed }, "400": { description: Unknown role, or an organization's server }, "403": { description: Not the platform admin } }
 
 components:
   securitySchemes:

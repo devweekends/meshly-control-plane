@@ -250,7 +250,7 @@ VALUES(?, ?, ?, ?, ?, 'assigned', ?, ?, ?)`, id, w.id, machine, role, attempt, w
 
 // pick chooses the best machine with room for w under strategy, or none.
 func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (candidate, bool) {
-	rows, err := tx.Query(machineQuery + ` AND m.status = 'online' ORDER BY m.created_at`)
+	rows, err := tx.Query(machineQuery + ` AND m.status = 'online' AND m.role = '' ORDER BY m.created_at`) // builders run no apps
 	if err != nil {
 		log.Printf("scheduler: %v", err)
 		return candidate{}, false

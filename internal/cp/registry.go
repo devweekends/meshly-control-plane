@@ -210,7 +210,7 @@ SELECT m.id, m.name, m.status, m.cpu_milli, m.mem_mb, m.last_seen, m.version,
   COALESCE((SELECT SUM(w.units) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
   (SELECT COUNT(*) FROM instances i WHERE i.machine_id = m.id AND i.state IN ` + active + `),
   COALESCE(u.email, ''), m.owner_id, COALESCE(m.org_id, ''), COALESCE(o.name, ''), m.os, m.public_ip,
-  m.hw_cpu_milli, m.hw_mem_mb, m.pool_ms, m.online_since, m.synced_at, m.created_at
+  m.hw_cpu_milli, m.hw_mem_mb, m.pool_ms, m.online_since, m.synced_at, m.created_at, m.role
 FROM machines m LEFT JOIN users u ON u.id = m.owner_id LEFT JOIN orgs o ON o.id = m.org_id
 WHERE m.status != 'removed'`
 
@@ -235,7 +235,7 @@ func scanMachines(rows *sql.Rows) []machineRow {
 			&m.Host.FreeCPUMilli, &m.Host.FreeMemMB, &m.Host.CPUBusyPct, &m.Host.MemTotalMB, &m.Host.MemAvailMB,
 			&dev.CPUBusyPct, &dev.MemTotalMB, &dev.MemAvailMB, &m.RuntimeError,
 			&usedCPU, &usedMem, &m.usedUnits, &m.Running, &m.Provider, &m.ownerID, &m.orgID, &m.orgName, &m.os, &m.publicIP,
-			&m.hwCPU, &m.hwMem, &m.poolMS, &m.onlineSince, &m.syncedAt, &m.createdAt); err != nil {
+			&m.hwCPU, &m.hwMem, &m.poolMS, &m.onlineSince, &m.syncedAt, &m.createdAt, &m.Role); err != nil {
 			log.Printf("registry: %v", err)
 			continue
 		}

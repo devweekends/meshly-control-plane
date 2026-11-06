@@ -97,6 +97,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/overview", s.staffOnly(s.handleOverview))
 	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))
 	api("DELETE /api/v1/admin/machines/{id}", s.staffOnly(s.handleAdminRemoveMachine))
+	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
 	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
@@ -356,7 +357,7 @@ func lastLine(out string) string {
 // waitingReason says why a workload has no copy placed yet.
 func (s *Server) waitingReason(rec workloadRec) string {
 	cond, args := scope{Org: rec.orgID}.cond("m.org_id")
-	ms, err := s.machines(` AND m.status = 'online' AND `+cond, args...)
+	ms, err := s.machines(` AND m.status = 'online' AND m.role = '' AND `+cond, args...)
 	switch {
 	case err != nil:
 		return "being placed on a machine"

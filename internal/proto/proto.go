@@ -237,6 +237,7 @@ type MachineView struct {
 	Provider     string     `json:"provider,omitempty"` // the owner's email
 	Running      int        `json:"running"`            // active instances here
 	RuntimeError string     `json:"runtime_error,omitempty"`
+	Role         string     `json:"role,omitempty"` // "builder": builds apps' images, runs no apps
 }
 
 type InstanceView struct {
