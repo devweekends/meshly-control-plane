@@ -63,6 +63,7 @@ type capacityView struct {
 	Created      int64  `json:"created"`
 	MachineID    string `json:"machine_id,omitempty"`
 	MachineName  string `json:"machine_name,omitempty"`
+	Role         string `json:"role,omitempty"` // "builder": builds apps' images, runs no apps
 	OS           string `json:"os,omitempty"`
 	OfferCPU     int    `json:"offer_cpu_milli"`
 	OfferMem     int    `json:"offer_mem_mb"`
@@ -137,7 +138,7 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 		if m == nil {
 			continue
 		}
-		v.MachineName, v.OS = m.Name, m.os
+		v.MachineName, v.OS, v.Role = m.Name, m.os, m.Role
 		v.OfferCPU, v.OfferMem, v.HWCPU, v.HWMem = m.CPUMilli, m.MemMB, m.hwCPU, m.hwMem
 		v.AllocMem, v.Apps = m.MemMB, m.Running
 		if v.Status == capUsable || v.Status == capUsed {

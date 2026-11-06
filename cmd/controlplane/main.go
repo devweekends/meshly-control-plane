@@ -25,6 +25,7 @@ func main() {
 	flag.StringVar(&c.VMURL, "vm-url", envOr("VM_URL", ""), "VictoriaMetrics URL, e.g. http://127.0.0.1:8428 (env VM_URL; empty = SQLite metrics)")
 	flag.StringVar(&c.VLURL, "vl-url", envOr("VL_URL", ""), "VictoriaLogs URL for the log history, e.g. http://127.0.0.1:9428 (env VL_URL; empty = each copy's latest lines only)")
 	flag.StringVar(&c.RegistryURL, "registry-url", envOr("REGISTRY_URL", ""), "the image registry builds push to, on this server only, e.g. http://127.0.0.1:5000 (env REGISTRY_URL; empty = no builds)")
+	flag.StringVar(&c.RegistryHost, "registry-host", envOr("REGISTRY_HOST", ""), "the registry's public name in image references, e.g. registry.meshlycloud.com (env REGISTRY_HOST)")
 	flag.StringVar(&c.MetricsPath, "metrics-db", "metrics.db", "SQLite file for metrics when -vm-url is empty")
 	flag.StringVar(&c.PikoAdmin, "piko-admin", envOr("PIKO_ADMIN", ""), "Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002 (env PIKO_ADMIN)")
 	flag.StringVar(&c.PublicURL, "public-url", envOr("PUBLIC_URL", ""), "this control plane's public address, shown in join commands (env PUBLIC_URL)")

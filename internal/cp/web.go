@@ -140,7 +140,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
 	}
 	writeJSON(w, 200, map[string]any{"user": u, "credits": s.creditsOf(u.ID), "app_url": s.cfg.AppURL,
 		"public_url": s.publicURL(), "downloads": avail, "sizes": sizesView(), "custom_size": customLimits(),
-		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}})
+		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}, "builds": s.buildsOn()})
 }
 
 // downloadPath is a file this control plane hands out, if it has it.

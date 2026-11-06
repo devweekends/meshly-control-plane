@@ -121,7 +121,7 @@ Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs,
 ## Deploy
 
 - `scripts/package-provider.sh SERVER_URL TUNNEL_URL` builds `dist/Meshly.zip` (desktop app + agent for WSL) and `dist/download/{ccloud,agent}-linux-amd64`; copy them to the control plane's `-download-dir`.
-- The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN`, `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) and `REGISTRY_URL` (the image registry on 127.0.0.1; without it, no builds) from its environment.
+- The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN`, `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) `REGISTRY_URL` (the image registry on 127.0.0.1) and `REGISTRY_HOST` (its public name, e.g. `registry.meshlycloud.com`; without both, no builds from source) from its environment.
 - nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`. The registry's own name sends `/v2/` to the control plane with `client_max_body_size 0` and both bufferings off (layers are large and stream).
 
 ## How the owner of a shared laptop is protected
