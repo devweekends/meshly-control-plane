@@ -35,6 +35,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Health: offline 30 s, lost 2 min, Piko tunnel status (down in ~15 s), lease ends | `internal/cp/liveness.go` |
 | Leases, the per-minute credit meter (community only), usage | `internal/cp/leases.go` |
 | Metrics ingest: VictoriaMetrics, SQLite fallback | `internal/cp/metrics_vm.go`, `internal/cp/metrics.go` |
+| Logs: each copy's latest lines (Postgres, the live view), every line (VictoriaLogs, the searchable history) | `internal/cp/logs.go` |
 | Database: PostgreSQL 16 | `internal/cp/store.go`, `internal/cp/db.go` |
 | Dashboard API and the embedded dashboard | `internal/cp/web.go`, built from `web/` into `internal/cp/ui` |
 | Agent: enroll, host report, owner guard, sync, reconcile, Podman (`--env-file`), tunnels (Piko's Go library), local API | `internal/agent/` |
@@ -91,6 +92,7 @@ Test databases:
 ```bash
 podman run -d --name cc-pg -p 127.0.0.1:5433:5432 -e POSTGRES_USER=cc -e POSTGRES_PASSWORD=cc docker.io/library/postgres:16-alpine
 podman run -d --name cc-vm -p 127.0.0.1:8428:8428 docker.io/victoriametrics/victoria-metrics:v1.106.1 -retentionPeriod=30d
+podman run -d --name cc-vl -p 127.0.0.1:9428:9428 docker.io/victoriametrics/victoria-logs:v1.53.0 -retentionPeriod=7d
 ```
 
 The local stack (Piko, and the control plane on :9080 with an empty database: the first account to sign up becomes the admin). Machines join as real ones do: promise one in the dashboard (Provide → Add a machine → A Linux server), then start a local agent with the key from its join command:
@@ -101,12 +103,12 @@ bash scripts/dev-up.sh agent lab-1 KEY         # optionally: CPU (millicores) an
 bash scripts/dev-up.sh down                    # stop; `reset` also deletes the data
 ```
 
-Tests (`go test ./...`) use the same Postgres and VictoriaMetrics, and skip those tests when they are not running. The dashboard: `cd web && npm install && npm run build` (or `npm run dev` against a running control plane).
+Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs, and skip those tests when they are not running. The dashboard: `cd web && npm install && npm run build` (or `npm run dev` against a running control plane).
 
 ## Deploy
 
 - `scripts/package-provider.sh SERVER_URL TUNNEL_URL` builds `dist/Meshly.zip` (desktop app + agent for WSL) and `dist/download/{ccloud,agent}-linux-amd64`; copy them to the control plane's `-download-dir`.
-- The control plane reads `DATABASE_URL`, `VM_URL`, `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN` and `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) from its environment.
+- The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN` and `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) from its environment.
 - nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`.
 
 ## How the owner of a shared laptop is protected

@@ -12,8 +12,9 @@ import (
 
 // Database: PostgreSQL, the single source of truth behind every module. One
 // schema serves the community cloud and every organization: org_id is empty
-// (NULL) for the community and set for an organization. Metrics live elsewhere
-// (metrics.go), so a stream of readings never slows down scheduling.
+// (NULL) for the community and set for an organization. Metrics and the log
+// history live elsewhere (metrics.go, logs.go), so streams of readings and log
+// lines never slow down scheduling.
 //
 // Times are milliseconds since the epoch (BIGINT); credits are millicredits.
 // A secret's value is sealed (secrets.go): the database never holds it in clear.
@@ -66,6 +67,8 @@ CREATE TABLE IF NOT EXISTS instances(
   output TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', tunnel BOOLEAN NOT NULL DEFAULT FALSE,
   created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
   started_at BIGINT NOT NULL DEFAULT 0, ended_at BIGINT NOT NULL DEFAULT 0);
+-- log_at: the newest log line received from the copy (Unix ns); databases made before it get it here.
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS log_at BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS instances_machine ON instances(machine_id, state);
 CREATE INDEX IF NOT EXISTS instances_workload ON instances(workload_id, state);
 CREATE TABLE IF NOT EXISTS leases(

@@ -42,10 +42,18 @@ answers early when it changes. Every request is also the machine's heartbeat.
 Request (`SyncRequest`):
 
 - `have_version`: the desired-state version the agent runs.
-- `instances[]`: `{id, state, exit_code?, output?, error?, tunnel}`, with state
-  one of starting, running, exited, failed, evicted; `tunnel` says its Piko
-  tunnel is connected; `output` is the last 200 lines (16 KB), sent every 30 s,
-  or with every sync while someone follows the app's logs.
+- `instances[]`: `{id, state, exit_code?, output?, error?, tunnel, lines?}`, with
+  state one of starting, running, exited, failed, evicted; `tunnel` says its Piko
+  tunnel is connected; `output` is the last 200 lines (16 KB) of a copy that
+  ended (agents built before `lines` also sent it for running services every 30 s).
+- `lines[]`: `{at, text}`, what the copy wrote (stdout and stderr) since the last
+  sync that got an answer, oldest first; `at` is Unix nanoseconds, from
+  `podman logs --timestamps`. At most 1000 lines and 128 KB a copy per sync (the
+  newest kept, with a note line when older ones were skipped); lines over 4 KB
+  are cut. The agent moves its cursor only when an answer comes, and starts from
+  the container's last lines after a restart: the control plane drops every line
+  at or before the newest it has for that copy (`instances.log_at`), so each
+  line counts once. While someone follows the app's logs, the agent syncs every 2 s.
 - `host`: free CPU and memory after the owner's reserve, busy %, totals,
   `hw_cpu_milli`/`hw_mem_mb`, and on Windows the whole computer's numbers.
 - `offer_cpu_milli`, `offer_mem_mb`: the owner's current offer.

@@ -4,7 +4,7 @@
 # to sign up becomes the admin). Machines join the way real ones do: promise
 # one in the dashboard (Provide → Add a machine → A Linux server), then start a
 # local agent here with the key from its join command.
-# Needs the cc-pg and cc-vm test containers (see README) and podman, as root in WSL.
+# Needs the cc-pg, cc-vm and cc-vl test containers (see README) and podman, as root in WSL.
 # Usage: scripts/dev-up.sh                            start, or restart, keeping the data
 #        scripts/dev-up.sh agent NAME [KEY [CPU MEM]]  start a local agent; the key only the first
 #                                                     time; CPU in millicores, MEM in MB (default 2000 2048)
@@ -21,7 +21,13 @@ stop() {
   pkill -f "[/]tmp/cc-dev/" 2>/dev/null
   pkill -f "[p]iko server --proxy.bind-addr 127.0.0.1:9100" 2>/dev/null # one started from elsewhere
   sleep 1
-  for c in $(podman ps -a --format '{{.Names}}' | grep '^fyp-'); do podman rm -f "$c" >/dev/null 2>&1; done
+  # Only the local machines' containers: a real agent on this computer (the
+  # desktop app's, or one ccloud installed) runs its own fyp- containers here too.
+  for f in $W/agents/*/identity.json; do
+    [ -f "$f" ] || continue
+    m=$(sed -n 's/.*"machine_id": *"\([^"]*\)".*/\1/p' "$f")
+    [ -n "$m" ] && podman ps -aq --filter "label=fyp.machine=$m" | xargs -r podman rm -f >/dev/null 2>&1
+  done
 }
 
 # agent NAME [KEY [CPU MEM]]: without a key, the machine must have joined before.
@@ -59,11 +65,11 @@ mkdir -p $W/agents && cp "$PIKO" $W/piko
 # Apps' secrets are sealed with this key: made once, deleted by reset with the data it sealed.
 [ -s $W/secrets.key ] || head -c 32 /dev/urandom | base64 > $W/secrets.key
 go build -o $W/controlplane ./cmd/controlplane && go build -o $W/agent ./cmd/agent || exit 1
-podman start cc-pg cc-vm >/dev/null 2>&1; sleep 2
+podman start cc-pg cc-vm cc-vl >/dev/null 2>&1; sleep 2
 podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/null 2>&1
 setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.0.0.1:9001 --admin.bind-addr 127.0.0.1:9002 \
   --cluster.gossip.bind-addr 127.0.0.1:9003 --upstream.auth.hmac-secret-key $SECRET > $W/piko.log 2>&1 < /dev/null &
-DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 PIKO_SECRET=$SECRET \
+DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 VL_URL=http://127.0.0.1:9428 PIKO_SECRET=$SECRET \
   PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $W/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
   -tunnel-url http://127.0.0.1:9001 -meter-every 20s -app-url 'http://{name}.apps.localhost:9100/' > $W/cp.log 2>&1 < /dev/null &
 sleep 2

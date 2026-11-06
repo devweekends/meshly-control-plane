@@ -19,6 +19,7 @@
 //	liveness.go   health: offline, lost, Piko tunnel status, lease ends
 //	leases.go     leases and the per-minute credit meter
 //	metrics*.go   metrics ingest: VictoriaMetrics, or SQLite when none is set
+//	logs.go       log lines: each copy's latest in Postgres, the history in VictoriaLogs
 //	routes.go     public URLs and Piko tokens
 //	web.go        the dashboard's API (/api/v1) and the dashboard itself
 package cp
@@ -44,6 +45,7 @@ type Config struct {
 	DatabaseURL   string // PostgreSQL, e.g. postgres://cc:pw@127.0.0.1:5432/cc
 	MetricsPath   string // SQLite file for metrics when VMURL is empty
 	VMURL         string // VictoriaMetrics, e.g. http://127.0.0.1:8428
+	VLURL         string // VictoriaLogs for the log history, e.g. http://127.0.0.1:9428; empty = each copy's latest lines only
 	PikoAdmin     string // Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002
 	PublicURL     string // this control plane's public address, used in commands shown to people
 	TunnelURL     string // Piko's public upstream address, where agents open app tunnels
@@ -69,6 +71,7 @@ type Server struct {
 	cfg     Config
 	db      *sql.DB
 	metrics metricsBackend
+	logs    *logStore // nil without VictoriaLogs
 	waits   *notifier
 	assign  chan struct{}
 	vault   *vault // nil without SECRETS_KEY
@@ -113,13 +116,20 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	return &Server{cfg: cfg, db: db, metrics: ms, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
+	var logs *logStore
+	if cfg.VLURL != "" {
+		logs = newLogStore(cfg.VLURL)
+	}
+	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest}, nil
 }
 
 func (s *Server) Close() {
 	s.metrics.Close()
+	if s.logs != nil {
+		s.logs.Close()
+	}
 	s.db.Close()
 }
 
@@ -274,12 +284,35 @@ func (s *Server) applySync(machineID string, req *proto.SyncRequest, ip string) 
 		log.Printf("registry: %s is back online", machineID)
 	}
 	changed := moved
+	var history []logRecord // stored in VictoriaLogs once this commits
+	machineName := ""
 	for _, rep := range req.Instances {
-		var state, wid, kind, wname, role string
-		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name, i.role FROM instances i JOIN workloads w ON w.id = i.workload_id
-WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kind, &wname, &role)
+		var state, wid, kind, wname, role, org, tail string
+		var logAt int64
+		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name, i.role, COALESCE(w.org_id, ''), i.output, i.log_at
+FROM instances i JOIN workloads w ON w.id = i.workload_id
+WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kind, &wname, &role, &org, &tail, &logAt)
 		if err != nil || !(state == proto.StateAssigned || state == proto.StateStarting || state == proto.StateRunning) {
 			continue
+		}
+		// New log lines (a repeat after a kicked request is dropped by time).
+		// The machine's row is locked by the check-in above, so two syncs of one
+		// machine never both take the same lines.
+		if lines, newest := freshLines(rep.Lines, logAt); len(lines) > 0 {
+			tail = appendTail(tail, lines)
+			tx.Exec(`UPDATE instances SET output = ?, log_at = ? WHERE id = ?`, tail, newest, rep.ID)
+			if s.logs != nil {
+				if machineName == "" {
+					tx.QueryRow(`SELECT name FROM machines WHERE id = ?`, machineID).Scan(&machineName)
+				}
+				history = append(history, logRecords(lines, logLabels{org: org, app: wid, name: wname,
+					instance: rep.ID, machine: machineID, machineName: machineName})...)
+			}
+		}
+		if rep.Output != "" {
+			// A copy that ended: its runtime's last lines. From agents before log
+			// lines, also a running service's recent lines every 30 s.
+			tail = rep.Output
 		}
 		switch rep.State {
 		case proto.StateStarting, proto.StateRunning:
@@ -300,12 +333,12 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 				// A copy that took over is now reachable: the failover is complete.
 				tx.Exec(`UPDATE failovers SET serving_at = ? WHERE to_instance = ? AND serving_at = 0`, now, rep.ID)
 			}
-			if rep.Output != "" { // a running service's recent log lines
-				tx.Exec(`UPDATE instances SET output = ? WHERE id = ?`, rep.Output, rep.ID)
+			if rep.Output != "" {
+				tx.Exec(`UPDATE instances SET output = ? WHERE id = ?`, tail, rep.ID)
 			}
 		case proto.StateExited:
 			tx.Exec(`UPDATE instances SET state = 'exited', tunnel = FALSE, exit_code = ?, output = ?, updated_at = ?, `+endInstance+` WHERE id = ?`,
-				rep.ExitCode, rep.Output, now, now, rep.ID)
+				rep.ExitCode, tail, now, now, rep.ID)
 			result := "done"
 			if rep.ExitCode == nil || *rep.ExitCode != 0 {
 				result = "failed"
@@ -315,7 +348,7 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			changed = true
 		case proto.StateFailed:
 			tx.Exec(`UPDATE instances SET state = 'failed', tunnel = FALSE, error = ?, output = ?, updated_at = ?, `+endInstance+` WHERE id = ?`,
-				rep.Error, rep.Output, now, now, rep.ID)
+				rep.Error, tail, now, now, rep.ID)
 			// One failure may be the machine's fault: try another machine. Failing on
 			// several machines, or again and again, means the build itself is broken.
 			// Only failures of the build the workload runs now count, since it became
@@ -364,6 +397,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if s.logs != nil {
+		s.logs.add(history)
 	}
 	if changed {
 		s.kickAssigner()

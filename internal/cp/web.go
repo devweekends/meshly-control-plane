@@ -62,6 +62,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/deployments/{name}/redeploy", s.signedIn(s.handleRedeploy))
 	api("GET /api/v1/deployments/{name}/metrics", s.signedIn(s.handleDeploymentMetrics))
 	api("GET /api/v1/deployments/{name}/logs", s.signedIn(s.handleDeploymentLogs))
+	api("GET /api/v1/deployments/{name}/logs/history", s.signedIn(s.handleDeploymentLogHistory))
 	api("PUT /api/v1/deployments/{name}/secrets/{secret}", s.signedIn(s.handleSetSecret))
 	// Community apps' API calls: the real key is added here (egress.go). The app
 	// proves itself with its stand-in token, not a session.
@@ -572,6 +573,38 @@ ORDER BY i.created_at DESC LIMIT 5`, rec.id)
 		out = append(out, l)
 	}
 	writeJSON(w, 200, out)
+}
+
+// handleDeploymentLogHistory searches an app's past lines in VictoriaLogs:
+// ?minutes= the window (30 by default), ?q= text to look for (any case),
+// ?limit= the most lines (the newest are kept).
+func (s *Server) handleDeploymentLogHistory(w http.ResponseWriter, r *http.Request, u account) {
+	rec, err := s.ownDeployment(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	if s.logs == nil {
+		fail(w, 501, "this control plane keeps no log history (no VictoriaLogs): only the latest lines")
+		return
+	}
+	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || limit <= 0 {
+		limit = 500
+	}
+	limit = min(limit, 2000)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) > 200 {
+		fail(w, 400, "search for at most 200 characters")
+		return
+	}
+	lines, err := s.logs.search(rec.id, q, window(r), limit)
+	if err != nil {
+		log.Printf("logs: %v", err)
+		fail(w, 502, "the log history is unavailable right now")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"lines": lines, "limit": limit})
 }
 
 // --- providers

@@ -60,9 +60,18 @@ type InstanceReport struct {
 	ID       string `json:"id"`
 	State    string `json:"state"`
 	ExitCode *int   `json:"exit_code,omitempty"`
-	Output   string `json:"output,omitempty"` // logs: a job's output, or a service's recent lines
+	Output   string `json:"output,omitempty"` // the last lines of a copy that ended (agents before Lines: also a service's recent lines)
 	Error    string `json:"error,omitempty"`
 	Tunnel   bool   `json:"tunnel,omitempty"` // its Piko tunnel is connected: visitors reach it
+	// Lines are what the copy wrote since the last sync that got an answer, oldest first.
+	Lines []LogLine `json:"lines,omitempty"`
+}
+
+// LogLine is one line of a copy's output (stdout and stderr), with the time its
+// container runtime stamped on it.
+type LogLine struct {
+	At   int64  `json:"at"` // Unix nanoseconds
+	Text string `json:"text"`
 }
 
 // DeviceReport is the whole computer as its own OS measures it. On Windows the

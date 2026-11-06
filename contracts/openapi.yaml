@@ -295,10 +295,11 @@ paths:
       - { $ref: "#/components/parameters/Name" }
       - name: follow
         in: query
-        description: Stream for the next 30 s (the agents send new lines every few seconds)
+        description: Someone is watching for the next 30 s, so the agents send new lines every 2 s instead of with each sync
         schema: { type: string }
     get:
       tags: [deploy]
+      summary: Each copy's latest lines (up to 200), the live view
       responses:
         "200":
           content:
@@ -314,6 +315,41 @@ paths:
                     state: { type: string }
                     logs: { type: string }
                     updated: { type: integer }
+  /api/v1/deployments/{name}/logs/history:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { $ref: "#/components/parameters/Minutes" }
+      - name: q
+        in: query
+        description: Keep the lines that contain this text, in any case (at most 200 characters; matched as text, not a pattern)
+        schema: { type: string }
+      - name: limit
+        in: query
+        description: The most lines returned, the newest kept (default 500, at most 2000)
+        schema: { type: integer }
+    get:
+      tags: [deploy]
+      summary: Every line the app's copies wrote in the window (VictoriaLogs, kept 7 days), oldest first
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at: { type: integer, description: ms }
+                        instance: { type: string }
+                        machine: { type: string }
+                        text: { type: string }
+                  limit: { type: integer }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { description: "This control plane has no VictoriaLogs (-vl-url): only the latest lines" }
+        "502": { $ref: "#/components/responses/Error" }
 
   /api/v1/capacity:
     get:
