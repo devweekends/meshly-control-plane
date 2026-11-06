@@ -135,6 +135,14 @@ paths:
       tags: [organization]
       responses:
         "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Member" } } } } }
+  /api/v1/org/members/{id}/server-key:
+    post:
+      tags: [organization]
+      summary: Replace the server key of the admin or a maintainer (the organization's admin); their servers that joined stay
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/ServerKey" } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/org/members/{id}:
     put:
       tags: [organization]
@@ -585,7 +593,12 @@ components:
       allOf:
         - $ref: "#/components/schemas/Account"
         - type: object
-          properties: { created: { type: integer }, apps: { type: integer, description: running or waiting }, servers: { type: integer, description: joined with their key } }
+          properties:
+              created: { type: integer }
+              apps: { type: integer, description: running or waiting }
+              servers: { type: integer, description: joined with their key }
+              server_key: { type: string, description: "the admin's and maintainers' own key (empty for members)" }
+              join_command: { type: string }
     Usage:
       type: object
       properties:
