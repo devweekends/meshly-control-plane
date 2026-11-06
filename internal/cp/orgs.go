@@ -24,7 +24,8 @@ import (
 // joins the organization's pool with it through the CLI (ccloud join --key)
 // and belongs to that person: any number of servers, until they replace the
 // key. A maintainer sees their own servers; the admin sees every server, every
-// person, every app and all usage. Everyone deploys, onto the whole pool.
+// person (with each one's key), every app and all usage. The dashboard calls
+// maintainers "members" and members "consumers". Everyone deploys, onto the whole pool.
 // Nobody pays credits inside an organization (its servers are its own);
 // leases still record who used what (handleUsage).
 
@@ -205,7 +206,7 @@ func (s *Server) managedOrg(r *http.Request, u account) (string, bool) {
 func (s *Server) serversOnly(h func(http.ResponseWriter, *http.Request, account)) http.HandlerFunc {
 	return s.signedIn(func(w http.ResponseWriter, r *http.Request, u account) {
 		if !u.bringsServers() {
-			fail(w, 403, "only an organization's admin and its server maintainers add servers")
+			fail(w, 403, "only an organization's admin and its members add servers; consumers deploy")
 			return
 		}
 		h(w, r, u)
@@ -282,11 +283,16 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 
 type memberView struct {
 	account
-	Created int64 `json:"created"`
-	Apps    int   `json:"apps"`    // running or waiting
-	Servers int   `json:"servers"` // joined with their key
+	Created     int64  `json:"created"`
+	Apps        int    `json:"apps"`                   // running or waiting
+	Servers     int    `json:"servers"`                // joined with their key
+	ServerKey   string `json:"server_key,omitempty"`   // the admin's and maintainers' own key
+	JoinCommand string `json:"join_command,omitempty"` // joins a server with it
 }
 
+// handleOrgMembers lists everyone in the organization for its admin, with the
+// own server key of each person who brings servers, so the admin can hand it
+// to whoever runs that person's servers.
 func (s *Server) handleOrgMembers(w http.ResponseWriter, r *http.Request, u account, org string) {
 	rows, err := s.db.Query(`SELECT `+accountCols+`, u.created_at,
   (SELECT COUNT(*) FROM workloads w WHERE w.created_by = u.id AND w.state IN ('active', 'queued')),
@@ -305,7 +311,32 @@ FROM users u LEFT JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? ORDER BY u.c
 			out = append(out, v)
 		}
 	}
+	rows.Close()
+	for i := range out {
+		if out[i].bringsServers() {
+			if k, err := s.serverKeyOf(out[i].account, false); err == nil {
+				out[i].ServerKey, out[i].JoinCommand = k.ServerKey, k.JoinCommand
+			}
+		}
+	}
 	writeJSON(w, 200, out)
+}
+
+// handleNewMemberServerKey replaces the server key of someone who brings
+// servers, for the admin (say, when it leaked): their servers that joined stay.
+func (s *Server) handleNewMemberServerKey(w http.ResponseWriter, r *http.Request, u account, org string) {
+	m, _, err := s.orgPerson(org, r.PathValue("id"))
+	if err != nil || !m.bringsServers() {
+		fail(w, 404, "no such member: only the admin and members who bring servers have a key")
+		return
+	}
+	k, err := s.serverKeyOf(m, true)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	log.Printf("orgs: %s replaced the server key of %s in %s", u.Email, m.Email, org)
+	writeJSON(w, 200, k)
 }
 
 // orgPerson loads a person of the organization, and whether they are its only admin.
