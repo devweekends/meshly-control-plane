@@ -31,7 +31,7 @@ var appNameRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
 
 // reservedNames are addresses the platform uses itself, or that would confuse visitors.
 var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "admin": true, "meshly": true,
-	"cp": true, "piko": true, "mail": true, "app": true, "apps": true, "status": true}
+	"cp": true, "piko": true, "mail": true, "app": true, "apps": true, "status": true, "registry": true}
 
 // downloads are the files the control plane hands out from DownloadDir.
 var downloads = map[string]string{

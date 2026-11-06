@@ -178,6 +178,7 @@ func TestBuildFromSource(t *testing.T) {
 		{map[string]any{"name": "a2", "source": map[string]any{"repo": "https://github.com/bob/secret"}}, 400}, // private, or none
 		{map[string]any{"name": "a3", "source": map[string]any{"repo": "https://github.com/alice/shop", "folder": "../etc"}}, 400},
 		{map[string]any{"name": "a4", "image": "docker.io/x/y", "source": map[string]any{"repo": "https://github.com/alice/shop"}}, 400},
+		{map[string]any{"name": "registry", "source": map[string]any{"repo": "https://github.com/alice/shop"}}, 409}, // the registry's own address
 	} {
 		if code := alice.do("POST", "/api/v1/deployments", c.body, nil); code != c.want {
 			t.Errorf("deploy %v: %d, want %d", c.body, code, c.want)
