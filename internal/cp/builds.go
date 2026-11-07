@@ -485,6 +485,7 @@ func (s *Server) handleSetMachineRole(w http.ResponseWriter, r *http.Request, u 
 	if role != req.Role {
 		now := nowMS()
 		tx.Exec(`UPDATE machines SET role = ? WHERE id = ?`, req.Role, id)
+		tx.Exec(`UPDATE capacity SET role = ? WHERE machine_id = ?`, req.Role, id) // kept when it joins again
 		var err error
 		if req.Role == machineBuilder {
 			err = markLost(tx, id, proto.StateEvicted, now)
@@ -500,6 +501,88 @@ func (s *Server) handleSetMachineRole(w http.ResponseWriter, r *http.Request, u 
 		log.Printf("web: admin %s set machine %s's role to %q", u.Email, id, req.Role)
 	}
 	writeJSON(w, 200, map[string]string{"id": id, "role": req.Role})
+}
+
+// Builders (Admin > Builders): the platform admin adds one like a promise of
+// capacity, with a one-time join key, but the machine that joins with it is a
+// builder from its first sync, so no app ever lands on it. Builders are
+// community machines, owned by the admin who added them.
+
+// builderView is a builder, with the build it runs and the ones it ran.
+type builderView struct {
+	capacityView
+	Building *builderJob `json:"building,omitempty"`
+	Built    int         `json:"built"`
+	Failed   int         `json:"failed"`
+	LastEnd  int64       `json:"last_build,omitempty"` // when its latest build ended
+}
+
+type builderJob struct {
+	ID      string `json:"id"`
+	App     string `json:"app"`
+	Repo    string `json:"repo"`
+	Started int64  `json:"started"`
+}
+
+func (s *Server) handleListBuilders(w http.ResponseWriter, r *http.Request, u account) {
+	caps, err := s.capacities(scope{All: true}, "")
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	out := []builderView{}
+	for _, c := range caps {
+		if c.Role != machineBuilder {
+			continue
+		}
+		b := builderView{capacityView: c}
+		if c.MachineID != "" {
+			var j builderJob
+			if s.db.QueryRow(`SELECT b.id, w.name, b.repo, b.started_at FROM builds b JOIN workloads w ON w.id = b.workload_id
+WHERE b.machine_id = ? AND b.status = 'building' LIMIT 1`, c.MachineID).Scan(&j.ID, &j.App, &j.Repo, &j.Started) == nil {
+				b.Building = &j
+			}
+			s.db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0),
+  COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0), COALESCE(MAX(finished_at), 0)
+FROM builds WHERE machine_id = ?`, c.MachineID).Scan(&b.Built, &b.Failed, &b.LastEnd)
+		}
+		out = append(out, b)
+	}
+	writeJSON(w, 200, out)
+}
+
+// handleAddBuilder: a new builder, waiting for its machine to join with the key.
+func (s *Server) handleAddBuilder(w http.ResponseWriter, r *http.Request, u account) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if !plainText(req.Name, 60) {
+		fail(w, 400, "name the builder (up to 60 characters)")
+		return
+	}
+	c := capacityView{ID: newID("c"), Name: req.Name, Role: machineBuilder}
+	if _, err := s.db.Exec(`INSERT INTO capacity(id, name, owner_id, cpu_milli, mem_mb, created_at, role) VALUES(?,?,?,0,0,?,?)`,
+		c.ID, c.Name, u.ID, nowMS(), machineBuilder); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	j, err := s.newJoinKey(c, u.ID)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	log.Printf("builders: admin %s added %s", u.Email, c.Name)
+	caps, _ := s.capacities(scope{All: true}, "")
+	for _, v := range caps {
+		if v.ID == c.ID {
+			c = v
+		}
+	}
+	writeJSON(w, 200, map[string]any{"builder": builderView{capacityView: c}, "join": j})
 }
 
 func firstLine(s string, n int) string {

@@ -514,6 +514,40 @@ paths:
           application/json:
             schema: { type: object, properties: { role: { type: string, enum: ["builder", ""] } } }
       responses: { "200": { description: Changed }, "400": { description: Unknown role, or an organization's server }, "403": { description: Not the platform admin } }
+  /api/v1/admin/builders:
+    get:
+      tags: [admin]
+      summary: The builders, with the build each runs now and how many it built (the platform admin only)
+      responses:
+        "200":
+          description: Builders, oldest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Builder" } }
+        "403": { description: Not the platform admin }
+    post:
+      tags: [admin]
+      summary: Add a builder (the platform admin only)
+      description: >-
+        A community promise owned by the admin, with a one-time join key (an hour). The machine that joins with it
+        (`sudo ccloud join --builder --key …`) is a builder from the start, and stays one when it joins again with a
+        key from `POST /api/v1/capacity/{id}/key`. `DELETE /api/v1/capacity/{id}` removes it.
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 60 } } }
+      responses:
+        "200":
+          description: Added, waiting for its machine
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  builder: { $ref: "#/components/schemas/Builder" }
+                  join: { $ref: "#/components/schemas/JoinInfo" }
+        "400": { description: No name }
+        "403": { description: Not the platform admin }
 
 components:
   securitySchemes:
@@ -789,6 +823,7 @@ components:
         promised_mem_mb: { type: integer }
         machine_id: { type: string }
         machine_name: { type: string }
+        role: { type: string, enum: [builder], description: "builds apps' images and runs no apps (Admin > Builders)" }
         os: { type: string, enum: [windows-wsl, linux, mac] }
         offer_cpu_milli: { type: integer }
         offer_mem_mb: { type: integer }
@@ -810,6 +845,18 @@ components:
         server: { type: string }
         tunnel_url: { type: string }
         cli: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key ek_…" }
+    Builder:
+      allOf:
+        - $ref: "#/components/schemas/Capacity"
+        - type: object
+          properties:
+            building:
+              type: object
+              description: the build it runs now
+              properties: { id: { type: string }, app: { type: string }, repo: { type: string }, started: { type: integer } }
+            built: { type: integer, description: builds it finished }
+            failed: { type: integer }
+            last_build: { type: integer, description: when its latest build ended }
     Point:
       type: object
       properties:

@@ -101,10 +101,16 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if !serverKey {
 		tx.Exec(`UPDATE keys SET uses_left = uses_left - 1 WHERE key = ?`, req.Key)
 	}
+	// A builder's key makes a builder: no app is ever placed on it.
+	var old sql.NullString
+	var role string
+	if capID != "" {
+		tx.QueryRow(`SELECT machine_id, role FROM capacity WHERE id = ?`, capID).Scan(&old, &role)
+	}
 	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,owner_id,org_id,os,public_ip,cpu_milli,mem_mb,hw_cpu_milli,hw_mem_mb,
-  host_free_cpu,host_free_mem,status,last_seen,version,created_at,online_since)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, clientIP(r),
-		cpu, mem, req.HWCPUMilli, req.HWMemMB, cpu, mem, now, now, now); err != nil {
+  host_free_cpu,host_free_mem,status,last_seen,version,created_at,online_since,role)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, clientIP(r),
+		cpu, mem, req.HWCPUMilli, req.HWMemMB, cpu, mem, now, now, now, role); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
@@ -112,8 +118,6 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?)`, id, req.Name, hashToken(tok
 	// server key, or the admin CLI's) still gets a promise, so every machine
 	// has a capacity status.
 	if capID != "" {
-		var old sql.NullString
-		tx.QueryRow(`SELECT machine_id FROM capacity WHERE id = ?`, capID).Scan(&old)
 		if old.Valid && old.String != "" {
 			// Joining again with a new key: the old machine leaves for good.
 			if err := retireMachine(tx, old.String, now); err != nil {

@@ -101,6 +101,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))
 	api("DELETE /api/v1/admin/machines/{id}", s.staffOnly(s.handleAdminRemoveMachine))
 	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
+	api("GET /api/v1/admin/builders", s.adminOnly(s.handleListBuilders))
+	api("POST /api/v1/admin/builders", s.adminOnly(s.handleAddBuilder))
 	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
@@ -759,6 +761,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, u accoun
 		orgRows.Close()
 	}
 	for _, c := range caps {
+		if c.Role == machineBuilder {
+			continue // builds images, shares nothing apps could use
+		}
 		cs := get(c.OrgID, orgNames[c.OrgID])
 		cs.Capacity[c.Status]++
 		cs.Mem[c.Status] += c.AllocMem

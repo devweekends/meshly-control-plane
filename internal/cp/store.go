@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS machines(
   created_at BIGINT NOT NULL, online_since BIGINT NOT NULL DEFAULT 0, pool_ms BIGINT NOT NULL DEFAULT 0);
 -- role: '' runs apps; 'builder' turns apps' source into images and runs no apps.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT '';
+-- A builder's promise (Admin > Builders) carries its role, so the machine that
+-- joins with its key is a builder from the start, and stays one when it joins again.
+ALTER TABLE capacity ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS workloads(
   id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, image TEXT NOT NULL,
   port INTEGER NOT NULL, cmd TEXT NOT NULL, env TEXT NOT NULL DEFAULT '{}',

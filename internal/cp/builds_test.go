@@ -89,6 +89,95 @@ func TestBuilderRole(t *testing.T) {
 	}
 }
 
+// A builder added in Admin > Builders is one from the moment it joins with its
+// key, and again when it joins with a new one. It is nobody's shared capacity,
+// and its list shows what it builds and has built.
+func TestAddBuilder(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	t.Cleanup(upstream.Close)
+	s, base := newTestServerWith(t, func(c *Config) { c.RegistryURL, c.RegistryHost = upstream.URL, "registry.test" })
+	gh := &fakeGitHub{}
+	gh.push("1")
+	s.commitOf = gh.commitOf
+	root := newWeb(t, base)
+	signup(t, root, "root@example.com", roleConsumer, "")
+	alice := newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+
+	if code := alice.do("POST", "/api/v1/admin/builders", map[string]string{"name": "b1"}, nil); code != 403 {
+		t.Fatalf("a consumer added a builder: %d", code)
+	}
+	if code := root.do("POST", "/api/v1/admin/builders", map[string]string{"name": " "}, nil); code != 400 {
+		t.Fatalf("a builder without a name: %d", code)
+	}
+	var added struct {
+		Builder builderView `json:"builder"`
+		Join    joinInfo    `json:"join"`
+	}
+	if code := root.do("POST", "/api/v1/admin/builders", map[string]string{"name": "b1"}, &added); code != 200 {
+		t.Fatalf("add a builder: %d", code)
+	}
+	if added.Builder.Status != capPromised || added.Builder.Role != machineBuilder || !strings.Contains(added.Join.CLI, "ccloud join --builder --server ") {
+		t.Fatalf("a new builder: %+v, %q", added.Builder, added.Join.CLI)
+	}
+	roleOf := func(m *agentClient) (role string) {
+		s.db.QueryRow(`SELECT role FROM machines WHERE id = ?`, m.id).Scan(&role)
+		return
+	}
+	b1 := enroll(t, base, added.Join.Key, "b1")
+	if r := roleOf(b1); r != machineBuilder {
+		t.Fatalf("the machine that joined with a builder's key: role %q", r)
+	}
+	b1.sync(proto.SyncRequest{})
+	k, _ := s.createKey("", "", "", 1, time.Hour)
+	m1 := enroll(t, base, k.Key, "m1")
+	m1.sync(proto.SyncRequest{})
+
+	deploy(t, alice, map[string]any{"name": "shop", "source": map[string]any{"repo": "https://github.com/alice/shop"}})
+	sp := nextBuild(t, s, b1)
+	var list []builderView
+	root.do("GET", "/api/v1/admin/builders", nil, &list)
+	if len(list) != 1 || list[0].MachineID != b1.id || list[0].Building == nil || list[0].Building.App != "shop" || list[0].Building.ID != sp.ID {
+		t.Fatalf("the builders while b1 builds: %+v", list)
+	}
+	report(b1, proto.BuildReport{ID: sp.ID, State: proto.BuildDone, Digest: build("a"), SizeMB: 154})
+	s.assignOnce()
+	if _, ok := specOf(b1); ok {
+		t.Fatal("an app was placed on the builder")
+	}
+	if _, ok := specOf(m1); !ok {
+		t.Fatal("shop was not placed on m1")
+	}
+	var after []builderView
+	root.do("GET", "/api/v1/admin/builders", nil, &after)
+	if len(after) != 1 || after[0].Building != nil || after[0].Built != 1 || after[0].LastEnd == 0 {
+		t.Fatalf("the builders after the build: %+v", after)
+	}
+
+	// Not the admin's shared capacity, and not in the overview's.
+	var mine []capacityView
+	root.do("GET", "/api/v1/capacity?mine=1", nil, &mine)
+	if len(mine) != 0 {
+		t.Fatalf("the admin's own machines list the builder: %+v", mine)
+	}
+	var ov struct {
+		Clouds []cloudSummary `json:"clouds"`
+	}
+	root.do("GET", "/api/v1/admin/overview", nil, &ov)
+	if len(ov.Clouds) == 0 || ov.Clouds[0].Machines != 1 {
+		t.Fatalf("the overview counts the builder: %+v", ov.Clouds)
+	}
+
+	// Joining again with a new key: still a builder.
+	var j joinInfo
+	if code := root.do("POST", "/api/v1/capacity/"+added.Builder.ID+"/key", nil, &j); code != 200 || !strings.Contains(j.CLI, "--builder") {
+		t.Fatalf("a new key for the builder: %d %q", code, j.CLI)
+	}
+	if r := roleOf(enroll(t, base, j.Key, "b1")); r != machineBuilder {
+		t.Fatalf("the builder joined again as role %q", r)
+	}
+}
+
 // fakeGitHub answers commit checks for alice/shop with the newest of commits.
 type fakeGitHub struct {
 	mu      sync.Mutex

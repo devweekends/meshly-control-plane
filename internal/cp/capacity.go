@@ -100,15 +100,16 @@ func capacityStatus(machineID string, m *machineRow) (string, string) {
 }
 
 // capacities lists promises with their machines, in the scope; mine limits
-// them to one provider's.
+// them to one provider's, builders left out (they share nothing: Admin >
+// Builders lists them).
 func (s *Server) capacities(sc scope, ownerID string) ([]capacityView, error) {
 	cond, args := sc.cond("c.org_id")
 	if ownerID != "" {
-		cond += ` AND c.owner_id = ?`
+		cond += ` AND c.owner_id = ? AND c.role = ''`
 		args = append(args, ownerID)
 	}
 	rows, err := s.db.Query(`SELECT c.id, c.name, COALESCE(u.email, ''), COALESCE(u.name, ''), COALESCE(c.org_id, ''), COALESCE(o.name, ''),
-  c.cpu_milli, c.mem_mb, c.created_at, COALESCE(c.machine_id, '')
+  c.cpu_milli, c.mem_mb, c.created_at, COALESCE(c.machine_id, ''), c.role
 FROM capacity c LEFT JOIN users u ON u.id = c.owner_id LEFT JOIN orgs o ON o.id = c.org_id
 WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 	if err != nil {
@@ -117,7 +118,7 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 	var out []capacityView
 	for rows.Next() {
 		var v capacityView
-		rows.Scan(&v.ID, &v.Name, &v.Provider, &v.ProviderName, &v.OrgID, &v.OrgName, &v.PromisedCPU, &v.PromisedMem, &v.Created, &v.MachineID)
+		rows.Scan(&v.ID, &v.Name, &v.Provider, &v.ProviderName, &v.OrgID, &v.OrgName, &v.PromisedCPU, &v.PromisedMem, &v.Created, &v.MachineID, &v.Role)
 		out = append(out, v)
 	}
 	rows.Close()
@@ -141,7 +142,7 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 		v.MachineName, v.OS, v.Role = m.Name, m.os, m.Role
 		v.OfferCPU, v.OfferMem, v.HWCPU, v.HWMem = m.CPUMilli, m.MemMB, m.hwCPU, m.hwMem
 		v.AllocMem, v.Apps = m.MemMB, m.Running
-		if v.Status == capUsable || v.Status == capUsed {
+		if (v.Status == capUsable || v.Status == capUsed) && v.Role != machineBuilder {
 			v.FreeCPU, v.FreeMem = m.FreeCPUMilli, m.FreeMemMB
 		}
 		v.LastSeen, v.PoolMS, v.RuntimeError = m.LastSeen, m.poolTime(now), m.RuntimeError
@@ -190,8 +191,12 @@ func (s *Server) newJoinKey(c capacityView, ownerID string) (joinInfo, error) {
 	if err != nil {
 		return joinInfo{}, err
 	}
+	join := "sudo ccloud join "
+	if c.Role == machineBuilder {
+		join += "--builder " // Docker and Railpack instead of Podman
+	}
 	return joinInfo{Key: k.Key, ExpiresAt: k.ExpiresAt, Server: s.publicURL(), TunnelURL: s.cfg.TunnelURL,
-		CLI: "sudo ccloud join --server " + s.publicURL() + " --key " + k.Key}, nil
+		CLI: join + "--server " + s.publicURL() + " --key " + k.Key}, nil
 }
 
 // handleJoinConfig tells an agent being installed where to connect (public:
@@ -263,8 +268,8 @@ func (s *Server) ownCapacity(id string, u account) (capacityView, string, error)
 	var v capacityView
 	var owner string
 	var org, machine sql.NullString
-	err := s.db.QueryRow(`SELECT id, name, owner_id, org_id, machine_id FROM capacity WHERE id = ? AND withdrawn_at = 0`, id).
-		Scan(&v.ID, &v.Name, &owner, &org, &machine)
+	err := s.db.QueryRow(`SELECT id, name, owner_id, org_id, machine_id, role FROM capacity WHERE id = ? AND withdrawn_at = 0`, id).
+		Scan(&v.ID, &v.Name, &owner, &org, &machine, &v.Role)
 	if err != nil || (owner != u.ID && !u.manages(org.String)) {
 		return v, "", errNotFound
 	}
