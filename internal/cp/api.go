@@ -536,6 +536,16 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 		if _, _, err := src.check(); err != nil {
 			return proto.WorkloadView{}, 400, err
 		}
+		// The app listens on $PORT, and an owner's PORT wins over ours (sourceEnv),
+		// so traffic goes there too. Routed to the form's port instead, the app
+		// listened on one port and was sent to another.
+		if p, ok := req.Env["PORT"]; ok {
+			n, err := strconv.Atoi(strings.TrimSpace(p))
+			if err != nil || n <= 0 || n > 65535 {
+				return proto.WorkloadView{}, 400, errors.New("PORT must be a port number (1 to 65535)")
+			}
+			req.Port = n
+		}
 		if req.Port == 0 {
 			req.Port = sourcePort
 		}

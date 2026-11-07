@@ -191,8 +191,8 @@ paths:
       summary: Deploy an image, or a public GitHub repository (source) to be built; its URL works as soon as a copy runs
       description: >-
         With source instead of image, the app is pinned to the commit its branch points to now, its status is
-        building until a builder made its image, and it then starts like any other. It listens on $PORT (8080
-        unless port is given), and runs with NODE_ENV, RAILS_ENV, RACK_ENV and APP_ENV set to production unless
+        building until a builder made its image, and it then starts like any other. It listens on $PORT (PORT in env,
+        else port, else 8080) and gets traffic there, and runs with NODE_ENV, RAILS_ENV, RACK_ENV and APP_ENV set to production unless
         env sets them. Its plain variables are passed to the build too; its secrets never are.
       parameters: [{ $ref: "#/components/parameters/Org" }]
       requestBody:
@@ -655,7 +655,7 @@ components:
         name: { type: string, description: becomes the app's address }
         image: { type: string, example: docker.io/library/nginx:1.27 }
         source: { $ref: "#/components/schemas/Source" }
-        port: { type: integer, description: "the container's port; built from source: $PORT, 8080 if not given" }
+        port: { type: integer, description: "the container's port; built from source: $PORT, 8080 if not given (a PORT in env replaces it)" }
         size: { type: string, enum: [small, medium, large, custom], default: small }
         cpu_milli: { type: integer, minimum: 100, maximum: 16000, description: custom size only }
         mem_mb: { type: integer, minimum: 128, maximum: 65536, description: custom size only }

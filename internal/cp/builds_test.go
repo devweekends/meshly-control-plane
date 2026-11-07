@@ -165,6 +165,36 @@ func report(b *agentClient, r proto.BuildReport) {
 	b.sync(proto.SyncRequest{Builds: []proto.BuildReport{r}})
 }
 
+// An app from source whose owner sets PORT listens there, so traffic goes there
+// too, whatever the form's port says.
+func TestSourceAppPort(t *testing.T) {
+	s, _, alice, _, b1, m1 := sourceSetup(t)
+	repo := map[string]any{"repo": "https://github.com/alice/shop"}
+	for _, p := range []string{"api", "0", "70000"} {
+		if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "bad", "source": repo, "env": map[string]string{"PORT": p}}, nil); code != 400 {
+			t.Errorf("PORT=%s: %d, want 400", p, code)
+		}
+	}
+	dep := deploy(t, alice, map[string]any{"name": "backend", "source": repo, "port": sourcePort, "env": map[string]string{"PORT": "8000"}})
+	if dep.Port != 8000 {
+		t.Fatalf("the app's port with PORT=8000: %d", dep.Port)
+	}
+	b := nextBuild(t, s, b1)
+	report(b1, proto.BuildReport{ID: b.ID, State: proto.BuildDone, Digest: build("a"), SizeMB: 100})
+	s.assignOnce()
+	d, _ := m1.sync(proto.SyncRequest{})
+	sp, ok := findSpec(d, "backend")
+	if !ok || sp.Port != 8000 || sp.Env["PORT"] != "8000" {
+		t.Fatalf("the copy: port %d, PORT %q", sp.Port, sp.Env["PORT"])
+	}
+
+	// An image says where it listens: PORT is only one of its variables.
+	img := deploy(t, alice, map[string]any{"name": "web", "image": "docker.io/alice/web", "port": 80, "env": map[string]string{"PORT": "8000"}})
+	if img.Port != 80 {
+		t.Fatalf("an image's port followed PORT: %d", img.Port)
+	}
+}
+
 // From a GitHub repository to a running app, and on: a redeploy builds the
 // newest commit, a failed build leaves the app on the one it runs, and an
 // older build can be deployed again.
