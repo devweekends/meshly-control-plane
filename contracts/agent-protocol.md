@@ -125,8 +125,21 @@ The agent opens one tunnel per primary copy with Piko's Go library
 the container's port on 127.0.0.1. A tunnel opens only once the app accepts
 connections on that port (checked every second until it does), so visitors are
 never sent to a copy still starting; `tunnel: true` in the report therefore
-means the copy serves. A tunnel is renewed make-before-break when its token has
-less than 4 minutes left.
+means the copy serves.
+
+Piko checks a tunnel's token only when it connects, and closes the connection
+when the token expires, so a tunnel is renewed before then: when its token has
+less than 4 minutes left (about every 6 minutes with the 10-minute tokens). The
+renewal is make-before-break: the new tunnel connects, the old one serves on
+until it has no request in flight (30 s at most), then its connection is shut.
+
+The agent forwards the tunnel's streams itself (`Upstream.Listen`, not
+`ListenAndForward`) so that it can shut the connection with the listener's
+`Shutdown`. Piko's forwarder only offers `Close`, a yamux GoAway that leaves
+the connection open and on the Piko server's list: the next request the server
+sent to it failed with a 502 ("gone"), once per app per renewal. `Shutdown`
+resets the requests still on the connection, hence the drain first. A copy no
+longer wanted gets the same, shorter (1.5 s), before its container is removed.
 
 Fencing: with no successful sync for 60 s, the agent closes its tunnels until the
 control plane confirms its work again, so a machine that slept through a failover
