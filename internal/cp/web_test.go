@@ -596,6 +596,25 @@ func TestOrganization(t *testing.T) {
 	if carol.do("GET", "/api/v1/org/members", nil, &people); len(people) != 3 || people[2].Email != "ahmed@lab.test" || people[2].Servers != 2 {
 		t.Fatalf("lab's people: %+v", people)
 	}
+	// The admin sees each person's own key (a consumer has none), and can replace one.
+	if people[0].ServerKey != carolKey || people[1].ServerKey != "" || people[2].ServerKey != ahmedKey ||
+		!strings.HasSuffix(people[2].JoinCommand, " --key "+ahmedKey) {
+		t.Fatalf("keys in lab's people: %+v", people)
+	}
+	var replaced serverKeyView
+	if code := carol.do("POST", "/api/v1/org/members/"+people[2].ID+"/server-key", nil, &replaced); code != 200 || replaced.ServerKey == ahmedKey {
+		t.Fatalf("carol replaced ahmed's key: %d %+v", code, replaced)
+	}
+	if serverKey(t, ahmed) != replaced.ServerKey {
+		t.Fatal("ahmed does not see the key carol gave him")
+	}
+	ahmedKey = replaced.ServerKey
+	if code := carol.do("POST", "/api/v1/org/members/"+people[1].ID+"/server-key", nil, nil); code != 404 {
+		t.Fatalf("a consumer got a server key: %d", code)
+	}
+	if code := ahmed.do("POST", "/api/v1/org/members/"+people[2].ID+"/server-key", nil, nil); code != 403 {
+		t.Fatalf("a maintainer used the admin's key replacement: %d", code)
+	}
 
 	// A key works for any number of servers, until its person replaces it.
 	var fresh serverKeyView

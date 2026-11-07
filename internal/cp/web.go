@@ -96,6 +96,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/org/members", s.orgAdminOnly(s.handleOrgMembers))
 	api("PUT /api/v1/org/members/{id}", s.orgAdminOnly(s.handleSetMember))
 	api("DELETE /api/v1/org/members/{id}", s.orgAdminOnly(s.handleRemoveMember))
+	api("POST /api/v1/org/members/{id}/server-key", s.orgAdminOnly(s.handleNewMemberServerKey))
 	// Admins: the platform admin everywhere, an organization's admin in it
 	api("GET /api/v1/admin/overview", s.staffOnly(s.handleOverview))
 	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))

@@ -219,7 +219,7 @@ func (s *Server) publicURL() string {
 func (s *Server) handlePromiseCapacity(w http.ResponseWriter, r *http.Request, u account) {
 	org := s.scopeOf(r, u).target(u)
 	if org != "" {
-		fail(w, 403, "an organization's servers join with a server key: its admin and server maintainers find theirs under Servers")
+		fail(w, 403, "an organization's servers join with a server key: its admin and members find theirs under Servers")
 		return
 	}
 	var req struct {
