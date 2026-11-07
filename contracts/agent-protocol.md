@@ -35,6 +35,7 @@ answers early when it changes. Every request is also the machine's heartbeat.
 | server hold | 10 s |
 | agent request timeout | 35 s |
 | nginx proxy timeout | 90 s |
+| Piko: reading an app request / answering it | 10 min / 1 h (its defaults, 10 s each, cut uploads) |
 | offline after no sync | 30 s |
 | down at once if no sync for 15 s and its Piko tunnels are gone | 15 s |
 | instances lost after | 2 min |

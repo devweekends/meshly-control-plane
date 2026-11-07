@@ -68,7 +68,8 @@ go build -o $W/controlplane ./cmd/controlplane && go build -o $W/agent ./cmd/age
 podman start cc-pg cc-vm cc-vl cc-reg >/dev/null 2>&1; sleep 2
 podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/null 2>&1
 setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.0.0.1:9001 --admin.bind-addr 127.0.0.1:9002 \
-  --cluster.gossip.bind-addr 127.0.0.1:9003 --upstream.auth.hmac-secret-key $SECRET > $W/piko.log 2>&1 < /dev/null &
+  --cluster.gossip.bind-addr 127.0.0.1:9003 --upstream.auth.hmac-secret-key $SECRET \
+  --proxy.http.read-timeout 10m --proxy.http.write-timeout 1h --proxy.timeout 1h > $W/piko.log 2>&1 < /dev/null &
 DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 VL_URL=http://127.0.0.1:9428 \
   REGISTRY_URL=http://127.0.0.1:5000 REGISTRY_HOST=127.0.0.1:9080 PIKO_SECRET=$SECRET \
   PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $W/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
