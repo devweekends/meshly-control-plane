@@ -131,3 +131,37 @@ func TestLogLines(t *testing.T) {
 		t.Fatalf("what is typed is matched as text, not as a pattern: %v", got)
 	}
 }
+
+// While someone follows an app's logs, its machine's syncs are answered within
+// a second instead of being held: each answer brings the next sync with the
+// new lines. Agents used to end the held sync early every 2 s to send them,
+// never got an answer from a 10 s hold, and closed their tunnels after a
+// minute without one: the app went down for as long as anyone watched.
+func TestFollowingLogsShortensTheHold(t *testing.T) {
+	s, base := newTestServerWith(t, func(c *Config) { c.Hold = 3 * time.Second })
+	alice := newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	k, _ := s.createKey("", "", "", 1, time.Hour)
+	m := enroll(t, base, k.Key, "m1")
+	m.sync(proto.SyncRequest{})
+	deploy(t, alice, map[string]any{"name": "shop", "image": "docker.io/alice/shop", "port": 8080})
+	s.assignOnce()
+	sp, ok := specOf(m)
+	if !ok {
+		t.Fatal("shop was not placed")
+	}
+	held := func() time.Duration {
+		t0 := time.Now()
+		m.sync(running(sp.ID))
+		return time.Since(t0)
+	}
+	held() // the copy's first report may change what the machine is told
+	if d := held(); d < 2*time.Second {
+		t.Fatalf("with nobody following the logs, a sync was answered after %s, not held", d)
+	}
+	alice.do("GET", "/api/v1/deployments/shop/logs?follow=1", nil, nil)
+	held() // following started: the machine is told at once
+	if d := held(); d > 2*time.Second {
+		t.Fatalf("while someone follows the logs, a sync was held %s", d)
+	}
+}

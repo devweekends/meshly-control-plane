@@ -262,7 +262,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	if version == req.HaveVersion && !req.Leaving {
 		select {
 		case <-woken:
-		case <-time.After(s.cfg.Hold):
+		case <-time.After(s.holdFor(machineID)):
 		case <-r.Context().Done():
 			return
 		}
@@ -273,6 +273,25 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// followHold is how long a sync is held while someone follows the logs of an
+// app the machine runs: each answer brings the next sync, with the new lines,
+// a second later. An agent that ended its held sync early to send them (as
+// agents before this did, every 2 s) never got an answer from a 10 s hold,
+// went 60 s without a sync and closed its tunnels (fencing): the app was down
+// for as long as anyone watched its logs.
+const followHold = time.Second
+
+// holdFor is how long machineID's sync may be held.
+func (s *Server) holdFor(machineID string) time.Duration {
+	var following bool
+	s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM instances i JOIN workloads w ON w.id = i.workload_id
+WHERE i.machine_id = ? AND i.state IN `+active+` AND w.logs_until > ?)`, machineID, nowMS()).Scan(&following)
+	if following {
+		return min(s.cfg.Hold, followHold)
+	}
+	return s.cfg.Hold
 }
 
 // A workload that failed on failMachines different machines, or in failAttempts
