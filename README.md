@@ -95,7 +95,7 @@ Measured locally (two agents, a request every 100 ms): the switch took about 6 s
 
 ## Import from GitHub
 
-With the [GitHub App](docs/operations.md#github-app) set up, people connect GitHub on this page, pick a repository from their list, and can deploy private ones. Their access is GitHub's answer to their own token each time ([0014](docs/decisions/0014-github-app.md)). A public repository can always be pasted by address.
+With the [GitHub App](docs/operations.md#github-app) set up, people connect GitHub on this page, pick a repository from their list, and can deploy private ones. Their access is GitHub's answer to their own token each time ([0014](docs/decisions/0014-github-app.md)). A public repository can always be pasted by address. Each app has an **Add variable** button for anything the code didn't show, one at a time or by pasting `NAME=value` lines.
 
 `/deploy/import` reads a repository before anything is built (`GET /api/v1/repositories/inspect`) and shows the apps in it: framework, commands, port, the variables they read, what they depend on, what would go wrong, and why we think so. One app can go to the deploy form already filled in. Several can be deployed together (`POST /api/v1/imports`): all of them or none, from one commit, with each app's address in the others' variables wherever the code shows what shape it takes. The code is `internal/detect`, which only reads files. See [0013](docs/decisions/0013-detect-apps-before-building.md) and [0018](docs/decisions/0018-import-apps-together.md).
 

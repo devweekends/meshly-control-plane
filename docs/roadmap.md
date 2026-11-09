@@ -159,6 +159,9 @@ The screen that knows what is in a repository. Steps 3–6 can start while Phase
 **18. HTTP health checks:** restart first, then move.
 *Done when:* an app that starts answering 500 gets restarted and then moved.
 
+**18a. Measure running apps.** Reading the code can't cover every language and library, so also watch what an app does. Each machine reports how much each copy has written to its own disk, and how much memory it really uses. The app's page warns when files are being written that will be lost when it moves, and suggests a size from real use. This also gives the numbers for the disk limit in Phase 0.
+*Done when:* an app that saves uploads with a library we don't recognize gets the warning, and an app that runs out of memory is told which size to pick.
+
 ## Phase 4: Platform scale
 
 This runs alongside Phases 2 and 3. Each row starts when its limit gets close, in the order they will run out:
