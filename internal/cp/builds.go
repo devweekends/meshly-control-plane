@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"net/http"
@@ -35,10 +34,9 @@ import (
 // registry token, which works for its own app and only while it runs.
 
 const (
-	machineBuilder  = "builder"
-	buildTooLong    = 25 * time.Minute // building longer than this (the agent gives up at 15): failed
-	sourcePort      = 8080             // apps built from source listen on $PORT, 8080 unless set
-	commitCheckTime = 10 * time.Second
+	machineBuilder = "builder"
+	buildTooLong   = 25 * time.Minute // building longer than this (the agent gives up at 15): failed
+	sourcePort     = 8080             // apps built from source listen on $PORT, 8080 unless set
 )
 
 // buildSource is where an app's code comes from: a public GitHub repository, for now.
@@ -64,7 +62,7 @@ func (src *buildSource) check() (owner, repo string, err error) {
 	src.BuildCmd, src.StartCmd = strings.TrimSpace(src.BuildCmd), strings.TrimSpace(src.StartCmd)
 	m := githubRepoRe.FindStringSubmatch(src.Repo)
 	switch {
-	case m == nil:
+	case m == nil || m[1] == "." || m[1] == ".." || m[2] == "." || m[2] == "..":
 		return "", "", errors.New("the repository must be a public GitHub one, e.g. https://github.com/owner/app")
 	case src.Branch != "" && (!branchRe.MatchString(src.Branch) || strings.Contains(src.Branch, "..")):
 		return "", "", errors.New("that is not a branch name")
@@ -94,31 +92,6 @@ func decodeSource(s string) *buildSource {
 		return nil
 	}
 	return &src
-}
-
-// githubCommit asks GitHub which commit ref (a branch, or HEAD for the default
-// one) points to now, so a build always says exactly what it built.
-func githubCommit(ctx context.Context, owner, repo, ref string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, commitCheckTime)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+owner+"/"+repo+"/commits/"+ref, nil)
-	req.Header.Set("Accept", "application/vnd.github.sha")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("could not reach GitHub: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	sha := strings.TrimSpace(string(body))
-	switch {
-	case resp.StatusCode == 200 && commitRe.MatchString(sha):
-		return sha, nil
-	case resp.StatusCode == 404 || resp.StatusCode == 422:
-		return "", errors.New("GitHub has no such repository or branch, or the repository is private")
-	case resp.StatusCode == 403 || resp.StatusCode == 429:
-		return "", errors.New("GitHub is limiting requests right now: try again in a few minutes")
-	}
-	return "", fmt.Errorf("GitHub answered %d", resp.StatusCode)
 }
 
 // sourceCommit is the commit src's branch points to now.

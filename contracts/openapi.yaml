@@ -212,6 +212,58 @@ paths:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Deployment" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/repositories/inspect:
+    get:
+      tags: [deploy]
+      summary: The apps in a public GitHub repository, found by reading it; nothing is built or run
+      description: >-
+        Results are kept by commit. Variables come back by name only, never with a value. partial means some source
+        files could not be read in time, so variables and warnings may be missing.
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string }, example: "https://github.com/owner/app" }
+        - { name: branch, in: query, schema: { type: string }, description: "empty: the repository's default branch" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Inspected" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /api/v1/imports:
+    post:
+      tags: [deploy]
+      summary: Deploy several apps from repositories as one project, all of them or none
+      description: >-
+        Every app is checked, then all are saved in one transaction: any problem means nothing is created, and the
+        error starts with the app's name. Apps from one branch are built from the same commit. 1 to 10 apps.
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, apps]
+              properties:
+                project: { type: string }
+                mode: { type: string, enum: [spot, standby, active] }
+                replicas: { type: integer }
+                lease_minutes: { type: integer }
+                apps:
+                  type: array
+                  items: { $ref: "#/components/schemas/DeploymentRequest" }
+                  description: name, source, port, size, env and secrets; mode and lease come from above
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project: { type: string }
+                  deployments: { type: array, items: { $ref: "#/components/schemas/Deployment" } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}:
     parameters: [{ $ref: "#/components/parameters/Name" }]
     get:
@@ -591,6 +643,77 @@ components:
               user: { $ref: "#/components/schemas/Account" }
               token: { type: string }
   schemas:
+    Inspected:
+      type: object
+      properties:
+        repo: { type: string }
+        owner: { type: string }
+        name: { type: string }
+        branch: { type: string, description: the branch that was read }
+        commit: { type: string }
+        project: { type: string, description: a name to start from }
+        files: { type: integer }
+        read: { type: integer, description: files actually read }
+        partial: { type: boolean }
+        warnings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
+        apps:
+          type: array
+          items:
+            type: object
+            properties:
+              folder: { type: string, description: empty for the repository's root }
+              name: { type: string }
+              framework: { type: string }
+              framework_name: { type: string }
+              kind: { type: string, enum: [frontend, backend, fullstack] }
+              runtime: { type: string }
+              builder: { type: string, enum: [railpack, dockerfile] }
+              package_manager: { type: string }
+              build: { type: string, description: predicted; empty for none or worked out at build time }
+              start: { type: string, description: predicted; empty for a static site or worked out at build time }
+              output: { type: string }
+              static: { type: boolean }
+              port: { type: integer }
+              route: { type: string, description: where it would sit under one address }
+              size: { type: string }
+              scanned: { type: integer }
+              source_files: { type: integer }
+              reasons: { type: array, items: { type: object, properties: { about: { type: string }, why: { type: string } } } }
+              warnings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
+              needs:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind: { type: string }
+                    name: { type: string }
+                    reason: { type: string }
+                    variable: { type: string }
+                    optional: { type: boolean }
+              env:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    secret: { type: boolean }
+                    build_time: { type: boolean }
+                    optional: { type: boolean }
+                    from: { type: string }
+                    wire:
+                      type: object
+                      description: it holds another app's address
+                      properties:
+                        to: { type: string, enum: [backend, frontend] }
+                        path: { type: string }
+                        sure: { type: boolean }
+                        why: { type: string }
+    Finding:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        file: { type: string }
     SignupRequest:
       type: object
       required: [email, name, password]
@@ -800,6 +923,7 @@ components:
         url: { type: string }
         status: { type: string, enum: [building, serving, starting, waiting, retrying, failed, expired, done] }
         source: { $ref: "#/components/schemas/Source" }
+        project: { type: string, description: imported together with others - their shared label }
         build: { $ref: "#/components/schemas/Build" }
         detail: { type: string }
         owner: { type: string }

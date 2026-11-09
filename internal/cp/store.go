@@ -115,6 +115,8 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAUL
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
 -- source: where an app built from source comes from (JSON, builds.go); '' for an image.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+-- project: the apps imported together from one repository share this label; '' for the others.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS project TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
 -- Organizations (orgs.go): each person who brings servers has their own
 -- server key (users.server_key), and the servers that join with it are theirs.

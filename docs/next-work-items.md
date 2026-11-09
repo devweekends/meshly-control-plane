@@ -1,5 +1,7 @@
 # Community Cloud: next work items
 
+> **Replaced as the plan by [`roadmap.md`](roadmap.md) on 2026-11-08.** Kept for its detailed hand-in lists, and because the task sheet links here. The states below are from October; `roadmap.md` has what is true now. The branch for new work is `dev`, and the main server's name is now `meshlycloud.com`.
+
 29 Oct 2026 · Muhammad Taimoor
 
 Eight items for collaborators to pick up. Each section says what we are building and why, what exists today, what to hand in, and when it counts as done.

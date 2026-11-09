@@ -2,6 +2,7 @@ package cp
 
 import (
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -57,6 +58,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/pool", s.signedIn(s.handlePool))
 	api("GET /api/v1/deployments", s.signedIn(s.handleListDeployments))
 	api("POST /api/v1/deployments", s.signedIn(s.handleCreateDeployment))
+	api("GET /api/v1/repositories/inspect", s.signedIn(s.handleInspectRepository))
+	api("POST /api/v1/imports", s.signedIn(s.handleImport))
 	api("GET /api/v1/deployments/{name}", s.signedIn(s.handleGetDeployment))
 	api("DELETE /api/v1/deployments/{name}", s.signedIn(s.handleDeleteDeployment))
 	api("POST /api/v1/deployments/{name}/redeploy", s.signedIn(s.handleRedeploy))
@@ -224,19 +227,20 @@ type deploymentView struct {
 	Rollout    *rolloutView      `json:"rollout,omitempty"`      // a redeploy under way
 	UpdateErr  string            `json:"update_error,omitempty"` // why the last redeploy was rolled back (for a day)
 	Source     *buildSource      `json:"source,omitempty"`       // built from source: where from
+	Project    string            `json:"project,omitempty"`      // imported together with others: their shared label
 	Build      *buildView        `json:"build,omitempty"`        // built from source: its newest build
 }
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
-	digest, rolloutError, source                                                        string
+	digest, rolloutError, source, project                                               string
 	port, cpu, mem, units, replicas                                                     int
 	created, leaseUntil, digestAt, rolloutAt                                            int64
 }
 
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
-  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source`
+  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -244,7 +248,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project)
 	return w, err
 }
 
@@ -254,7 +258,7 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	v := deploymentView{Name: rec.name, Kind: rec.kind, Image: rec.image, Port: rec.port, Size: rec.size, Units: rec.units,
 		CPUMilli: rec.cpu, MemMB: rec.mem, Mode: rec.mode, Replicas: rec.replicas, Owner: rec.owner, OrgID: rec.orgID,
 		OrgName: rec.orgName, Created: rec.created, LeaseUntil: rec.leaseUntil, Copies: []copyView{},
-		Digest: rec.digest, DigestAt: rec.digestAt, Source: decodeSource(rec.source)}
+		Digest: rec.digest, DigestAt: rec.digestAt, Source: decodeSource(rec.source), Project: rec.project}
 	if v.Source != nil {
 		if bs := s.buildsOf(rec, 1, ""); len(bs) > 0 {
 			v.Build = &bs[0]
@@ -446,62 +450,15 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, u
 // or custom with its own CPU and memory. An organization's app may have a
 // lease: it stops when the lease ends.
 func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, u account) {
-	var req struct {
-		Name         string            `json:"name"`
-		Image        string            `json:"image"`
-		Source       *buildSource      `json:"source"` // instead of an image: build it from this repository
-		Port         int               `json:"port"`
-		Size         string            `json:"size"`
-		CPUMilli     int               `json:"cpu_milli"` // custom size only
-		MemMB        int               `json:"mem_mb"`    // custom size only
-		Mode         string            `json:"mode"`
-		Replicas     int               `json:"replicas"`
-		Env          map[string]string `json:"env"`
-		Secrets      []secretInput     `json:"secrets"`
-		LeaseMinutes int               `json:"lease_minutes"`
-	}
+	var req appRequest
 	if !readJSON(w, r, &req) {
 		return
 	}
-	req.Name, req.Image = strings.ToLower(strings.TrimSpace(req.Name)), strings.TrimSpace(req.Image)
-	if req.Size == "" {
-		req.Size = "small"
-	}
-	cpu, mem := req.CPUMilli, req.MemMB
-	if units, ok := appSizes[req.Size]; ok {
-		cpu, mem = units*unitCPU, units*unitMem
-	}
-	switch {
-	case !appNameRe.MatchString(req.Name):
-		fail(w, 400, "the name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
-		return
-	case reservedNames[req.Name]:
-		fail(w, 409, "that name is taken: pick another")
-		return
-	case appSizes[req.Size] == 0 && req.Size != "custom":
-		fail(w, 400, "size must be small, medium, large or custom")
-		return
-	case cpu < customMinCPU || cpu > customMaxCPU || mem < customMinMem || mem > customMaxMem:
-		fail(w, 400, fmt.Sprintf("a custom size is %g to %d cores and %d MB to %d GB",
-			float64(customMinCPU)/1000, customMaxCPU/1000, customMinMem, customMaxMem/1024))
-		return
-	case req.LeaseMinutes < 0 || req.LeaseMinutes > 7*24*60:
-		fail(w, 400, "a lease is 1 minute to 7 days")
-		return
-	}
 	org := s.scopeOf(r, u).target(u)
-	var leaseUntil int64
-	if req.LeaseMinutes > 0 {
-		leaseUntil = time.Now().Add(time.Duration(req.LeaseMinutes) * time.Minute).UnixMilli()
+	spec, code, err := s.appSpec(&req, u, org)
+	if err == nil {
+		_, code, err = s.createWorkload(spec)
 	}
-	if req.Source != nil && req.Image != "" {
-		fail(w, 400, "give an image or a repository to build, not both")
-		return
-	}
-	_, code, err := s.createWorkload(workloadSpec{
-		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
-			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
-		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets, Source: req.Source})
 	if err != nil {
 		fail(w, code, err.Error())
 		return
@@ -510,9 +467,127 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	if req.Source != nil {
 		what = req.Source.Repo
 	}
-	log.Printf("web: %s deployed %s (%s, %s: %d mCPU %d MB, %s) in %q", u.Email, req.Name, what, req.Size, cpu, mem, req.Mode, org)
+	log.Printf("web: %s deployed %s (%s, %s: %d mCPU %d MB, %s) in %q", u.Email, req.Name, what, req.Size, spec.CPUMilli, spec.MemMB, req.Mode, org)
 	rec, _ := s.ownDeployment(req.Name, u)
 	writeJSON(w, 200, s.deployment(rec, false))
+}
+
+// maxImportApps is the most apps one import can create.
+const maxImportApps = 10
+
+// handleImport deploys the apps of one repository as one project: all of them
+// or, if any has a problem, none. A failed import leaves nothing behind to pay
+// for or clean up.
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, u account) {
+	var req struct {
+		Project      string       `json:"project"`
+		Mode         string       `json:"mode"`
+		Replicas     int          `json:"replicas"`
+		LeaseMinutes int          `json:"lease_minutes"`
+		Apps         []appRequest `json:"apps"`
+	}
+	// Larger than readJSON allows: several apps' variables and secrets.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&req); err != nil {
+		fail(w, 400, "bad request body")
+		return
+	}
+	req.Project = strings.ToLower(strings.TrimSpace(req.Project))
+	switch {
+	case !appNameRe.MatchString(req.Project):
+		fail(w, 400, "the project name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
+		return
+	case len(req.Apps) == 0 || len(req.Apps) > maxImportApps:
+		fail(w, 400, fmt.Sprintf("a project has 1 to %d apps", maxImportApps))
+		return
+	}
+	org := s.scopeOf(r, u).target(u)
+	seen := map[string]bool{}
+	specs := make([]workloadSpec, len(req.Apps))
+	for i := range req.Apps {
+		a := &req.Apps[i]
+		a.Mode, a.Replicas, a.LeaseMinutes = req.Mode, req.Replicas, req.LeaseMinutes
+		if a.Source == nil {
+			fail(w, 400, "every app in a project comes from a repository")
+			return
+		}
+		spec, code, err := s.appSpec(a, u, org)
+		if err != nil {
+			fail(w, code, a.Name+": "+err.Error())
+			return
+		}
+		if seen[spec.Name] {
+			fail(w, 400, spec.Name+" is used for two apps: give each its own name")
+			return
+		}
+		seen[spec.Name] = true
+		spec.Project = req.Project
+		specs[i] = spec
+	}
+	if _, code, err := s.createWorkloads(specs); err != nil {
+		fail(w, code, err.Error())
+		return
+	}
+	out := make([]deploymentView, 0, len(specs))
+	for _, spec := range specs {
+		log.Printf("web: %s imported %s (%s) as part of %s in %q", u.Email, spec.Name, spec.Source.Repo, req.Project, org)
+		if rec, err := s.ownDeployment(spec.Name, u); err == nil {
+			out = append(out, s.deployment(rec, false))
+		}
+	}
+	writeJSON(w, 200, map[string]any{"project": req.Project, "deployments": out})
+}
+
+// appRequest is one app to deploy.
+type appRequest struct {
+	Name         string            `json:"name"`
+	Image        string            `json:"image"`
+	Source       *buildSource      `json:"source"` // instead of an image: build it from this repository
+	Port         int               `json:"port"`
+	Size         string            `json:"size"`
+	CPUMilli     int               `json:"cpu_milli"` // custom size only
+	MemMB        int               `json:"mem_mb"`    // custom size only
+	Mode         string            `json:"mode"`
+	Replicas     int               `json:"replicas"`
+	Env          map[string]string `json:"env"`
+	Secrets      []secretInput     `json:"secrets"`
+	LeaseMinutes int               `json:"lease_minutes"`
+}
+
+// appSpec checks an app request and turns it into a workload to create.
+func (s *Server) appSpec(req *appRequest, u account, org string) (workloadSpec, int, error) {
+	req.Name, req.Image = strings.ToLower(strings.TrimSpace(req.Name)), strings.TrimSpace(req.Image)
+	if req.Size == "" {
+		req.Size = "small"
+	}
+	cpu, mem := req.CPUMilli, req.MemMB
+	if units, ok := appSizes[req.Size]; ok {
+		cpu, mem = units*unitCPU, units*unitMem
+	}
+	var none workloadSpec
+	switch {
+	case !appNameRe.MatchString(req.Name):
+		return none, 400, errors.New("the name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
+	case reservedNames[req.Name]:
+		return none, 409, errors.New("that name is taken: pick another")
+	case appSizes[req.Size] == 0 && req.Size != "custom":
+		return none, 400, errors.New("size must be small, medium, large or custom")
+	case cpu < customMinCPU || cpu > customMaxCPU || mem < customMinMem || mem > customMaxMem:
+		return none, 400, fmt.Errorf("a custom size is %g to %d cores and %d MB to %d GB",
+			float64(customMinCPU)/1000, customMaxCPU/1000, customMinMem, customMaxMem/1024)
+	case req.LeaseMinutes < 0 || req.LeaseMinutes > 7*24*60:
+		return none, 400, errors.New("a lease is 1 minute to 7 days")
+	}
+	var leaseUntil int64
+	if req.LeaseMinutes > 0 {
+		leaseUntil = time.Now().Add(time.Duration(req.LeaseMinutes) * time.Minute).UnixMilli()
+	}
+	if req.Source != nil && req.Image != "" {
+		return none, 400, errors.New("give an image or a repository to build, not both")
+	}
+	return workloadSpec{
+		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
+			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
+		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets, Source: req.Source}, 200, nil
 }
 
 func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request, u account) {

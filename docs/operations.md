@@ -1,0 +1,162 @@
+# Operations
+
+How the live platform is put together, and how to update and recover it. Secret values and the main server's public IP are deliberately not here: get the IP from the AWS console (the instance named `multivendor`).
+
+Only Taimoor deploys to the live server.
+
+## What runs where
+
+| Machine | What | Notes |
+|---|---|---|
+| Main server (`multivendor`) | Everything below | AWS, Sydney (`ap-southeast-2`), t3.small, 30 GB, Amazon Linux 2023. SSH as `ec2-user` with `multivendor-key.pem` |
+| `meshly-builder` | Builds apps from source | AWS, same zone, c7i-flex.large, Docker + Railpack + BuildKit. **Costs about $0.11 an hour, so keep it stopped when idle.** Its public IP changes on every start |
+| `meshly-amd-1`, `meshly-amd-2` | Community capacity | Oracle Cloud Always Free, 1 GB, Oracle Linux 9, Mumbai. SSH as `opc` with `meshly-oci` |
+
+The main server's security group decides who can reach SSH. If SSH times out, check that your current IP is allowed; home ISPs change it.
+
+Services on the main server:
+
+| Service | Listens on | Data and config |
+|---|---|---|
+| `meshly-cp` (control plane) | 127.0.0.1:8080 | Binary in `/opt/meshly/bin`, downloads in `/opt/meshly/download` |
+| `meshly-piko` | proxy 127.0.0.1:8100, upstream 127.0.0.1:8001, admin 127.0.0.1:8002, gossip 127.0.0.1:8003 | Timeouts in `/etc/systemd/system/meshly-piko.service.d/timeouts.conf` |
+| `postgresql` | 127.0.0.1:5432 | Database and role `cc` |
+| `meshly-vm` (VictoriaMetrics) | 127.0.0.1:8428 | `/var/lib/meshly-vm` |
+| `meshly-vl` (VictoriaLogs) | 127.0.0.1:9428 | `/var/lib/meshly-vl`, 7 days, 2 GiB at most |
+| `meshly-registry` | 127.0.0.1:5000 | `/var/lib/meshly-registry`, config `/opt/meshly/registry.yml` |
+| `nginx` | 80, 443 | `conf.d/meshlycloud.conf`, `conf.d/meshlycloud-registry.conf`, `conf.d/meshly.conf` (the old vendorzone names) |
+
+**Secrets, never to be printed or committed:** `/etc/meshly/meshly.env` (database URL, Piko secret, admin token, `SECRETS_KEY`) and `/etc/meshly/registry.env`.
+
+**Keep a copy of `SECRETS_KEY` off the server.** Without it, stored secrets can't be opened.
+
+## GitHub token
+
+Without a token, the control plane has 60 GitHub API requests an hour, shared by every deploy and import. The control plane logs this when it starts, and stops imports while keeping the last 20 for deploys.
+
+Create a fine-grained personal access token on GitHub with **public repositories, read-only** and no other permissions. Don't give it access to private repositories. Then, on the main server:
+
+```bash
+sudo bash -c 'read -rsp "GitHub token: " t; echo; echo "GITHUB_TOKEN=$t" >> /etc/meshly/meshly.env'
+```
+
+```bash
+sudo systemctl restart meshly-cp
+```
+
+## Addresses
+
+| Name | What |
+|---|---|
+| `meshlycloud.com` | Dashboard and API |
+| `tunnel.meshlycloud.com` | Piko upstream, for agents |
+| `registry.meshlycloud.com` | Image registry |
+| `{name}.meshlycloud.com` | Apps |
+
+DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
+
+## Update the control plane and downloads
+
+Build in WSL from a clean `dev`. If the dashboard changed, run `npm run build` in `web/` first and commit `internal/cp/ui`.
+
+```bash
+export CGO_ENABLED=0
+bash scripts/package-provider.sh https://meshlycloud.com https://tunnel.meshlycloud.com
+mkdir -p dist/server
+GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
+```
+
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, `dist/download/ccloud-linux-amd64`, `dist/download/agent-linux-amd64` and `scripts/ops/update.sh`.
+
+Then, on the main server:
+
+```bash
+cd ~/cc-upload && sudo bash update.sh
+```
+
+[`update.sh`](../scripts/ops/update.sh) keeps the old binary as `controlplane.old-<time>`, restarts the service, and puts the old one back if the new one doesn't answer within 15 seconds. It then copies the downloads and deletes `~/cc-upload`, so a leftover `~/cc-upload` means an update hasn't been applied.
+
+New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
+
+**Roll back by hand:**
+
+```bash
+sudo install -m 755 /opt/meshly/bin/controlplane.old-<time> /opt/meshly/bin/controlplane
+sudo systemctl restart meshly-cp
+```
+
+## Update an agent
+
+```bash
+sudo install -m 755 agent-linux-amd64 /usr/local/bin/ccloud-agent
+sudo systemctl restart ccloud-agent
+```
+
+**This moves the machine's apps** until the [open incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md) is fixed: the restart counts as leaving the pool, and any files the app wrote are lost with the container.
+
+## Set up from scratch
+
+The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to `~/cc-upload`, then run it with `sudo`. They are safe to run again.
+
+| Script | What it does |
+|---|---|
+| `vl-setup.sh` | VictoriaLogs, its service, and `VL_URL` |
+| `registry-setup.sh` (with `registry.yml`, `meshlycloud-registry.conf`) | The registry, its nginx block, `REGISTRY_URL` and `REGISTRY_HOST` |
+| `piko-timeouts.sh` | Piko's request timeouts ([why](decisions/0011-piko-timeouts.md)) |
+| `builder-setup.sh` (with `origin.pem`, `agent-linux-amd64`, `join-builder.sh`) | Prepares the builder: private route to the registry, certificate trust, agent |
+| `join-builder.sh` | Joins the builder with a key from Admin > Builders. Reads the key without showing it |
+
+The builder also needs Docker, Railpack and a `buildkit` container; `ccloud join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
+
+## The builder
+
+Start it for a build or a test, and stop it afterwards:
+
+```bash
+ID=$(aws ec2 describe-instances --filters Name=tag:Name,Values=meshly-builder --query 'Reservations[].Instances[].InstanceId' --output text)
+aws ec2 start-instances --instance-ids "$ID"
+```
+
+```bash
+ID=$(aws ec2 describe-instances --filters Name=tag:Name,Values=meshly-builder --query 'Reservations[].Instances[].InstanceId' --output text)
+aws ec2 stop-instances --instance-ids "$ID"
+```
+
+While it is stopped, builds wait in the queue. Its agent only dials out, so the changing IP doesn't matter. In Git Bash, set `MSYS_NO_PATHCONV=1` if an AWS CLI argument contains `/dev/`.
+
+## Prepare a 1 GB Oracle Linux 9 machine
+
+The image's defaults can hang a 1 GB machine ([incident](incidents/2026-11-07-amd-2-hung-on-first-boot.md)). Before anything else:
+
+```bash
+sudo systemctl stop dnf-makecache.timer dnf-makecache.service
+sudo systemctl disable --now kdump dnf-makecache.timer
+sudo grubby --update-kernel=ALL --remove-args=crashkernel
+sudo sed -i "s/ *crashkernel=[^ \"]*//" /etc/default/grub
+sudo systemctl reboot
+```
+
+Install Podman with its memory capped, and only the two repositories it needs:
+
+```bash
+sudo systemctl stop oracle-cloud-agent
+sudo systemd-run --unit=podman-install -p MemoryMax=650M -p MemorySwapMax=2G -p Nice=10 -p IOSchedulingClass=idle dnf install -y --disablerepo="*" --enablerepo=ol9_baseos_latest,ol9_appstream --setopt=install_weak_deps=False podman
+```
+
+Join with `ccloud join`, then add `-reserve-mem 200` to the agent's service: the default 512 MB reserve leaves nothing for apps on 1 GB. Oracle's agent (about 200 MB) and PCP (about 100 MB) are disabled on `meshly-amd-2` to make room; `meshly-amd-1` still runs them.
+
+## What must survive
+
+| On the main server | If lost |
+|---|---|
+| Postgres: accounts, organizations, apps, sealed secrets | Everything is gone |
+| `/etc/meshly/meshly.env` | Secrets unreadable, agents can't connect |
+| `/var/lib/meshly-registry` | Apps built from source can't be pulled on new machines until rebuilt |
+| Certificates in `/etc/nginx/meshlycloud/` and `/etc/letsencrypt` | HTTPS down until replaced |
+| VictoriaMetrics and VictoriaLogs data | History only |
+
+**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change.
+
+## Local development
+
+See the README's "Run it locally". `scripts/dev-up.sh` must only ever remove the local machines' containers ([incident](incidents/2026-11-01-dev-script-removed-real-containers.md)). Never commit `dist/`.

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Update the live control plane and downloads (run with sudo from ~ec2-user/cc-upload).
+# Keeps the old binary; puts it back if the new one does not answer.
+set -uo pipefail
+U=/home/ec2-user/cc-upload
+TS=$(date +%Y%m%d-%H%M%S)
+cp /opt/meshly/bin/controlplane /opt/meshly/bin/controlplane.old-$TS
+install -m 755 $U/controlplane /opt/meshly/bin/controlplane
+systemctl restart meshly-cp
+ok=""
+for i in $(seq 15); do
+  sleep 1
+  [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/login)" = 200 ] && { ok=1; break; }
+done
+if [ -z "$ok" ]; then
+  echo "new control plane did not answer: putting the old one back"
+  install -m 755 /opt/meshly/bin/controlplane.old-$TS /opt/meshly/bin/controlplane
+  systemctl restart meshly-cp
+  exit 1
+fi
+install -m 644 $U/Meshly.zip $U/ccloud-linux-amd64 $U/agent-linux-amd64 /opt/meshly/download/
+echo "control plane updated (old binary: controlplane.old-$TS); downloads updated"
+systemctl is-active meshly-cp
+journalctl -u meshly-cp -n 3 --no-pager -o cat
+rm -rf $U
