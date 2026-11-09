@@ -276,6 +276,44 @@ paths:
       tags: [deploy]
       summary: Stop every copy and free the name
       responses: { "200": { description: Removed } }
+  /api/v1/deployments/{name}/config:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    put:
+      tags: [deploy]
+      summary: Change a running app's variables and secrets
+      description: |
+        env and secrets are the whole new set: a secret left out is removed, and
+        one sent with no value keeps its own. Its host can't change unless the
+        value is sent again. New copies start with the new values and the old
+        ones stop once they serve; a failing copy puts everything back
+        (update_error says why). A variable with a build-time name, or rebuild
+        true, builds the commit the app runs first, and nothing changes unless
+        that build succeeds. Only one change at a time: 409 while one is being
+        applied or a build is running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env: { type: object, additionalProperties: { type: string } }
+                secrets: { type: array, items: { type: object, properties: { name: { type: string }, value: { type: string }, host: { type: string }, url_env: { type: string }, url_path: { type: string } } } }
+                rebuild: { type: boolean }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changed: { type: boolean }
+                  rolling: { type: boolean, description: copies are being replaced now }
+                  build: { type: string, description: the build the change is waiting for }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}/secrets/{secret}:
     parameters:
       - { $ref: "#/components/parameters/Name" }
@@ -287,7 +325,7 @@ paths:
         Only a community app's API key (a secret with a host) changes in place: the
         next call through /egress carries the new value, with no restart. A secret
         inside the container (any secret of an organization's app, or one a
-        community app uses itself) changes only with a new deployment: 409.
+        community app uses itself) is changed with PUT .../config instead: 409.
       requestBody:
         required: true
         content:
@@ -859,6 +897,7 @@ components:
         digest: { type: string, description: "done: the image it made" }
         size_mb: { type: integer }
         current: { type: boolean, description: the build the app runs }
+        config_change: { type: boolean, description: queued for a change of variables, made when it succeeds }
         created: { type: integer }
         started: { type: integer }
         finished: { type: integer }
@@ -905,6 +944,7 @@ components:
         started: { type: integer }
         updated: { type: integer }
         digest: { type: string, description: the build it runs }
+        current: { type: boolean, description: it runs the app's target build and variables }
     Deployment:
       type: object
       properties:

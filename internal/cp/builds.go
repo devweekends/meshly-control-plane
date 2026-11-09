@@ -186,7 +186,7 @@ ORDER BY last_seen DESC LIMIT 1`).Scan(&machine) != nil {
 // An app's plain variables go to its build too (NEXT_PUBLIC_… and the like are
 // read while building); its secrets never do, since a build keeps them in the image.
 func (s *Server) desiredBuilds(machineID string) ([]proto.BuildSpec, error) {
-	rows, err := s.db.Query(`SELECT b.id, b.workload_id, b.repo, b.commit_sha, b.folder, b.build_cmd, b.start_cmd, b.salt, w.env
+	rows, err := s.db.Query(`SELECT b.id, b.workload_id, b.repo, b.commit_sha, b.folder, b.build_cmd, b.start_cmd, b.salt, w.env, b.config
 FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = ? AND b.status = 'building' ORDER BY b.started_at`, machineID)
 	if err != nil {
 		return nil, err
@@ -195,8 +195,8 @@ FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = ? AN
 	var out []proto.BuildSpec
 	for rows.Next() {
 		var sp proto.BuildSpec
-		var wid, repo, salt, env string
-		if err := rows.Scan(&sp.ID, &wid, &repo, &sp.Commit, &sp.Folder, &sp.BuildCmd, &sp.StartCmd, &salt, &env); err != nil {
+		var wid, repo, salt, env, config string
+		if err := rows.Scan(&sp.ID, &wid, &repo, &sp.Commit, &sp.Folder, &sp.BuildCmd, &sp.StartCmd, &salt, &env, &config); err != nil {
 			return nil, err
 		}
 		m := githubRepoRe.FindStringSubmatch(repo)
@@ -206,7 +206,15 @@ FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = ? AN
 		sp.Source = "https://codeload.github.com/" + m[1] + "/" + m[2] + "/tar.gz/" + sp.Commit
 		sp.Image = s.registryImage(wid) + ":" + sp.ID
 		sp.Token = s.buildToken(sp.ID, salt)
-		if e := decodeEnv(env); len(e) > 0 {
+		e := decodeEnv(env)
+		if config != "" { // a build for a change of variables is built with the new ones
+			var cfg appConfig
+			if err := json.Unmarshal([]byte(config), &cfg); err != nil {
+				return nil, err
+			}
+			e = cfg.Env
+		}
+		if len(e) > 0 {
 			sp.Env = e
 		}
 		out = append(out, sp)
@@ -263,17 +271,51 @@ FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.id = ? AND b.mach
 // endBuild records a build that failed. An app whose first build failed has
 // nothing to run, so it fails too; one that runs an older build keeps it.
 func endBuild(tx *sql.Tx, id, workloadID, why string, now int64) {
-	tx.Exec(`UPDATE builds SET status = 'failed', error = ?, token_hash = '', finished_at = ? WHERE id = ?`, why, now, id)
+	tx.Exec(`UPDATE workloads SET rollout_error = ?, rollout_error_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM builds WHERE id = ? AND config <> '')`,
+		"its variables did not change because the build failed: "+why, now, workloadID, id)
+	tx.Exec(`UPDATE builds SET status = 'failed', error = ?, token_hash = '', config = '', finished_at = ? WHERE id = ?`, why, now, id)
 	tx.Exec(`UPDATE workloads SET state = 'failed' WHERE id = ? AND state = 'building'`, workloadID)
 }
 
 // rollOutBuilds moves each app to the image its build made.
 func (s *Server) rollOutBuilds(built []builtImage) {
 	for _, b := range built {
-		if _, _, err := s.redeploy(b.workload, b.digest); err != nil {
+		if err := s.rollOutBuild(b); err != nil {
 			log.Printf("builds: rolling out %s: %v", b.build, err)
 		}
 	}
+}
+
+// rollOutBuild moves an app to a finished build, and to the variables and
+// secrets it was built for, if it was built for a change.
+func (s *Server) rollOutBuild(b builtImage) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var raw string
+	if err := tx.QueryRow(`SELECT config FROM builds WHERE id = ? FOR UPDATE`, b.build).Scan(&raw); err != nil {
+		return err
+	}
+	var cfg *appConfig
+	if raw != "" {
+		cfg = &appConfig{}
+		if err := json.Unmarshal([]byte(raw), cfg); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE builds SET config = '' WHERE id = ?`, b.build); err != nil {
+			return err
+		}
+	}
+	if _, _, err := s.redeployTx(tx, b.workload, b.digest, cfg); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.kickAssigner()
+	return nil
 }
 
 // requeueBuilds gives a lost builder's builds to another, inside tx.
@@ -302,22 +344,24 @@ func (s *Server) expireBuilds(now int64) {
 
 // buildView is one build, as an app's owner sees it.
 type buildView struct {
-	ID       string `json:"id"`
-	Commit   string `json:"commit"`
-	Branch   string `json:"branch,omitempty"`
-	Status   string `json:"status"` // queued, building, done, failed
-	Error    string `json:"error,omitempty"`
-	Digest   string `json:"digest,omitempty"`
-	SizeMB   int    `json:"size_mb,omitempty"`
-	Current  bool   `json:"current,omitempty"` // the build the app runs
-	Created  int64  `json:"created"`
-	Started  int64  `json:"started,omitempty"`
-	Finished int64  `json:"finished,omitempty"`
-	Logs     string `json:"logs,omitempty"` // details only: its latest lines
+	ID      string `json:"id"`
+	Commit  string `json:"commit"`
+	Branch  string `json:"branch,omitempty"`
+	Status  string `json:"status"` // queued, building, done, failed
+	Error   string `json:"error,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	SizeMB  int    `json:"size_mb,omitempty"`
+	Current bool   `json:"current,omitempty"` // the build the app runs
+	// ConfigChange: it was queued for a change of variables, made when it succeeds.
+	ConfigChange bool   `json:"config_change,omitempty"`
+	Created      int64  `json:"created"`
+	Started      int64  `json:"started,omitempty"`
+	Finished     int64  `json:"finished,omitempty"`
+	Logs         string `json:"logs,omitempty"` // details only: its latest lines
 }
 
 func (s *Server) buildsOf(rec workloadRec, limit int, where string, args ...any) []buildView {
-	rows, err := s.db.Query(`SELECT id, commit_sha, branch, status, error, digest, size_mb, created_at, started_at, finished_at, output
+	rows, err := s.db.Query(`SELECT id, commit_sha, branch, status, error, digest, size_mb, created_at, started_at, finished_at, output, config <> ''
 FROM builds WHERE workload_id = ?`+where+` ORDER BY created_at DESC LIMIT ?`, append(append([]any{rec.id}, args...), limit)...)
 	if err != nil {
 		return nil
@@ -326,7 +370,7 @@ FROM builds WHERE workload_id = ?`+where+` ORDER BY created_at DESC LIMIT ?`, ap
 	out := []buildView{}
 	for rows.Next() {
 		var b buildView
-		rows.Scan(&b.ID, &b.Commit, &b.Branch, &b.Status, &b.Error, &b.Digest, &b.SizeMB, &b.Created, &b.Started, &b.Finished, &b.Logs)
+		rows.Scan(&b.ID, &b.Commit, &b.Branch, &b.Status, &b.Error, &b.Digest, &b.SizeMB, &b.Created, &b.Started, &b.Finished, &b.Logs, &b.ConfigChange)
 		b.Current = b.Digest != "" && b.Digest == rec.digest
 		out = append(out, b)
 	}

@@ -70,6 +70,7 @@ Date · Status: Fixed | Open
 | [0016](decisions/0016-plan-and-apply.md) | Everything that creates a project goes through one plan | Proposed |
 | [0017](decisions/0017-vps.md) | How a VPS works here | Proposed |
 | [0018](decisions/0018-import-apps-together.md) | Apps imported together are created together | Accepted |
+| [0019](decisions/0019-changing-a-running-apps-variables.md) | Changing a running app's variables | Accepted |
 
 ## Incidents
 

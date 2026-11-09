@@ -318,7 +318,7 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, u accou
 	}
 	switch {
 	case rec.orgID != "" || host == "":
-		fail(w, 409, "this secret is inside the running app: it changes when you deploy the app again")
+		fail(w, 409, "this secret is inside the running app: change it with the app's other variables")
 		return
 	case req.Value == "" || len(req.Value) > maxSecretBytes || strings.ContainsAny(req.Value, "\r\n\x00"):
 		fail(w, 400, fmt.Sprintf("the new value is one line of 1 byte to %d KB", maxSecretBytes>>10))

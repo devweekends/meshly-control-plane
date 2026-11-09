@@ -27,6 +27,8 @@ type workloadRow struct {
 	replicas, retries, cpu, mem               int
 	digest                                    string // the build new copies run ("" = the tag)
 	rolloutAt                                 int64  // a redeploy is replacing copies (rollout.go)
+	configRev                                 int64  // during a redeploy: the change copies should have started with
+	savedConfig                               string // during a redeploy: the variables and secrets to go back to
 }
 
 // candidate is an online machine, seen from one workload.
@@ -74,7 +76,7 @@ func (orgStrategy) Score(w workloadRow, c candidate, peers []candidate, now int6
 // a different provider and network when there is one, on the emptiest machine.
 type standbyStrategy struct{ base Strategy }
 
-func (s standbyStrategy) Name() string { return "standby" }
+func (s standbyStrategy) Name() string                             { return "standby" }
 func (s standbyStrategy) Eligible(w workloadRow, c candidate) bool { return s.base.Eligible(w, c) }
 func (s standbyStrategy) Score(w workloadRow, c candidate, peers []candidate, now int64) float64 {
 	return 100*c.reliability(now) + float64(unitsOf(c.FreeCPUMilli, c.FreeMemMB)) + apart(c, peers, 60, 40)
@@ -244,8 +246,8 @@ FROM instances WHERE workload_id = ? AND state IN `+active, w.id).Scan(&primarie
 // bumps the machine's version, commits and wakes it.
 func addCopy(tx *sql.Tx, w workloadRow, machine, role string, attempt int, now int64) (string, error) {
 	id := newID("i")
-	_, err := tx.Exec(`INSERT INTO instances(id, workload_id, machine_id, role, attempt, state, digest, created_at, updated_at)
-VALUES(?, ?, ?, ?, ?, 'assigned', ?, ?, ?)`, id, w.id, machine, role, attempt, w.digest, now, now)
+	_, err := tx.Exec(`INSERT INTO instances(id, workload_id, machine_id, role, attempt, state, digest, config_rev, created_at, updated_at)
+VALUES(?, ?, ?, ?, ?, 'assigned', ?, (SELECT config_rev FROM workloads WHERE id = ?), ?, ?)`, id, w.id, machine, role, attempt, w.digest, w.id, now, now)
 	return id, err
 }
 

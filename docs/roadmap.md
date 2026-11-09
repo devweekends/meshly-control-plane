@@ -17,7 +17,7 @@ The October brief, item by item:
 | 1. Logs and metrics | Done |
 | 2. Secrets, variables and storage | Secrets done. Storage not started (Phase 5) |
 | 3. Templates | Not started (step 26) |
-| 4. Update and rollback | Partly. Redeploy rolls out one copy at a time and rolls back by itself; a source app can go back to an older build; secrets can be changed. Plain variables, command, port and size cannot be changed after deploy (step 12) |
+| 4. Update and rollback | Partly. Redeploy rolls out one copy at a time and rolls back by itself; a source app can go back to an older build; variables and secrets can be changed while it runs. The command, port and size cannot be changed after deploy (step 12) |
 | 5. Health checks | Partly. A tunnel opens only once the app accepts connections. There is no HTTP health path (step 18) |
 | 6. Terminal access | Not started (step 24) |
 | 7. Custom domains | Not started (step 17) |
@@ -30,7 +30,7 @@ Agreed on 2026-11-09. This order comes first. The phases below stay the full lis
 | # | Step | Detail | Needs |
 |---|---|---|---|
 | 1 | Put the import screen live | Steps 4 to 8 | A GitHub token on the server |
-| 2 | Edit variables after deploy | Step 12 | |
+| 2 | Edit variables after deploy. **Built 2026-11-09** ([0019](decisions/0019-changing-a-running-apps-variables.md)) | Step 12 | |
 | 3 | Connect GitHub: repository list and private repositories | Step 3, [0014](decisions/0014-github-app.md) | The App, registered 2026-11-09 |
 | 4 | The builder starts by itself and stops when idle | Step 9 | Permission for the main server to start and stop that one machine |
 | 5 | Deploy on push, rebuilding only the apps whose folder changed | Step 13 | |
@@ -138,7 +138,7 @@ The screen that knows what is in a repository. Steps 3–6 can start while Phase
 **11. Follow a deploy.** Steps instead of a wall of logs (queued, downloading, installing, building, pushing, starting), with known build errors and runtime faults explained and a suggested fix.
 *Done when:* the failures we have actually hit (a wrong port, a trailing slash, a missing start command) each get the right explanation.
 
-**12. Edit and roll back. Next: import can fill in a wrong value, and today the only fix is deleting the app.** A change replaces the copies one at a time through the existing redeploy. Each new copy is a new container, so it starts with the new values and the agent needs no change. A value baked in at build time rebuilds the same commit first. Changing variables, command, port or size makes a new release. Roll back one resource or a whole batch, for image apps as well as source apps, with a rule for how long images are kept.
+**12. Edit and roll back. Variables and secrets are done (2026-11-09, [0019](decisions/0019-changing-a-running-apps-variables.md)).** Still to do: command, port and size, and rolling back a whole batch. Changing variables, command, port or size makes a new release. Roll back one resource or a whole batch, for image apps as well as source apps, with a rule for how long images are kept.
 *Done when:* a change is rolled out with no failed requests, and a rollback restores the old variables too.
 
 **13. Deploy on push** for the production branch. Rebuild only the resources whose folder changed, and post the status on the commit.

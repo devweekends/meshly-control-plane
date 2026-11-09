@@ -75,6 +75,10 @@ app ──Bearer ccs_…──► https://<cp>/egress/v1/chat ──Bearer sk-�
 
 The control plane checks the stand-in key (signed, and its copy still running), puts the real key in its place, calls that key's one host over HTTPS on a public address only, and streams the answer back. A key may name a variable for the API's address (`OPENAI_BASE_URL`): it is set to `/egress` in the community cloud, so SDKs that read it need no code change. Each copy may make 10 calls a second (`-egress-rate`); calls are counted per key; a key kept in the control plane can be changed in place (`PUT /api/v1/deployments/{name}/secrets/{secret}`), with no restart. Code in `internal/cp/secrets.go` and `internal/cp/egress.go`.
 
+## Changing variables and secrets
+
+An app's Settings tab changes them while it runs (`PUT /api/v1/deployments/{name}/config`). New copies start with the new values, the old ones stop once the new ones serve, and a copy that fails puts the old values back. A value built into the app (`VITE_…`, `NEXT_PUBLIC_…` and the like) builds the commit it already runs first, and nothing changes unless that build succeeds. See [0019](docs/decisions/0019-changing-a-running-apps-variables.md).
+
 ## Redeploy: a new build at the same address
 
 A deploy pins the build the image's tag points to (its digest), and machines run that exact build, so every copy runs the same code. After pushing a new build to the same tag, **Redeploy** on the app's page asks the registry again. A new digest replaces the copies one at a time: a new copy starts, and an old one stops only once the new one serves (Piko spreads visitors over both meanwhile). A tunnel opens only once its app answers on its port.

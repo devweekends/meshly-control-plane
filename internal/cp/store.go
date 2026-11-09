@@ -115,6 +115,14 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAUL
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
 -- source: where an app built from source comes from (JSON, builds.go); '' for an image.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+-- config_rev counts changes to an app's variables and secrets, and each copy
+-- records the one it started with (config.go). rollout_config is what to go
+-- back to if a change fails; builds.config is the change a build makes when it succeeds.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS config_rev BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_config TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS config_rev BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE builds ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT '';
 -- project: the apps imported together from one repository share this label; '' for the others.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS project TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';

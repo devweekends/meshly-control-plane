@@ -387,6 +387,9 @@ var (
 	riskyPublic = regexp.MustCompile(`SECRET|PASSWORD|PRIVATE`)
 )
 
+// BuildTimeName says a variable's name puts it in the app when it is built.
+func BuildTimeName(name string) bool { return publicRe.MatchString(name) }
+
 func secretName(name string) bool {
 	return !notSecretRe.MatchString(name) && secretRe.MatchString(name)
 }

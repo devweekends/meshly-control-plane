@@ -70,6 +70,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/deployments/{name}/logs", s.signedIn(s.handleDeploymentLogs))
 	api("GET /api/v1/deployments/{name}/logs/history", s.signedIn(s.handleDeploymentLogHistory))
 	api("PUT /api/v1/deployments/{name}/secrets/{secret}", s.signedIn(s.handleSetSecret))
+	api("PUT /api/v1/deployments/{name}/config", s.signedIn(s.handleSetConfig))
 	// Community apps' API calls: the real key is added here (egress.go). The app
 	// proves itself with its stand-in token, not a session.
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
@@ -187,6 +188,7 @@ type copyView struct {
 	Started int64  `json:"started,omitempty"`
 	Updated int64  `json:"updated"`
 	Digest  string `json:"digest,omitempty"` // the build it runs
+	Current bool   `json:"current,omitempty"` // it runs the app's target build and variables
 }
 
 // rolloutView is a redeploy under way: copies on the new build that serve
@@ -235,12 +237,13 @@ type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
 	digest, rolloutError, source, project                                               string
 	port, cpu, mem, units, replicas                                                     int
-	created, leaseUntil, digestAt, rolloutAt                                            int64
+	created, leaseUntil, digestAt, rolloutAt, rolloutErrorAt, configRev                 int64
+	configChanging                                                                      bool
 }
 
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
-  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project`
+  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project, w.rollout_error_at, w.config_rev, w.rollout_config <> ''`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -248,7 +251,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging)
 	return w, err
 }
 
@@ -276,14 +279,16 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	if rec.kind == proto.KindService {
 		v.URL = s.appURL(rec.name)
 	}
-	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output
+	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output, i.config_rev
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
 	var lastLogs, lastErr string
 	if err == nil {
 		for rows.Next() {
 			var c copyView
 			var out string
-			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out)
+			var rev int64
+			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out, &rev)
+			c.Current = c.Digest == rec.digest && rev == rec.configRev
 			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
 				lastLogs = out
 			}
@@ -348,16 +353,20 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		wantP, wantS := workloadRow{mode: rec.mode, replicas: rec.replicas}.wants()
 		ro := &rolloutView{Of: wantP + wantS, Since: rec.rolloutAt}
 		for _, c := range v.Copies {
-			if c.Digest == rec.digest && c.State == proto.StateRunning && (c.Tunnel || c.Role == proto.RoleStandby) {
+			if c.Current && c.State == proto.StateRunning && (c.Tunnel || c.Role == proto.RoleStandby) {
 				ro.Done++
 			}
 		}
 		ro.Done = min(ro.Done, ro.Of)
 		v.Rollout = ro
 		if v.Status == "serving" {
-			v.Detail = fmt.Sprintf("updating to the new build: %d of %d copies done", ro.Done, ro.Of)
+			what := "updating to the new build"
+			if rec.configChanging {
+				what = "applying the new variables"
+			}
+			v.Detail = fmt.Sprintf("%s: %d of %d copies done", what, ro.Done, ro.Of)
 		}
-	} else if rec.rolloutError != "" && nowMS()-rec.digestAt < (24*time.Hour).Milliseconds() {
+	} else if rec.rolloutError != "" && nowMS()-max(rec.digestAt, rec.rolloutErrorAt) < (24*time.Hour).Milliseconds() {
 		v.UpdateErr = rec.rolloutError
 		if v.Status == "serving" {
 			v.Detail = "the last redeploy was rolled back, " + rec.rolloutError
