@@ -800,7 +800,7 @@ components:
         updated: { type: integer }
         digest: { type: string, description: the build it runs }
         health: { type: string, enum: [starting, healthy, unhealthy], description: "what its checks say; absent from agents before health checks" }
-        health_error: { type: string, example: "GET /healthz: 500", description: the last failed check }
+        health_error: { type: string, example: "GET /healthz: 500", description: "the last failed check; kept after it recovers, until it has been healthy 10 minutes" }
         restarts: { type: integer, description: restarts for failing its checks (forgotten after 10 minutes healthy) }
     Deployment:
       type: object

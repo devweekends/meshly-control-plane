@@ -57,8 +57,9 @@ Request (`SyncRequest`):
   at or before the newest it has for that copy (`instances.log_at`), so each
   line counts once. While someone follows the app's logs, the agent syncs every 2 s.
 - `health`, `health_error`, `restarts` (services with a `health` check, see
-  Health checks below): starting, healthy or unhealthy; the last failed check;
-  restarts for failing them. A copy the agent gave up on is reported `failed`
+  Health checks below): starting, healthy or unhealthy; the last failed check
+  (kept after it recovers); restarts for failing them. Both are forgotten once
+  the copy has been healthy for 10 minutes. A copy the agent gave up on is reported `failed`
   with `error` "unhealthy: … (after 3 restarts)".
 - `host`: free CPU and memory after the owner's reserve, busy %, totals,
   `hw_cpu_milli`/`hw_mem_mb`, and on Windows the whole computer's numbers.
