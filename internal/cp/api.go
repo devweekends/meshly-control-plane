@@ -367,6 +367,9 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 				}
 			}
 			tx.Exec(`UPDATE instances SET tunnel = ? WHERE id = ?`, rep.Tunnel, rep.ID)
+			if rep.Health != "" { // agents before health checks send none: keep ''
+				tx.Exec(`UPDATE instances SET health = ?, health_error = ?, restarts = ? WHERE id = ?`, rep.Health, rep.HealthError, rep.Restarts, rep.ID)
+			}
 			if rep.Tunnel && role == proto.RolePrimary {
 				// A copy that took over is now reachable: the failover is complete.
 				tx.Exec(`UPDATE failovers SET serving_at = ? WHERE to_instance = ? AND serving_at = 0`, now, rep.ID)
@@ -387,6 +390,9 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 		case proto.StateFailed:
 			tx.Exec(`UPDATE instances SET state = 'failed', tunnel = FALSE, error = ?, output = ?, updated_at = ?, `+endInstance+` WHERE id = ?`,
 				rep.Error, tail, now, now, rep.ID)
+			if rep.Health != "" {
+				tx.Exec(`UPDATE instances SET health = ?, health_error = ?, restarts = ? WHERE id = ?`, rep.Health, rep.HealthError, rep.Restarts, rep.ID)
+			}
 			// One failure may be the machine's fault: try another machine. Failing on
 			// several machines, or again and again, means the build itself is broken.
 			// Only failures of the build the workload runs now count, since it became
@@ -565,6 +571,14 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	if err := validEnv(req.Env); err != nil {
 		return proto.WorkloadView{}, 400, err
 	}
+	health := ""
+	if req.Kind == proto.KindService {
+		hc, err := checkHealth(req.Health)
+		if err != nil {
+			return proto.WorkloadView{}, 400, err
+		}
+		health = encodeHealth(hc)
+	}
 	secrets, err := s.checkSecrets(spec.Secrets, req.Env)
 	if err != nil {
 		return proto.WorkloadView{}, 400, err
@@ -631,10 +645,10 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
-  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at,source)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
+  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at,source,health)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
 		req.CPUMilli, req.MemMB, spec.Units, spec.Size, req.Mode, req.Replicas, req.Retries,
-		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, now, digest, now, encodeSource(src))
+		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, now, digest, now, encodeSource(src), health)
 	if err != nil {
 		if isUnique(err) {
 			return proto.WorkloadView{}, 409, errors.New("that name is taken: pick another")
@@ -668,10 +682,15 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, 
 func (s *Server) workloadView(name string) (proto.WorkloadView, error) {
 	var v proto.WorkloadView
 	var cmd, env string
-	err := s.db.QueryRow(`SELECT id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,mode,replicas,retries,owner,state FROM workloads WHERE name = ?`, name).
-		Scan(&v.ID, &v.Name, &v.Kind, &v.Image, &v.Port, &cmd, &env, &v.CPUMilli, &v.MemMB, &v.Mode, &v.Replicas, &v.Retries, &v.Owner, &v.State)
+	var health string
+	err := s.db.QueryRow(`SELECT id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,mode,replicas,retries,owner,state,health FROM workloads WHERE name = ?`, name).
+		Scan(&v.ID, &v.Name, &v.Kind, &v.Image, &v.Port, &cmd, &env, &v.CPUMilli, &v.MemMB, &v.Mode, &v.Replicas, &v.Retries, &v.Owner, &v.State, &health)
 	if err != nil {
 		return v, err
+	}
+	if v.Kind == proto.KindService {
+		hc := decodeHealth(health)
+		v.Health = &hc
 	}
 	v.Cmd = decodeCmd(cmd)
 	if e := decodeEnv(env); len(e) > 0 {
@@ -680,7 +699,7 @@ func (s *Server) workloadView(name string) (proto.WorkloadView, error) {
 	if v.Kind == proto.KindService {
 		v.URL = s.appURL(v.Name)
 	}
-	rows, err := s.db.Query(`SELECT i.id, COALESCE(m.name, i.machine_id), i.attempt, i.state, i.exit_code, i.output, i.error, i.updated_at
+	rows, err := s.db.Query(`SELECT i.id, COALESCE(m.name, i.machine_id), i.attempt, i.state, i.exit_code, i.output, i.error, i.updated_at, i.health, i.restarts
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at`, v.ID)
 	if err != nil {
 		return v, err
@@ -690,7 +709,7 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 	for rows.Next() {
 		var i proto.InstanceView
 		var code sql.NullInt64
-		rows.Scan(&i.ID, &i.Machine, &i.Attempt, &i.State, &code, &i.Output, &i.Error, &i.Updated)
+		rows.Scan(&i.ID, &i.Machine, &i.Attempt, &i.State, &code, &i.Output, &i.Error, &i.Updated, &i.Health, &i.Restarts)
 		if code.Valid {
 			c := int(code.Int64)
 			i.ExitCode = &c

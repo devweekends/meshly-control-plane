@@ -35,6 +35,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Builds from source: GitHub repository → builder machine (Dockerfile, or Railpack) → registry → redeploy; builder role, history, rollback to a build | `internal/cp/builds.go`, `internal/agent/builder.go` |
 | Redeploy: a new build replaces the copies one at a time, at the same address, rolled back if it fails | `internal/cp/rollout.go` |
 | Health: offline 30 s, lost 2 min, Piko tunnel status (down in ~15 s), lease ends | `internal/cp/liveness.go` |
+| App health checks: each copy (standbys too) checked by its agent over HTTP (a path answers 2xx/3xx) or TCP; visitors only after a pass; restarted after N failures in a row, moved after 3 restarts | `internal/agent/health.go`, `internal/cp/health.go` |
 | Leases, the per-minute credit meter (community only), usage | `internal/cp/leases.go` |
 | Metrics ingest: VictoriaMetrics, SQLite fallback | `internal/cp/metrics_vm.go`, `internal/cp/metrics.go` |
 | Logs: each copy's latest lines (Postgres, the live view), every line (VictoriaLogs, the searchable history) | `internal/cp/logs.go` |

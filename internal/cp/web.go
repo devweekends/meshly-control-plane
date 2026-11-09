@@ -184,6 +184,11 @@ type copyView struct {
 	Started int64  `json:"started,omitempty"`
 	Updated int64  `json:"updated"`
 	Digest  string `json:"digest,omitempty"` // the build it runs
+	// Its health checks (health.go): starting, healthy or unhealthy; the last
+	// failure; restarts for failing them. Empty from agents before health checks.
+	Health      string `json:"health,omitempty"`
+	HealthError string `json:"health_error,omitempty"`
+	Restarts    int    `json:"restarts,omitempty"`
 }
 
 // rolloutView is a redeploy under way: copies on the new build that serve
@@ -225,18 +230,19 @@ type deploymentView struct {
 	UpdateErr  string            `json:"update_error,omitempty"` // why the last redeploy was rolled back (for a day)
 	Source     *buildSource      `json:"source,omitempty"`       // built from source: where from
 	Build      *buildView        `json:"build,omitempty"`        // built from source: its newest build
+	Health     *proto.HealthCheck `json:"health,omitempty"`      // how its copies are checked
 }
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
-	digest, rolloutError, source                                                        string
+	digest, rolloutError, source, health                                                string
 	port, cpu, mem, units, replicas                                                     int
 	created, leaseUntil, digestAt, rolloutAt                                            int64
 }
 
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
-  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source`
+  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.health`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -244,7 +250,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.health)
 	return w, err
 }
 
@@ -271,15 +277,19 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	}
 	if rec.kind == proto.KindService {
 		v.URL = s.appURL(rec.name)
+		hc := decodeHealth(rec.health)
+		v.Health = &hc
 	}
-	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output
+	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output,
+  i.health, i.health_error, i.restarts
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
 	var lastLogs, lastErr string
 	if err == nil {
 		for rows.Next() {
 			var c copyView
 			var out string
-			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out)
+			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out,
+				&c.Health, &c.HealthError, &c.Restarts)
 			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
 				lastLogs = out
 			}
@@ -290,7 +300,8 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 		rows.Close()
 	}
-	var serving, starting, answering, live int
+	var serving, starting, answering, live, unhealthy int
+	unhealthyErr := ""
 	recentFail := false
 	for _, c := range v.Copies {
 		switch c.State {
@@ -300,7 +311,13 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 				serving++
 			} else if c.Role == proto.RolePrimary {
 				starting++
-				answering++ // running: its tunnel opens once the app answers on its port
+				answering++ // running: its tunnel opens once the app passes its health check
+			}
+			if c.Health == proto.HealthUnhealthy || (c.Health == proto.HealthStarting && c.Restarts > 0) {
+				unhealthy++
+				if unhealthyErr == "" {
+					unhealthyErr = c.HealthError
+				}
 			}
 		case proto.StateAssigned, proto.StateStarting:
 			live++
@@ -331,8 +348,13 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		v.Status = "done"
 	case serving > 0:
 		v.Status = "serving"
+		if unhealthy > 0 {
+			v.Detail = fmt.Sprintf("%d copy failing its health check (%s): restarting it", unhealthy, unhealthyErr)
+		}
+	case starting > 0 && answering == starting && unhealthy > 0:
+		v.Status, v.Detail = "starting", "failing its health check ("+unhealthyErr+"): restarting it"
 	case starting > 0 && answering == starting && rec.port > 0:
-		v.Status, v.Detail = "starting", fmt.Sprintf("started: waiting for the app to answer on port %d", rec.port)
+		v.Status, v.Detail = "starting", "started: waiting for it to pass its health check ("+healthWhat(v.Health, rec.port)+")"
 	case starting > 0:
 		v.Status, v.Detail = "starting", "downloading the image and starting it"
 	case recentFail:
@@ -459,6 +481,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 		Env          map[string]string `json:"env"`
 		Secrets      []secretInput     `json:"secrets"`
 		LeaseMinutes int               `json:"lease_minutes"`
+		Health       *proto.HealthCheck `json:"health"` // nil: a TCP check of the port with the defaults
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -500,7 +523,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	}
 	_, code, err := s.createWorkload(workloadSpec{
 		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
-			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
+			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email, Health: req.Health},
 		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets, Source: req.Source})
 	if err != nil {
 		fail(w, code, err.Error())

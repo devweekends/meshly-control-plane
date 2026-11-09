@@ -65,7 +65,52 @@ type InstanceReport struct {
 	Tunnel   bool   `json:"tunnel,omitempty"` // its Piko tunnel is connected: visitors reach it
 	// Lines are what the copy wrote since the last sync that got an answer, oldest first.
 	Lines []LogLine `json:"lines,omitempty"`
+	// Health is what the agent's checks say about a running service copy:
+	// starting (no check passed yet), healthy or unhealthy. Empty from agents
+	// that predate health checks.
+	Health      string `json:"health,omitempty"`
+	HealthError string `json:"health_error,omitempty"` // the last failed check, e.g. "GET /healthz: 500"
+	Restarts    int    `json:"restarts,omitempty"`     // times the agent restarted it for failing its checks
 }
+
+// Health states of a running copy.
+const (
+	HealthStarting  = "starting"
+	HealthHealthy   = "healthy"
+	HealthUnhealthy = "unhealthy"
+)
+
+// Health check types.
+const (
+	CheckHTTP = "http" // GET Path: any 2xx or 3xx answer passes
+	CheckTCP  = "tcp"  // the port accepts a connection and keeps it open
+)
+
+// HealthCheck is how the agent decides that a service copy works, not only
+// runs. A copy gets visitors (its tunnel opens) only after a check passed.
+// Failures in a row past Failures mean unhealthy: the copy stops getting
+// visitors and is restarted; failing again after MaxRestarts restarts, it is
+// reported failed, and the control plane moves it to another machine.
+type HealthCheck struct {
+	Type      string `json:"type"`                 // http or tcp
+	Path      string `json:"path,omitempty"`       // http only, e.g. /healthz
+	IntervalS int    `json:"interval_s,omitempty"` // seconds between checks
+	TimeoutS  int    `json:"timeout_s,omitempty"`  // one check's limit
+	Failures  int    `json:"failures,omitempty"`   // failed checks in a row that make it unhealthy
+	GraceS    int    `json:"grace_s,omitempty"`    // after a start or restart, failures don't count for this long
+}
+
+// Defaults and limits of a health check. The control plane fills the defaults
+// in, so the agent always sees a complete check.
+const (
+	HealthIntervalS    = 10
+	HealthTimeoutS     = 2
+	HealthFailures     = 3
+	HealthGraceS       = 60
+	HealthMaxRestarts  = 3 // restarts before the copy is reported failed
+	HealthMaxIntervalS = 300
+	HealthMaxGraceS    = 1800
+)
 
 // LogLine is one line of a copy's output (stdout and stderr), with the time its
 // container runtime stamped on it.
@@ -210,6 +255,9 @@ type InstanceSpec struct {
 	Env  map[string]string `json:"env,omitempty"` // passed to the container with --env-file
 	// FollowLogs: someone is watching this app's logs, so send them every few seconds.
 	FollowLogs bool `json:"follow_logs,omitempty"`
+	// Health is how a service's copy is checked. Nil (control planes before
+	// health checks): its port is checked once, before its tunnel opens.
+	Health *HealthCheck `json:"health,omitempty"`
 }
 
 // SyncResponse always carries the machine's full desired state.
@@ -251,6 +299,9 @@ type WorkloadRequest struct {
 	// (Replicas copies all serving). Empty means spot.
 	Mode string            `json:"mode,omitempty"`
 	Env  map[string]string `json:"env,omitempty"`
+	// Health is how a service is checked; nil means a TCP check of its port
+	// with the defaults.
+	Health *HealthCheck `json:"health,omitempty"`
 }
 
 // Deployment modes.
@@ -286,6 +337,8 @@ type InstanceView struct {
 	Output   string `json:"output,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Updated  int64  `json:"updated"`
+	Health   string `json:"health,omitempty"`
+	Restarts int    `json:"restarts,omitempty"`
 }
 
 type WorkloadView struct {
