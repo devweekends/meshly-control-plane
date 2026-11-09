@@ -31,7 +31,7 @@ Agreed on 2026-11-09. This order comes first. The phases below stay the full lis
 |---|---|---|---|
 | 1 | Put the import screen live | Steps 4 to 8 | A GitHub token on the server |
 | 2 | Edit variables after deploy. **Built 2026-11-09** ([0019](decisions/0019-changing-a-running-apps-variables.md)) | Step 12 | |
-| 3 | Connect GitHub: repository list and private repositories | Step 3, [0014](decisions/0014-github-app.md) | The App, registered 2026-11-09 |
+| 3 | Connect GitHub: repository list and private repositories. **Built 2026-11-09, not yet tried against the real GitHub** ([0014](decisions/0014-github-app.md)) | Step 3 | The App's four values on the server |
 | 4 | The builder starts by itself and stops when idle | Step 9 | Permission for the main server to start and stop that one machine |
 | 5 | Deploy on push, rebuilding only the apps whose folder changed | Step 13 | |
 | 6 | Follow a deploy, and a page for the whole project | Step 11 | |
@@ -90,7 +90,7 @@ Everything later sits on these, and they only get harder to change once real use
 
 The screen that knows what is in a repository. Steps 3–6 can start while Phase 1 is under way: they only produce plans.
 
-**3. GitHub App** ([0014](decisions/0014-github-app.md)). Connect GitHub, choose repositories, link the installation to the right account, receive signed webhooks, issue short-lived tokens.
+**3. GitHub App. Built 2026-11-09, checked against a fake GitHub only** ([0014](decisions/0014-github-app.md)). Connect GitHub, choose repositories, link the installation to the right account, receive signed webhooks, issue short-lived tokens.
 *Done when:* a user connects GitHub and sees their repositories, private ones included; a forged installation id is refused.
 
 **4. Repository reader. Done for public repositories (2026-11-09).** One tree call and small file reads, kept by commit.

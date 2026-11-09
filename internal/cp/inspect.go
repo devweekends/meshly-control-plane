@@ -101,6 +101,7 @@ type inspectView struct {
 	Branch  string `json:"branch"` // the branch that was read
 	Commit  string `json:"commit"`
 	Project string `json:"project"` // a name to start from
+	Private bool   `json:"private,omitempty"`
 	*detect.Result
 }
 
@@ -119,14 +120,30 @@ func (s *Server) handleInspectRepository(w http.ResponseWriter, r *http.Request,
 		fail(w, 429, "you have looked at many repositories just now: wait a minute and try again")
 		return
 	}
-	if s.github.low() {
+	ctx, cancel := context.WithTimeout(r.Context(), inspectTime+5*time.Second)
+	defer cancel()
+	// This comes first: what was found in a private repository is kept by
+	// commit, and only someone who can read it may get there.
+	private, err := s.privateRepo(ctx, u.ID, owner, repo)
+	if err != nil {
+		fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defaultBranchOf, commitOf, repoOf := s.defaultBranchOf, s.commitOf, s.repoOf
+	if private != nil {
+		g, err := s.app.repoClient(ctx, owner, repo)
+		if err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		defaultBranchOf = func(context.Context, string, string) (string, error) { return private.DefaultBranch, nil }
+		commitOf, repoOf = g.commit, g.open
+	} else if s.github.low() {
 		fail(w, 429, "GitHub is limiting requests right now: try again in a few minutes")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), inspectTime+5*time.Second)
-	defer cancel()
 	// Asked even when a branch is given: this also turns away private repositories.
-	branch, err := s.defaultBranchOf(ctx, owner, repo)
+	branch, err := defaultBranchOf(ctx, owner, repo)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -134,14 +151,14 @@ func (s *Server) handleInspectRepository(w http.ResponseWriter, r *http.Request,
 	if src.Branch != "" {
 		branch = src.Branch
 	}
-	commit, err := s.commitOf(ctx, owner, repo, branch)
+	commit, err := commitOf(ctx, owner, repo, branch)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
 	key := strings.ToLower(owner+"/"+repo) + "@" + commit + "#" + strconv.Itoa(detect.RulesVersion)
 	res, err := s.inspect.get(ctx, key, func(ctx context.Context) (*detect.Result, error) {
-		files, err := s.repoOf(ctx, owner, repo, commit)
+		files, err := repoOf(ctx, owner, repo, commit)
 		if err != nil {
 			return nil, err
 		}
@@ -166,5 +183,5 @@ func (s *Server) handleInspectRepository(w http.ResponseWriter, r *http.Request,
 		fail(w, 502, err.Error())
 		return
 	}
-	writeJSON(w, 200, inspectView{Repo: src.Repo, Owner: owner, Name: repo, Branch: branch, Commit: commit, Project: detect.ProjectName(repo), Result: res})
+	writeJSON(w, 200, inspectView{Repo: src.Repo, Owner: owner, Name: repo, Branch: branch, Commit: commit, Project: detect.ProjectName(repo), Private: private != nil, Result: res})
 }

@@ -26,13 +26,28 @@ What matters is whether someone has connected GitHub, not how they logged in. A 
 
 | | Not connected | Connected |
 |---|---|---|
-| We read with | The server's token (`GITHUB_TOKEN`), public repositories only | Their installation of the App |
-| Allowance | 5,000 requests an hour, shared | At least 5,000 an hour each |
+| We read with | The server's token (`GITHUB_TOKEN`), public repositories only | Private repositories: their installation of the App. Public ones: the server's token, since a look takes about three requests |
+| Allowance | 5,000 requests an hour, shared | At least 5,000 an hour each, for private repositories |
 | They get | Public repositories, by pasting the URL | Their repository list, private repositories, deploy on push |
 
-"Connect GitHub" is on the import page and works for email accounts. The App asks for the user's authorization during installation, so GitHub confirms who installed it before the installation is linked to their account. The server's token also keeps redeploys working for apps deployed before their owners connected.
+"Connect GitHub" is on the import page and works for email accounts. The server's token also keeps redeploys working for apps deployed before their owners connected.
 
-For a build, the control plane exchanges the App's private key for a 1-hour token narrowed to that one repository, read-only. Only the builder gets it, never a community machine.
+### How it works (built 2026-11-09)
+
+- **Connecting** is GitHub's sign-in flow with a signed `state` tied to the signed-in person, and PKCE. Someone can't send you a link that connects their GitHub to your account.
+- **The end of an install** brings a `code` with no `state` of ours, because GitHub adds that step itself. That code could be anyone's, so we drop it and run the checked flow, which GitHub answers without asking again.
+- **We store only their token**, sealed like a secret, and renew it when it ends (8 hours). A refresh token works once, so the row stays locked while it is spent.
+- **Someone connects once.** A refresh token lasts six months and spending one brings a new one, so a background job replaces any within 30 days of ending. A connection ends only if they disconnect or take back the permission on GitHub. The App's own access to a repository doesn't depend on any of this: it lasts until the App is uninstalled.
+- **We never store who can read what.** Their repositories, and whether they can read one, are GitHub's answer to their own token at that moment (`/user/installations`, `/user/installations/{id}/repositories`, `/repos/{owner}/{repo}`). The `installation_id` in the redirect is never used, so forging it does nothing.
+- **Their token, not the App's, decides what they see,** because an installation can have collaborators and organization members who may read only some of its repositories. The App's own token would show them all.
+- **Reading a private repository** uses a token made with the App's private key for that one repository, read-only, for an hour, held only in memory.
+- **A builder gets no token at all**, only a link to one commit's archive that lasts 5 minutes. No agent change was needed.
+- **A request can't claim a repository is private.** A source marked private is read with the App, which reaches everything it is installed on, so the server sets that mark itself after asking GitHub.
+- **Building new code from a private repository needs someone who can still read it.** Rebuilding the commit an app already runs, for a change of variables, doesn't: it exposes nothing new.
+
+The App's client ID identifies it when signing, so its numeric App ID isn't needed. See [operations](../operations.md#github-app) for its four values.
+
+Checked with Go tests against a fake GitHub, including forged links, someone else's sign-in, a claimed private repository, a revoked permission and an uninstalled App. Not yet checked against the real GitHub.
 
 It can be installed only on our own account until the [Phase 0](../roadmap.md#phase-0-safe-for-strangers) fixes are done, then made public under Advanced in its settings. Previews will need permission to comment on pull requests and set commit statuses, which every installation has to approve.
 
@@ -44,7 +59,9 @@ Least privilege, short-lived tokens, a limit that grows with users, a repository
 
 - The App's private key can mint tokens for every installation, so it needs the same care as `SECRETS_KEY`.
 - Every webhook's signature must be checked (`X-Hub-Signature-256`).
-- The `installation_id` in the redirect can be forged, so GitHub must confirm who the user is before an installation is linked to their account.
-- Results of looking at a repository are saved by commit and shown to whoever asks. For private code, access has to be checked first.
+- Results of looking at a repository are saved by commit and shown to whoever asks. For private code, access is checked first, on every look.
+- Reading a private repository takes one API request per file, because the public file host doesn't serve them.
+- People's GitHub tokens are stored, sealed. They can do no more than the App can, which is read code in the repositories it was given.
+- Public repositories still use the server's shared token, even for people who have connected.
 - An app on the community cloud runs on someone else's machine, and its owner can read the code in the image. Private repositories deployed there need the same warning as secrets.
 - The App has to be registered by a person, and needs a public webhook address.

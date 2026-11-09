@@ -68,6 +68,9 @@ type Config struct {
 	SecretsKey    string        // 32 bytes in base64 that encrypt apps' secrets; empty = no secrets
 	EgressRate    float64       // API calls a second each copy of a community app may make through /egress
 	GitHubToken   string        // optional; raises what the control plane may ask GitHub (github.go)
+	// The GitHub App (githubapp.go): all four, or none and connecting GitHub is off.
+	GitHubClientID, GitHubClientSecret, GitHubWebhookSecret string
+	GitHubAppKey                                            string // its private key (.pem) in base64
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
@@ -95,6 +98,9 @@ type Server struct {
 	buildKey []byte // makes builds' registry tokens
 	github   *githubClient
 	inspect  *inspector
+	app      *githubApp // connecting GitHub (githubapp.go); nil: off
+	// githubLimit keeps one person from asking for their repositories non-stop.
+	githubLimit *egressLimiter
 	// defaultBranchOf and repoOf read a repository before it is built
 	// (inspect.go); tests put fakes here.
 	defaultBranchOf func(ctx context.Context, owner, repo string) (string, error)
@@ -151,10 +157,15 @@ func New(cfg Config) (*Server, error) {
 		log.Print("no GitHub token (-github-token): 60 API requests an hour, shared by every deploy and import")
 	}
 	gh := newGitHub(cfg.GitHubToken)
+	app, err := newGitHubApp(cfg, vault)
+	if err != nil {
+		log.Printf("connecting GitHub is off: %v", err) // nothing else needs it
+	}
 	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
-		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open}, nil
+		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
+		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}}}, nil
 }
 
 func (s *Server) Close() {
@@ -182,6 +193,7 @@ func (s *Server) Run() error {
 	go s.livenessLoop()
 	go s.meterLoop()
 	go s.platformMetricsLoop()
+	go s.renewLoop()
 	log.Printf("control plane listening on %s (%s)", s.cfg.Addr, network)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.Serve(ln)

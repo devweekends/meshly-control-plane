@@ -44,6 +44,30 @@ sudo bash -c 'read -rsp "GitHub token: " t; echo; echo "GITHUB_TOKEN=$t" >> /etc
 sudo systemctl restart meshly-cp
 ```
 
+## GitHub App
+
+This lets people connect GitHub and deploy private repositories. Without it, public repositories work as before. It takes four values from the App's settings on GitHub: the client ID, a client secret, the private key (`.pem`) and the webhook secret. The webhook secret must be the one saved there.
+
+On the main server, this asks for each one without showing it:
+
+```bash
+sudo bash -c 'read -rp "Client ID: " id; read -rsp "Client secret: " sec; echo; read -rsp "Webhook secret: " hook; echo; echo "Paste the whole private key, then press Enter and Ctrl-D:"; stty -echo; key=$(base64 -w0); stty echo; { echo "GITHUB_CLIENT_ID=$id"; echo "GITHUB_CLIENT_SECRET=$sec"; echo "GITHUB_WEBHOOK_SECRET=$hook"; echo "GITHUB_APP_KEY=$key"; } >> /etc/meshly/meshly.env'
+```
+
+```bash
+sudo systemctl restart meshly-cp
+```
+
+If a value is wrong the rest of the platform still runs, and the log says why connecting GitHub is off:
+
+```bash
+sudo journalctl -u meshly-cp -n 50 --no-pager | grep -i "github"
+```
+
+The private key can make tokens for every installation, so it needs the same care as `SECRETS_KEY`. The App is limited to our own account until the [Phase 0](roadmap.md#phase-0-safe-for-strangers) fixes are done.
+
+nginx allows request bodies of 2 MB on the dashboard's address, and the control plane reads webhooks up to that size. Deploy on push will need more for very large pushes.
+
 ## Addresses
 
 | Name | What |

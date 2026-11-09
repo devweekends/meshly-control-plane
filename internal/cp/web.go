@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,12 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/deployments", s.signedIn(s.handleCreateDeployment))
 	api("GET /api/v1/repositories/inspect", s.signedIn(s.handleInspectRepository))
 	api("POST /api/v1/imports", s.signedIn(s.handleImport))
+	// Connecting GitHub
+	api("GET /api/v1/github/connect", s.handleGitHubConnect)
+	api("GET /api/v1/github/callback", s.handleGitHubCallback)
+	api("POST /api/v1/github/webhook", s.handleGitHubWebhook)
+	api("GET /api/v1/github/repositories", s.signedIn(s.handleGitHubRepositories))
+	api("DELETE /api/v1/github", s.signedIn(s.handleGitHubDisconnect))
 	api("GET /api/v1/deployments/{name}", s.signedIn(s.handleGetDeployment))
 	api("DELETE /api/v1/deployments/{name}", s.signedIn(s.handleDeleteDeployment))
 	api("POST /api/v1/deployments/{name}/redeploy", s.signedIn(s.handleRedeploy))
@@ -147,7 +154,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
 	}
 	writeJSON(w, 200, map[string]any{"user": u, "credits": s.creditsOf(u.ID), "app_url": s.cfg.AppURL,
 		"public_url": s.publicURL(), "downloads": avail, "sizes": sizesView(), "custom_size": customLimits(),
-		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}, "builds": s.buildsOn()})
+		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}, "builds": s.buildsOn(), "github": s.app != nil})
 }
 
 // downloadPath is a file this control plane hands out, if it has it.
@@ -464,7 +471,7 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	org := s.scopeOf(r, u).target(u)
-	spec, code, err := s.appSpec(&req, u, org)
+	spec, code, err := s.appSpec(r.Context(), &req, u, org)
 	if err == nil {
 		_, code, err = s.createWorkload(spec)
 	}
@@ -519,7 +526,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, u account)
 			fail(w, 400, "every app in a project comes from a repository")
 			return
 		}
-		spec, code, err := s.appSpec(a, u, org)
+		spec, code, err := s.appSpec(r.Context(), a, u, org)
 		if err != nil {
 			fail(w, code, a.Name+": "+err.Error())
 			return
@@ -563,7 +570,7 @@ type appRequest struct {
 }
 
 // appSpec checks an app request and turns it into a workload to create.
-func (s *Server) appSpec(req *appRequest, u account, org string) (workloadSpec, int, error) {
+func (s *Server) appSpec(ctx context.Context, req *appRequest, u account, org string) (workloadSpec, int, error) {
 	req.Name, req.Image = strings.ToLower(strings.TrimSpace(req.Name)), strings.TrimSpace(req.Image)
 	if req.Size == "" {
 		req.Size = "small"
@@ -585,6 +592,11 @@ func (s *Server) appSpec(req *appRequest, u account, org string) (workloadSpec, 
 			float64(customMinCPU)/1000, customMaxCPU/1000, customMinMem, customMaxMem/1024)
 	case req.LeaseMinutes < 0 || req.LeaseMinutes > 7*24*60:
 		return none, 400, errors.New("a lease is 1 minute to 7 days")
+	}
+	if req.Source != nil {
+		if code, err := s.checkSource(ctx, req.Source, u); err != nil {
+			return none, code, err
+		}
 	}
 	var leaseUntil int64
 	if req.LeaseMinutes > 0 {

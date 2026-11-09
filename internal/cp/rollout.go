@@ -341,7 +341,7 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, u accoun
 		return
 	}
 	if rec.source != "" { // built from source: build the branch's newest commit, rolled out when done
-		id, code, err := s.rebuild(r.Context(), rec, u.ID)
+		id, code, err := s.rebuild(r.Context(), rec, u)
 		if err != nil {
 			fail(w, code, err.Error())
 			return

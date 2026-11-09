@@ -212,12 +212,79 @@ paths:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Deployment" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/github/connect:
+    get:
+      tags: [deploy]
+      summary: Open in the browser to connect GitHub; sends the person to GitHub and back to the callback
+      responses:
+        "302": { description: To GitHub, to /login, or back to the import page with ?github=off }
+  /api/v1/github/callback:
+    get:
+      tags: [deploy]
+      summary: Where GitHub sends people back
+      description: >-
+        Needs the state /github/connect made for the signed-in person. Ends on the import page with ?github=connected,
+        denied, expired, failed or off, or on GitHub to install the App if they have no installation. A request with no
+        state starts /github/connect again, since the code it carries could be anyone's. installation_id is ignored.
+      responses:
+        "302": { description: See above }
+  /api/v1/github/webhook:
+    post:
+      tags: [deploy]
+      summary: What changed on GitHub, signed with the webhook secret (X-Hub-Signature-256)
+      responses:
+        "202": { description: Accepted. Pushes are not acted on yet }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/github/repositories:
+    get:
+      tags: [deploy]
+      summary: The signed-in person's GitHub accounts and the repositories they can read, most recently pushed first
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean, description: this server has the GitHub App set up }
+                  connected: { type: boolean }
+                  login: { type: string }
+                  install_url: { type: string, description: where to install the App or change which repositories it reads }
+                  accounts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        login: { type: string }
+                        settings_url: { type: string }
+                  repositories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        full_name: { type: string }
+                        private: { type: boolean }
+                        default_branch: { type: string }
+                        pushed: { type: integer, description: last push, in milliseconds }
+                        url: { type: string }
+                        account: { type: integer }
+                  truncated: { type: boolean, description: some repositories were not listed }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/github:
+    delete:
+      tags: [deploy]
+      summary: Forget the signed-in person's GitHub; the App stays installed on GitHub
+      responses:
+        "200": { description: "{connected: false}" }
   /api/v1/repositories/inspect:
     get:
       tags: [deploy]
-      summary: The apps in a public GitHub repository, found by reading it; nothing is built or run
+      summary: The apps in a GitHub repository, found by reading it; nothing is built or run
       description: >-
-        Results are kept by commit. Variables come back by name only, never with a value. partial means some source
+        A private repository needs a connected GitHub account that can read it; private is then true. Results are kept by commit, and access is checked before they are shown. Variables come back by name only, never with a value. partial means some source
         files could not be read in time, so variables and warnings may be missing.
       parameters:
         - { name: repo, in: query, required: true, schema: { type: string }, example: "https://github.com/owner/app" }
@@ -886,6 +953,7 @@ components:
         folder: { type: string, description: "the app's folder, for a repository holding several", example: apps/web }
         build_cmd: { type: string, description: "Railpack only: instead of the build command it works out" }
         start_cmd: { type: string, description: "Railpack only: instead of the start command it works out" }
+        private: { type: boolean, readOnly: true, description: "read through the GitHub App; set by the server, ignored in a request" }
     Build:
       type: object
       properties:

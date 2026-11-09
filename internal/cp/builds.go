@@ -39,13 +39,14 @@ const (
 	sourcePort     = 8080             // apps built from source listen on $PORT, 8080 unless set
 )
 
-// buildSource is where an app's code comes from: a public GitHub repository, for now.
+// buildSource is where an app's code comes from: a GitHub repository.
 type buildSource struct {
 	Repo     string `json:"repo"`             // https://github.com/<owner>/<repo>
 	Branch   string `json:"branch,omitempty"` // empty: the repository's default branch
 	Folder   string `json:"folder,omitempty"` // the app's folder, for repositories holding several
 	BuildCmd string `json:"build_cmd,omitempty"`
 	StartCmd string `json:"start_cmd,omitempty"`
+	Private  bool   `json:"private,omitempty"` // read with the GitHub App; set by checkSource, never by a request
 }
 
 var (
@@ -63,7 +64,7 @@ func (src *buildSource) check() (owner, repo string, err error) {
 	m := githubRepoRe.FindStringSubmatch(src.Repo)
 	switch {
 	case m == nil || m[1] == "." || m[1] == ".." || m[2] == "." || m[2] == "..":
-		return "", "", errors.New("the repository must be a public GitHub one, e.g. https://github.com/owner/app")
+		return "", "", errors.New("the repository must be on GitHub, e.g. https://github.com/owner/app")
 	case src.Branch != "" && (!branchRe.MatchString(src.Branch) || strings.Contains(src.Branch, "..")):
 		return "", "", errors.New("that is not a branch name")
 	case src.Folder != "" && (!folderRe.MatchString(src.Folder) || strings.Contains(src.Folder, "..")):
@@ -103,6 +104,16 @@ func (s *Server) sourceCommit(ctx context.Context, src *buildSource) (string, er
 	ref := src.Branch
 	if ref == "" {
 		ref = "HEAD"
+	}
+	if src.Private {
+		if s.app == nil {
+			return "", errNotInstalled
+		}
+		g, err := s.app.repoClient(ctx, owner, repo)
+		if err != nil {
+			return "", err
+		}
+		return g.commit(ctx, owner, repo, ref)
 	}
 	return s.commitOf(ctx, owner, repo, ref)
 }
@@ -186,17 +197,18 @@ ORDER BY last_seen DESC LIMIT 1`).Scan(&machine) != nil {
 // An app's plain variables go to its build too (NEXT_PUBLIC_… and the like are
 // read while building); its secrets never do, since a build keeps them in the image.
 func (s *Server) desiredBuilds(machineID string) ([]proto.BuildSpec, error) {
-	rows, err := s.db.Query(`SELECT b.id, b.workload_id, b.repo, b.commit_sha, b.folder, b.build_cmd, b.start_cmd, b.salt, w.env, b.config
+	rows, err := s.db.Query(`SELECT b.id, b.workload_id, b.repo, b.commit_sha, b.folder, b.build_cmd, b.start_cmd, b.salt, w.env, b.config, w.source
 FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = ? AND b.status = 'building' ORDER BY b.started_at`, machineID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []proto.BuildSpec
+	private := map[string]privateBuild{}
 	for rows.Next() {
 		var sp proto.BuildSpec
-		var wid, repo, salt, env, config string
-		if err := rows.Scan(&sp.ID, &wid, &repo, &sp.Commit, &sp.Folder, &sp.BuildCmd, &sp.StartCmd, &salt, &env, &config); err != nil {
+		var wid, repo, salt, env, config, source string
+		if err := rows.Scan(&sp.ID, &wid, &repo, &sp.Commit, &sp.Folder, &sp.BuildCmd, &sp.StartCmd, &salt, &env, &config, &source); err != nil {
 			return nil, err
 		}
 		m := githubRepoRe.FindStringSubmatch(repo)
@@ -204,6 +216,9 @@ FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = ? AN
 			continue
 		}
 		sp.Source = "https://codeload.github.com/" + m[1] + "/" + m[2] + "/tar.gz/" + sp.Commit
+		if src := decodeSource(source); src != nil && src.Private {
+			private[sp.ID] = privateBuild{workload: wid, owner: m[1], repo: m[2]}
+		}
 		sp.Image = s.registryImage(wid) + ":" + sp.ID
 		sp.Token = s.buildToken(sp.ID, salt)
 		e := decodeEnv(env)
@@ -219,7 +234,61 @@ FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = ? AN
 		}
 		out = append(out, sp)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return s.linkPrivateSources(out, private, machineID), nil
+}
+
+// privateBuild is a build whose source only the GitHub App can reach.
+type privateBuild struct{ workload, owner, repo string }
+
+// linkPrivateSources gives each private build a short-lived link to its commit,
+// so a builder never holds a token. A build GitHub won't give a link for has
+// failed if the App lost the repository. Otherwise it waits for the next sync:
+// leaving it out is safe, because it can't have started without a link.
+func (s *Server) linkPrivateSources(specs []proto.BuildSpec, private map[string]privateBuild, machineID string) []proto.BuildSpec {
+	if len(private) == 0 {
+		return specs
+	}
+	out := make([]proto.BuildSpec, 0, len(specs))
+	for _, sp := range specs {
+		b, ok := private[sp.ID]
+		if !ok {
+			out = append(out, sp)
+			continue
+		}
+		var link string
+		err := errNotInstalled
+		if s.app != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), githubCallTime)
+			link, err = s.app.sourceLink(ctx, sp.ID+"/"+machineID, b.owner, b.repo, sp.Commit)
+			cancel()
+		}
+		switch {
+		case err == nil:
+			sp.Source = link
+			out = append(out, sp)
+		case errors.Is(err, errNotInstalled):
+			s.failBuild(sp.ID, b.workload, err.Error())
+		default:
+			log.Printf("builds: %s waits for GitHub: %v", sp.ID, err)
+		}
+	}
+	return out
+}
+
+func (s *Server) failBuild(id, workloadID, why string) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	endBuild(tx, id, workloadID, why, nowMS())
+	if tx.Commit() == nil {
+		log.Printf("builds: %s failed: %s", id, why)
+	}
 }
 
 // builtImage is a build that finished well: its app moves to digest.
@@ -439,7 +508,7 @@ func (s *Server) handleDeployBuild(w http.ResponseWriter, r *http.Request, u acc
 
 // rebuild queues a build of an app's source at its branch's newest commit. A
 // build already waiting or running is returned instead of a second one.
-func (s *Server) rebuild(ctx context.Context, rec workloadRec, by string) (string, int, error) {
+func (s *Server) rebuild(ctx context.Context, rec workloadRec, u account) (string, int, error) {
 	src := decodeSource(rec.source)
 	if src == nil {
 		return "", 400, errors.New("this app runs an image, not source code")
@@ -448,16 +517,16 @@ func (s *Server) rebuild(ctx context.Context, rec workloadRec, by string) (strin
 	if s.db.QueryRow(`SELECT id FROM builds WHERE workload_id = ? AND status IN ('queued','building') LIMIT 1`, rec.id).Scan(&id) == nil {
 		return id, 200, nil
 	}
-	commit, err := s.sourceCommit(ctx, src)
+	commit, err := s.newestCommit(ctx, src, u)
 	if err != nil {
-		return "", http.StatusBadGateway, err
+		return "", sourceErrorCode(err), err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", 500, err
 	}
 	defer tx.Rollback()
-	if id, err = queueBuild(tx, rec.id, src, commit, by); err != nil {
+	if id, err = queueBuild(tx, rec.id, src, commit, u.ID); err != nil {
 		return "", 500, err
 	}
 	// An app whose last build failed and has nothing to run waits for this one.

@@ -30,11 +30,13 @@ const (
 
 type githubClient struct {
 	token     string
+	api       string       // GitHub's API
+	viaAPI    bool         // a private repository: its files come through the API, not the public raw host
 	remaining atomic.Int64 // API requests left this hour, as GitHub last said; -1: not known yet
 }
 
 func newGitHub(token string) *githubClient {
-	g := &githubClient{token: token}
+	g := &githubClient{token: token, api: githubAPI}
 	g.remaining.Store(-1)
 	return g
 }
@@ -76,8 +78,8 @@ func githubError(status int) error {
 	return fmt.Errorf("GitHub answered %d", status)
 }
 
-func githubRepoURL(owner, repo string) string {
-	return "https://api.github.com/repos/" + owner + "/" + repo
+func (g *githubClient) repoURL(owner, repo string) string {
+	return g.api + "/repos/" + owner + "/" + repo
 }
 
 // commit asks GitHub which commit ref (a branch, or HEAD for the default one)
@@ -85,7 +87,7 @@ func githubRepoURL(owner, repo string) string {
 func (g *githubClient) commit(ctx context.Context, owner, repo, ref string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, commitCheckTime)
 	defer cancel()
-	resp, err := g.get(ctx, githubRepoURL(owner, repo)+"/commits/"+ref, "application/vnd.github.sha")
+	resp, err := g.get(ctx, g.repoURL(owner, repo)+"/commits/"+ref, "application/vnd.github.sha")
 	if err != nil {
 		return "", err
 	}
@@ -102,7 +104,7 @@ func (g *githubClient) commit(ctx context.Context, owner, repo, ref string) (str
 // refused here as if it did not exist: a token that happens to reach it must
 // not let everyone on the platform look inside.
 func (g *githubClient) defaultBranch(ctx context.Context, owner, repo string) (string, error) {
-	resp, err := g.get(ctx, githubRepoURL(owner, repo), "application/vnd.github+json")
+	resp, err := g.get(ctx, g.repoURL(owner, repo), "application/vnd.github+json")
 	if err != nil {
 		return "", err
 	}
@@ -134,7 +136,7 @@ type githubRepo struct {
 // open lists a commit's files with one API request; the files themselves come
 // from raw.githubusercontent.com, outside the API's allowance.
 func (g *githubClient) open(ctx context.Context, owner, repo, commit string) (detect.Repo, error) {
-	resp, err := g.get(ctx, githubRepoURL(owner, repo)+"/git/trees/"+commit+"?recursive=1", "application/vnd.github+json")
+	resp, err := g.get(ctx, g.repoURL(owner, repo)+"/git/trees/"+commit+"?recursive=1", "application/vnd.github+json")
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +172,11 @@ func (r *githubRepo) Read(ctx context.Context, path string) ([]byte, error) {
 	for i, p := range parts {
 		parts[i] = url.PathEscape(p)
 	}
-	resp, err := r.g.get(ctx, "https://raw.githubusercontent.com/"+r.owner+"/"+r.repo+"/"+r.commit+"/"+strings.Join(parts, "/"), "*/*")
+	file, accept := "https://raw.githubusercontent.com/"+r.owner+"/"+r.repo+"/"+r.commit+"/"+strings.Join(parts, "/"), "*/*"
+	if r.g.viaAPI {
+		file, accept = r.g.repoURL(r.owner, r.repo)+"/contents/"+strings.Join(parts, "/")+"?ref="+r.commit, "application/vnd.github.raw+json"
+	}
+	resp, err := r.g.get(ctx, file, accept)
 	if err != nil {
 		return nil, err
 	}

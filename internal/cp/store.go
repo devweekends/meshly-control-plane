@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   client TEXT NOT NULL DEFAULT 'web', expires_at BIGINT NOT NULL);
+-- A person's GitHub tokens, sealed (githubapp.go). What they may read is asked of GitHub each time.
+CREATE TABLE IF NOT EXISTS github_connections(
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, github_id BIGINT NOT NULL, login TEXT NOT NULL,
+  token TEXT NOT NULL, refresh TEXT NOT NULL DEFAULT '', token_expires BIGINT NOT NULL DEFAULT 0,
+  refresh_expires BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS github_connections_github ON github_connections(github_id);
 CREATE TABLE IF NOT EXISTS capacity(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_id TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
   machine_id TEXT, cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL,
