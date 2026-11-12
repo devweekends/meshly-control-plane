@@ -43,7 +43,8 @@ answers early when it changes. Every request is also the machine's heartbeat.
 Request (`SyncRequest`):
 
 - `have_version`: the desired-state version the agent runs.
-- `instances[]`: `{id, state, exit_code?, output?, error?, tunnel, lines?}`, with
+- `instances[]`: `{id, state, exit_code?, output?, error?, tunnel, lines?, health?,
+  health_error?, restarts?}`, with
   state one of starting, running, exited, failed, evicted; `tunnel` says its Piko
   tunnel is connected; `output` is the last 200 lines (16 KB) of a copy that
   ended (agents built before `lines` also sent it for running services every 30 s).
@@ -55,6 +56,11 @@ Request (`SyncRequest`):
   the container's last lines after a restart: the control plane drops every line
   at or before the newest it has for that copy (`instances.log_at`), so each
   line counts once. While someone follows the app's logs, the agent syncs every 2 s.
+- `health`, `health_error`, `restarts` (services with a `health` check, see
+  Health checks below): starting, healthy or unhealthy; the last failed check
+  (kept after it recovers); restarts for failing them. Both are forgotten once
+  the copy has been healthy for 10 minutes. A copy the agent gave up on is reported `failed`
+  with `error` "unhealthy: … (after 3 restarts)".
 - `host`: free CPU and memory after the owner's reserve, busy %, totals,
   `hw_cpu_milli`/`hw_mem_mb`, and on Windows the whole computer's numbers.
 - `offer_cpu_milli`, `offer_mem_mb`: the owner's current offer.
@@ -74,13 +80,16 @@ Answer (`SyncResponse`), always the full desired state:
 
 - `version`
 - `instances[]`: `{id, workload, kind, image, cmd, port, cpu_milli, mem_mb, attempt,
-  endpoint, owner, role, env, follow_logs}`
+  endpoint, owner, role, env, follow_logs, health}`
   - `image`: pinned to a build when the control plane could ask its registry,
     as the full name at a digest (`docker.io/alice/api@sha256:…`), so every
     copy runs the same build and an old one on disk is never reused; otherwise
     the name as deployed. During a redeploy a machine's old and new copies of
     one app carry different digests.
   - `role`: `primary` serves (tunnel open) or `standby` (running warm, no tunnel).
+  - `health` (services): `{type, path?, interval_s, timeout_s, failures, grace_s}`,
+    always complete. Absent from control planes before health checks: the agent
+    then checks the port once, before the tunnel opens.
   - `env`: written to a 0600 file, passed with `--env-file`, and deleted once the
     container is created. It holds the app's plain variables and its secrets as its
     cloud allows: an organization's server gets every real value; a community
@@ -103,6 +112,35 @@ Also in the answer, when the control plane builds from source:
   `build` with `token`, and deletes the folder and the local image. A build that
   leaves the list is stopped. Builds time out after 15 minutes.
 
+## Health checks
+
+The agent checks every running service copy that has a `health` check, primary
+and standby alike, on the host port its container publishes (127.0.0.1), each
+copy in its own goroutine so a slow app delays no other:
+
+- `http`: `GET path`, no redirects followed, no keep-alive; 2xx or 3xx passes;
+  another status, no answer within `timeout_s`, or a refused connection fails.
+- `tcp`: the port accepts a connection **and keeps it open** for 300 ms (or
+  sends something). Connecting alone is not enough: Docker's port proxy accepts
+  every connection on the host and closes it at once when nothing listens in
+  the container.
+
+| Status | Means | Tunnel |
+|---|---|---|
+| starting | no check passed since it started or restarted | closed |
+| healthy | the last check passed | open (primary) |
+| unhealthy | `failures` checks in a row failed | closed |
+
+Before a copy's first pass, failures inside `grace_s` don't count (it is still
+loading; it is checked every second then, so its tunnel opens soon after it is
+ready). Unhealthy: the agent restarts its container (`restart -t 2`: same
+container, port and environment) and the checks start over; after 3 restarts,
+still unhealthy, it reports the copy `failed`, and the control plane treats it
+like any failed copy: another machine (not this one for 10 minutes), a standby
+promoted first, the app given up after failing on 2 machines or 3 times. A copy
+healthy for 10 minutes has its restarts forgotten. A redeploy's new copy that
+never passes keeps its tunnel closed, so the redeploy rolls back.
+
 ## Image registry: `/v2/` (HTTP Basic)
 
 Images built from source live in the control plane's registry, one repository
@@ -124,9 +162,9 @@ The agent opens one tunnel per primary copy with Piko's Go library
 (`github.com/andydunstall/piko/client`, v0.10.1): a WebSocket to
 `<tunnel_url>/piko/v1/upstream/<app>` carrying visitors' requests, forwarded to
 the container's port on 127.0.0.1. A tunnel opens only once the app accepts
-connections on that port (checked every second until it does), so visitors are
-never sent to a copy still starting; `tunnel: true` in the report therefore
-means the copy serves.
+connections on that port, or, with a health check, once the check passes (see
+Health checks), so visitors are never sent to a copy still starting or
+failing; `tunnel: true` in the report therefore means the copy serves.
 
 Piko checks a tunnel's token only when it connects, and closes the connection
 when the token expires, so a tunnel is renewed before then: when its token has

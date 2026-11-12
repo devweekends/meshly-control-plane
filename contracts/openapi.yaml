@@ -1045,6 +1045,23 @@ components:
         env: { type: object, additionalProperties: { type: string }, description: "passed to the container with --env-file" }
         secrets: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/SecretRequest" } }
         lease_minutes: { type: integer, description: "organization apps: stop when the lease ends (0 = no end)" }
+        health: { $ref: "#/components/schemas/HealthCheck" }
+    HealthCheck:
+      type: object
+      description: |
+        How each copy is checked while it runs (warm standbys too). A copy gets
+        visitors only after a check passes. `failures` failed checks in a row
+        make it unhealthy: it loses its tunnel and is restarted; still failing
+        after 3 restarts, it is reported failed and moves to another machine (a
+        standby is promoted first). Absent: a TCP check of the port with the
+        defaults. Answers always carry the complete check, defaults filled in.
+      properties:
+        type: { type: string, enum: [tcp, http], default: tcp, description: "tcp: the port accepts a connection and keeps it open; http: GET path answers 2xx or 3xx" }
+        path: { type: string, default: /, example: /healthz, description: "http only: starts with /, no spaces" }
+        interval_s: { type: integer, minimum: 1, maximum: 300, default: 10 }
+        timeout_s: { type: integer, minimum: 1, default: 2, description: at most interval_s }
+        failures: { type: integer, minimum: 1, maximum: 10, default: 3, description: failed checks in a row that make a copy unhealthy }
+        grace_s: { type: integer, minimum: 0, maximum: 1800, default: 60, description: "after a start or restart, failures don't count for this long (until the first pass); 0 = the default" }
     Source:
       type: object
       description: A public GitHub repository. Built with its Dockerfile if it has one, otherwise with Railpack.
@@ -1114,6 +1131,9 @@ components:
         started: { type: integer }
         updated: { type: integer }
         digest: { type: string, description: the build it runs }
+        health: { type: string, enum: [starting, healthy, unhealthy], description: "what its checks say; absent from agents before health checks" }
+        health_error: { type: string, example: "GET /healthz: 500", description: "the last failed check; kept after it recovers, until it has been healthy 10 minutes" }
+        restarts: { type: integer, description: restarts for failing its checks (forgotten after 10 minutes healthy) }
         current: { type: boolean, description: it runs the app's target build and variables }
     Deployment:
       type: object
@@ -1155,6 +1175,7 @@ components:
             of: { type: integer, description: copies the app wants }
             since: { type: integer }
         update_error: { type: string, description: why the last redeploy was rolled back (shown for a day) }
+        health: { $ref: "#/components/schemas/HealthCheck" }
     JobSettings:
       type: object
       properties:

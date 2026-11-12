@@ -132,6 +132,13 @@ ALTER TABLE builds ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT '';
 -- project: the apps imported together from one repository share this label; '' for the others.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS project TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
+-- Health checks (health.go): workloads.health is the app's check (JSON; '' =
+-- the default TCP check); each copy's latest result, last failure and restarts
+-- come from its agent.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS health TEXT NOT NULL DEFAULT '';
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS health TEXT NOT NULL DEFAULT '';
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS health_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
 -- Organizations (orgs.go): each person who brings servers has their own
 -- server key (users.server_key), and the servers that join with it are theirs.
 -- maintainer_code is the invite link for those people, invite_code the one for

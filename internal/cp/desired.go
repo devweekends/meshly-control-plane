@@ -19,7 +19,7 @@ func bumpVersion(tx *sql.Tx, machineID string) error {
 func (s *Server) desiredInstances(machineID string) ([]proto.InstanceSpec, error) {
 	rows, err := s.db.Query(`
 SELECT i.id, w.id, COALESCE(w.org_id, ''), w.name, w.kind, w.image, i.digest, w.cmd, w.env, w.port, w.cpu_milli, w.mem_mb, i.attempt,
-  w.created_by, i.role, w.logs_until > ?, w.source != ''
+  w.created_by, i.role, w.logs_until > ?, w.source != '', w.health
 FROM instances i
 JOIN workloads w ON w.id = i.workload_id
 WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS(), machineID)
@@ -30,10 +30,10 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS()
 	var clouds [][2]string // each copy's workload and organization, for its secrets
 	for rows.Next() {
 		var sp proto.InstanceSpec
-		var workload, org, image, digest, cmd, env string
+		var workload, org, image, digest, cmd, env, health string
 		var fromSource bool
 		if err := rows.Scan(&sp.ID, &workload, &org, &sp.Workload, &sp.Kind, &image, &digest, &cmd, &env, &sp.Port, &sp.CPUMilli, &sp.MemMB,
-			&sp.Attempt, &sp.Owner, &sp.Role, &sp.FollowLogs, &fromSource); err != nil {
+			&sp.Attempt, &sp.Owner, &sp.Role, &sp.FollowLogs, &fromSource, &health); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -48,6 +48,8 @@ WHERE i.machine_id = ? AND i.state IN `+active+` ORDER BY i.created_at`, nowMS()
 		}
 		if sp.Kind == proto.KindService {
 			sp.Endpoint = sp.Workload
+			hc := decodeHealth(health) // apps from before health checks: the default TCP check
+			sp.Health = &hc
 		}
 		out = append(out, sp)
 		clouds = append(clouds, [2]string{workload, org})

@@ -205,7 +205,12 @@ type copyView struct {
 	Started int64  `json:"started,omitempty"`
 	Updated int64  `json:"updated"`
 	Digest  string `json:"digest,omitempty"` // the build it runs
-	Current bool   `json:"current,omitempty"` // it runs the app's target build and variables
+	// Its health checks (health.go): starting, healthy or unhealthy; the last
+	// failure; restarts for failing them. Empty from agents before health checks.
+	Health      string `json:"health,omitempty"`
+	HealthError string `json:"health_error,omitempty"`
+	Restarts    int    `json:"restarts,omitempty"`
+	Current     bool   `json:"current,omitempty"` // it runs the app's target build and variables
 }
 
 // rolloutView is a redeploy under way: copies on the new build that serve
@@ -217,50 +222,52 @@ type rolloutView struct {
 }
 
 type deploymentView struct {
-	Name       string            `json:"name"`
-	Kind       string            `json:"kind"`
-	Image      string            `json:"image"`
-	Port       int               `json:"port,omitempty"`
-	Size       string            `json:"size,omitempty"`
-	Units      int               `json:"units"`
-	CPUMilli   int               `json:"cpu_milli"`
-	MemMB      int               `json:"mem_mb"`
-	Mode       string            `json:"mode"`
-	Replicas   int               `json:"replicas"`
-	Env        map[string]string `json:"env,omitempty"`
-	Secrets    []secretView      `json:"secrets,omitempty"` // names and where they are: never values
-	URL        string            `json:"url,omitempty"`
-	Status     string            `json:"status"` // building, serving, starting, waiting, retrying, failed, expired, done
-	Detail     string            `json:"detail,omitempty"`
-	Owner      string            `json:"owner,omitempty"`
-	OrgID      string            `json:"org_id,omitempty"`
-	OrgName    string            `json:"org_name,omitempty"`
-	Created    int64             `json:"created"`
-	LeaseUntil int64             `json:"lease_until,omitempty"`
-	Credits    float64           `json:"credits"` // spent on it so far
-	Copies     []copyView        `json:"copies"`
-	Logs       string            `json:"logs,omitempty"` // details only
-	Failovers  []failoverView    `json:"failovers,omitempty"`
-	Digest     string            `json:"digest,omitempty"`       // the build every copy should run; empty: never pinned
-	DigestAt   int64             `json:"digest_at,omitempty"`    // when it became that build
-	Rollout    *rolloutView      `json:"rollout,omitempty"`      // a redeploy under way
-	UpdateErr  string            `json:"update_error,omitempty"` // why the last redeploy was rolled back (for a day)
-	Source     *buildSource      `json:"source,omitempty"`       // built from source: where from
-	Project    string            `json:"project,omitempty"`      // imported together with others: their shared label
-	Build      *buildView        `json:"build,omitempty"`        // built from source: its newest build
+	Name       string             `json:"name"`
+	Kind       string             `json:"kind"`
+	Image      string             `json:"image"`
+	Port       int                `json:"port,omitempty"`
+	Size       string             `json:"size,omitempty"`
+	Units      int                `json:"units"`
+	CPUMilli   int                `json:"cpu_milli"`
+	MemMB      int                `json:"mem_mb"`
+	Mode       string             `json:"mode"`
+	Replicas   int                `json:"replicas"`
+	Env        map[string]string  `json:"env,omitempty"`
+	Secrets    []secretView       `json:"secrets,omitempty"` // names and where they are: never values
+	URL        string             `json:"url,omitempty"`
+	Status     string             `json:"status"` // building, serving, starting, waiting, retrying, failed, expired, done
+	Detail     string             `json:"detail,omitempty"`
+	Owner      string             `json:"owner,omitempty"`
+	OrgID      string             `json:"org_id,omitempty"`
+	OrgName    string             `json:"org_name,omitempty"`
+	Created    int64              `json:"created"`
+	LeaseUntil int64              `json:"lease_until,omitempty"`
+	Credits    float64            `json:"credits"` // spent on it so far
+	Copies     []copyView         `json:"copies"`
+	Logs       string             `json:"logs,omitempty"` // details only
+	Failovers  []failoverView     `json:"failovers,omitempty"`
+	Digest     string             `json:"digest,omitempty"`       // the build every copy should run; empty: never pinned
+	DigestAt   int64              `json:"digest_at,omitempty"`    // when it became that build
+	Rollout    *rolloutView       `json:"rollout,omitempty"`      // a redeploy under way
+	UpdateErr  string             `json:"update_error,omitempty"` // why the last redeploy was rolled back (for a day)
+	Source     *buildSource       `json:"source,omitempty"`       // built from source: where from
+	Project    string             `json:"project,omitempty"`      // imported together with others: their shared label
+	Build      *buildView         `json:"build,omitempty"`        // built from source: its newest build
+	Health     *proto.HealthCheck `json:"health,omitempty"`       // how its copies are checked
 }
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
-	digest, rolloutError, source, project                                               string
-	port, cpu, mem, units, replicas                                                     int
-	created, leaseUntil, digestAt, rolloutAt, rolloutErrorAt, configRev                 int64
-	configChanging                                                                      bool
+	digest, rolloutError, source, project, health                                        string
+	port, cpu, mem, units, replicas                                                      int
+	created, leaseUntil, digestAt, rolloutAt, rolloutErrorAt, configRev                  int64
+	configChanging                                                                       bool
 }
 
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
-  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project, w.rollout_error_at, w.config_rev, w.rollout_config <> ''`
+  w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project, w.rollout_error_at, w.config_rev, w.rollout_config <> '',
+  w.health`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -268,7 +275,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging, &w.health)
 	return w, err
 }
 
@@ -295,8 +302,11 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 	}
 	if rec.kind == proto.KindService {
 		v.URL = s.appURL(rec.name)
+		hc := decodeHealth(rec.health)
+		v.Health = &hc
 	}
-	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output, i.config_rev
+	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output, i.config_rev,
+  i.health, i.health_error, i.restarts
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
 	var lastLogs, lastErr string
 	if err == nil {
@@ -304,7 +314,8 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 			var c copyView
 			var out string
 			var rev int64
-			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out, &rev)
+			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out, &rev,
+				&c.Health, &c.HealthError, &c.Restarts)
 			c.Current = c.Digest == rec.digest && rev == rec.configRev
 			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
 				lastLogs = out
@@ -316,7 +327,8 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 		rows.Close()
 	}
-	var serving, starting, answering, live int
+	var serving, starting, answering, live, unhealthy int
+	unhealthyErr := ""
 	recentFail := false
 	for _, c := range v.Copies {
 		switch c.State {
@@ -326,7 +338,13 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 				serving++
 			} else if c.Role == proto.RolePrimary {
 				starting++
-				answering++ // running: its tunnel opens once the app answers on its port
+				answering++ // running: its tunnel opens once the app passes its health check
+			}
+			if c.Health == proto.HealthUnhealthy || (c.Health == proto.HealthStarting && c.Restarts > 0) {
+				unhealthy++
+				if unhealthyErr == "" {
+					unhealthyErr = c.HealthError
+				}
 			}
 		case proto.StateAssigned, proto.StateStarting:
 			live++
@@ -357,8 +375,13 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		v.Status = "done"
 	case serving > 0:
 		v.Status = "serving"
+		if unhealthy > 0 {
+			v.Detail = fmt.Sprintf("%d copy failing its health check (%s): restarting it", unhealthy, unhealthyErr)
+		}
+	case starting > 0 && answering == starting && unhealthy > 0:
+		v.Status, v.Detail = "starting", "failing its health check ("+unhealthyErr+"): restarting it"
 	case starting > 0 && answering == starting && rec.port > 0:
-		v.Status, v.Detail = "starting", fmt.Sprintf("started: waiting for the app to answer on port %d", rec.port)
+		v.Status, v.Detail = "starting", "started: waiting for it to pass its health check ("+healthWhat(v.Health, rec.port)+")"
 	case starting > 0:
 		v.Status, v.Detail = "starting", "downloading the image and starting it"
 	case recentFail:
@@ -566,18 +589,19 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, u account)
 
 // appRequest is one app to deploy.
 type appRequest struct {
-	Name         string            `json:"name"`
-	Image        string            `json:"image"`
-	Source       *buildSource      `json:"source"` // instead of an image: build it from this repository
-	Port         int               `json:"port"`
-	Size         string            `json:"size"`
-	CPUMilli     int               `json:"cpu_milli"` // custom size only
-	MemMB        int               `json:"mem_mb"`    // custom size only
-	Mode         string            `json:"mode"`
-	Replicas     int               `json:"replicas"`
-	Env          map[string]string `json:"env"`
-	Secrets      []secretInput     `json:"secrets"`
-	LeaseMinutes int               `json:"lease_minutes"`
+	Name         string             `json:"name"`
+	Image        string             `json:"image"`
+	Source       *buildSource       `json:"source"` // instead of an image: build it from this repository
+	Port         int                `json:"port"`
+	Size         string             `json:"size"`
+	CPUMilli     int                `json:"cpu_milli"` // custom size only
+	MemMB        int                `json:"mem_mb"`    // custom size only
+	Mode         string             `json:"mode"`
+	Replicas     int                `json:"replicas"`
+	Env          map[string]string  `json:"env"`
+	Secrets      []secretInput      `json:"secrets"`
+	LeaseMinutes int                `json:"lease_minutes"`
+	Health       *proto.HealthCheck `json:"health"` // nil: a TCP check of the port with the defaults
 }
 
 // appSpec checks an app request and turns it into a workload to create.
@@ -618,7 +642,7 @@ func (s *Server) appSpec(ctx context.Context, req *appRequest, u account, org st
 	}
 	return workloadSpec{
 		WorkloadRequest: proto.WorkloadRequest{Name: req.Name, Kind: proto.KindService, Image: req.Image, Port: req.Port,
-			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email},
+			CPUMilli: cpu, MemMB: mem, Mode: req.Mode, Replicas: req.Replicas, Env: req.Env, Owner: u.Email, Health: req.Health},
 		CreatedBy: u.ID, Size: req.Size, OrgID: org, LeaseUntil: leaseUntil, Secrets: req.Secrets, Source: req.Source}, 200, nil
 }
 
@@ -772,15 +796,15 @@ func (s *Server) handleMachineMetrics(w http.ResponseWriter, r *http.Request, u 
 // --- failovers
 
 type failoverView struct {
-	App         string `json:"app"`
-	FromMachine string `json:"from_machine"`
-	ToMachine   string `json:"to_machine,omitempty"`
-	How         string `json:"how,omitempty"` // standby promoted, new copy
-	Reason      string `json:"reason"`
-	DownAt      int64  `json:"down_at"`
-	DetectedAt  int64  `json:"detected_at"`
-	ServingAt   int64  `json:"serving_at,omitempty"` // 0 while not yet serving again
-	Seconds     float64 `json:"seconds,omitempty"`   // down to serving again
+	App         string  `json:"app"`
+	FromMachine string  `json:"from_machine"`
+	ToMachine   string  `json:"to_machine,omitempty"`
+	How         string  `json:"how,omitempty"` // standby promoted, new copy
+	Reason      string  `json:"reason"`
+	DownAt      int64   `json:"down_at"`
+	DetectedAt  int64   `json:"detected_at"`
+	ServingAt   int64   `json:"serving_at,omitempty"` // 0 while not yet serving again
+	Seconds     float64 `json:"seconds,omitempty"`    // down to serving again
 }
 
 func (s *Server) failoversOf(where string, args ...any) []failoverView {
