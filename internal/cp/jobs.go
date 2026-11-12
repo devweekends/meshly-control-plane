@@ -280,7 +280,8 @@ WHERE w.job_id <> '' AND w.state IN `+runActive+` AND w.run_max_ms > 0
 	}
 	rows.Close()
 	for _, l := range ls {
-		note := fmt.Sprintf("ran longer than its limit of %s", time.Duration(l.max)*time.Millisecond)
+		mins := l.max / time.Minute.Milliseconds()
+		note := fmt.Sprintf("ran longer than its limit of %d minute%s", mins, map[bool]string{true: "", false: "s"}[mins == 1])
 		tx, err := s.db.Begin()
 		if err != nil {
 			return

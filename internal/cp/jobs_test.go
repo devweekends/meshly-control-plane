@@ -229,7 +229,7 @@ func TestJobRetriesAndTimeLimit(t *testing.T) {
 	}
 	s.endLongRuns(nowMS() + 61_000)
 	alice.do("GET", "/api/v1/jobs/flaky/runs/"+r.Name, nil, &r)
-	if r.State != runTimedOut || r.Note != "ran longer than its limit of 1m0s" {
+	if r.State != runTimedOut || r.Note != "ran longer than its limit of 1 minute" {
 		t.Fatalf("past its limit: %+v", r)
 	}
 	if d, _ := m.sync(proto.SyncRequest{}); len(d.Instances) != 0 {
