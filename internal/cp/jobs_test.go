@@ -204,6 +204,11 @@ func TestJobRetriesAndTimeLimit(t *testing.T) {
 	alice.do("POST", "/api/v1/jobs/flaky/runs", nil, &r)
 	s.assignOnce()
 	_, sp := placed(t, r.Name, m)
+	// Placed but not running yet: still waiting, not a retry.
+	alice.do("GET", "/api/v1/jobs/flaky/runs/"+r.Name, nil, &r)
+	if r.State != runQueued || r.Attempts != 1 {
+		t.Fatalf("first attempt placed: %+v", r)
+	}
 	m.sync(exited(sp.ID, 1, "boom\n"))
 	alice.do("GET", "/api/v1/jobs/flaky/runs/"+r.Name, nil, &r)
 	if r.State != "retrying" {

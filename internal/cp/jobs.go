@@ -490,6 +490,7 @@ func (s *Server) runs(where string, args ...any) []runView {
   COALESCE((SELECT MIN(i.started_at) FROM instances i WHERE i.workload_id = w.id AND i.started_at > 0), 0),
   COALESCE((SELECT MAX(GREATEST(i.ended_at, i.updated_at)) FROM instances i WHERE i.workload_id = w.id), 0),
   (SELECT COUNT(*) FROM instances i WHERE i.workload_id = w.id),
+  (SELECT COUNT(*) FROM instances i WHERE i.workload_id = w.id AND i.state NOT IN `+active+`),
   (SELECT i.exit_code FROM instances i WHERE i.workload_id = w.id ORDER BY i.created_at DESC LIMIT 1),
   COALESCE((SELECT COALESCE(m.name, i.machine_id) FROM instances i LEFT JOIN machines m ON m.id = i.machine_id
     WHERE i.workload_id = w.id ORDER BY i.created_at DESC LIMIT 1), ''),
@@ -507,7 +508,8 @@ FROM workloads w WHERE w.job_id <> ''`+where, args...)
 		var id string
 		var code sql.NullInt64
 		var mc int64
-		rows.Scan(&id, &r.Name, &r.Trigger, &r.State, &r.Note, &r.Due, &r.Created, &r.Started, &r.Ended, &r.Attempts, &code, &r.Machine, &mc)
+		var ended int
+		rows.Scan(&id, &r.Name, &r.Trigger, &r.State, &r.Note, &r.Due, &r.Created, &r.Started, &r.Ended, &r.Attempts, &ended, &code, &r.Machine, &mc)
 		if code.Valid {
 			c := int(code.Int64)
 			r.ExitCode = &c
@@ -518,7 +520,7 @@ FROM workloads w WHERE w.job_id <> ''`+where, args...)
 			r.Ended = r.Created
 		case r.State == runQueued || r.State == runRunning:
 			r.Ended = 0
-			if r.State == runQueued && r.Attempts > 0 {
+			if r.State == runQueued && ended > 0 { // an attempt ended: this is a retry
 				r.State = "retrying"
 			}
 		}
