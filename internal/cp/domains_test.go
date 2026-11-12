@@ -1454,3 +1454,28 @@ func TestACMEOrdersLocation(t *testing.T) {
 		t.Fatalf("an unrelated answer got a Location: %q", res.Header.Get("Location"))
 	}
 }
+
+// TestDomainsTargetNameReserved: when the target sits right under the apps'
+// domain, no app may take its name, since that address leads to the
+// custom-domain listener. Other names, and other set-ups, are unaffected.
+func TestDomainsTargetNameReserved(t *testing.T) {
+	s, _, _, alice := domainSetup(t, func(c *Config) { c.DomainsTarget = "custom.apps.test" }) // apps are {name}.apps.test
+	if got := s.targetName(); got != "custom" {
+		t.Fatalf("targetName: %q", got)
+	}
+	var v struct {
+		Error string `json:"error"`
+	}
+	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "custom", "image": "docker.io/traefik/whoami", "port": 80}, &v); code != 409 {
+		t.Fatalf("an app named after the target: %d %q, want 409", code, v.Error)
+	}
+	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "custom2", "image": "docker.io/traefik/whoami", "port": 80}, &v); code != 201 && code != 200 {
+		t.Fatalf("another name: %d %q", code, v.Error)
+	}
+	for target, want := range map[string]string{"custom.cloud.test": "", "a.b.apps.test": "", "": ""} {
+		s.cfg.DomainsTarget = target
+		if got := s.targetName(); got != want {
+			t.Errorf("targetName for %q: %q, want %q", target, got, want)
+		}
+	}
+}

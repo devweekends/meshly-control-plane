@@ -246,6 +246,22 @@ func appDomain(appURL string) string {
 	return h
 }
 
+// targetName is the app name that DomainsTarget would be the address of, when
+// the target sits right under the apps' domain (custom.meshlycloud.com, with
+// apps at {name}.meshlycloud.com): no app may take that name, or its address
+// would lead to the custom-domain listener. Otherwise "".
+func (s *Server) targetName() string {
+	apps := appDomain(s.cfg.AppURL)
+	if s.cfg.DomainsTarget == "" || apps == "" || !strings.HasSuffix(s.cfg.DomainsTarget, "."+apps) {
+		return ""
+	}
+	label := strings.TrimSuffix(s.cfg.DomainsTarget, "."+apps)
+	if strings.Contains(label, ".") {
+		return "" // deeper down: no app's address
+	}
+	return label
+}
+
 // rootDomain: a name right under a public suffix, such as example.com or
 // example.com.pk. DNS allows no CNAME there, so it needs A or AAAA records.
 func rootDomain(host string) bool {

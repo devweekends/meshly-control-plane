@@ -624,7 +624,7 @@ func (s *Server) appSpec(ctx context.Context, req *appRequest, u account, org st
 	switch {
 	case !appNameRe.MatchString(req.Name):
 		return none, 400, errors.New("the name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
-	case reservedNames[req.Name]:
+	case reservedNames[req.Name], req.Name == s.targetName():
 		return none, 409, errors.New("that name is taken: pick another")
 	case appSizes[req.Size] == 0 && req.Size != "custom":
 		return none, 400, errors.New("size must be small, medium, large or custom")
