@@ -18,6 +18,7 @@
 //	rollout.go    redeploy: an app's copies replaced by a new build, one at a time
 //	liveness.go   health: offline, lost, Piko tunnel status, lease ends
 //	leases.go     leases and the per-minute credit meter
+//	jobs.go       jobs: runs started by hand or on a cron schedule (cron.go)
 //	metrics*.go   metrics ingest: VictoriaMetrics, or SQLite when none is set
 //	logs.go       log lines: each copy's latest in Postgres, the history in VictoriaLogs
 //	routes.go     public URLs and Piko tokens
@@ -39,6 +40,7 @@ import (
 	"strings"
 	"time"
 
+	"fyp/internal/detect"
 	"fyp/internal/proto"
 )
 
@@ -66,6 +68,10 @@ type Config struct {
 	DownloadDir   string        // holds Meshly.zip and the Linux agent/CLI; empty = none
 	SecretsKey    string        // 32 bytes in base64 that encrypt apps' secrets; empty = no secrets
 	EgressRate    float64       // API calls a second each copy of a community app may make through /egress
+	GitHubToken   string        // optional; raises what the control plane may ask GitHub (github.go)
+	// The GitHub App (githubapp.go): all four, or none and connecting GitHub is off.
+	GitHubClientID, GitHubClientSecret, GitHubWebhookSecret string
+	GitHubAppKey                                            string // its private key (.pem) in base64
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
@@ -91,6 +97,15 @@ type Server struct {
 	// put a fake here.
 	commitOf func(ctx context.Context, owner, repo, ref string) (string, error)
 	buildKey []byte // makes builds' registry tokens
+	github   *githubClient
+	inspect  *inspector
+	app      *githubApp // connecting GitHub (githubapp.go); nil: off
+	// githubLimit keeps one person from asking for their repositories non-stop.
+	githubLimit *egressLimiter
+	// defaultBranchOf and repoOf read a repository before it is built
+	// (inspect.go); tests put fakes here.
+	defaultBranchOf func(ctx context.Context, owner, repo string) (string, error)
+	repoOf          func(ctx context.Context, owner, repo, commit string) (detect.Repo, error)
 }
 
 func New(cfg Config) (*Server, error) {
@@ -139,9 +154,19 @@ func New(cfg Config) (*Server, error) {
 		}
 		registry = newRegistryProxy(u)
 	}
+	if cfg.GitHubToken == "" {
+		log.Print("no GitHub token (-github-token): 60 API requests an hour, shared by every deploy and import")
+	}
+	gh := newGitHub(cfg.GitHubToken)
+	app, err := newGitHubApp(cfg, vault)
+	if err != nil {
+		log.Printf("connecting GitHub is off: %v", err) // nothing else needs it
+	}
 	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
-		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: githubCommit, buildKey: newBuildKey(cfg.PikoSecret)}, nil
+		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
+		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
+		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}}}, nil
 }
 
 func (s *Server) Close() {
@@ -169,6 +194,8 @@ func (s *Server) Run() error {
 	go s.livenessLoop()
 	go s.meterLoop()
 	go s.platformMetricsLoop()
+	go s.renewLoop()
+	go s.cronLoop()
 	log.Printf("control plane listening on %s (%s)", s.cfg.Addr, network)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.Serve(ln)
@@ -325,11 +352,12 @@ func (s *Server) applySync(machineID string, req *proto.SyncRequest, ip string) 
 	var history []logRecord // stored in VictoriaLogs once this commits
 	machineName := ""
 	for _, rep := range req.Instances {
-		var state, wid, kind, wname, role, org, tail string
+		var state, wid, kind, wname, role, org, tail, jobID string
 		var logAt int64
-		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name, i.role, COALESCE(w.org_id, ''), i.output, i.log_at
+		var retries int
+		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name, i.role, COALESCE(w.org_id, ''), i.output, i.log_at, w.job_id, w.retries
 FROM instances i JOIN workloads w ON w.id = i.workload_id
-WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kind, &wname, &role, &org, &tail, &logAt)
+WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kind, &wname, &role, &org, &tail, &logAt, &jobID, &retries)
 		if err != nil || !(state == proto.StateAssigned || state == proto.StateStarting || state == proto.StateRunning) {
 			continue
 		}
@@ -383,6 +411,12 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			result := "done"
 			if rep.ExitCode == nil || *rep.ExitCode != 0 {
 				result = "failed"
+				// A job's run that failed runs again while it has retries left
+				// (jobs.go). A one-off job from the CLI does not: its retries are
+				// for lost machines only, as before.
+				if jobID != "" && retryRun(tx, wid, retries) {
+					result = "queued"
+				}
 			}
 			tx.Exec(`UPDATE workloads SET state = ? WHERE id = ?`, result, wid)
 			log.Printf("job %s %s (exit code %v) on %s", wname, result, codeOf(rep.ExitCode), machineID)
@@ -492,6 +526,7 @@ type workloadSpec struct {
 	LeaseUntil             int64
 	Secrets                []secretInput // stored sealed, never in env (secrets.go)
 	Source                 *buildSource  // instead of an image: built from this repository (builds.go)
+	Project                string        // imported together with others: their shared label
 }
 
 func validEnv(env map[string]string) error {
@@ -531,16 +566,81 @@ func (s *Server) handleCreateWorkload(w http.ResponseWriter, r *http.Request) {
 // createWorkload validates and saves a workload, then wakes the scheduler. On
 // failure it returns the HTTP status that fits the error.
 func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, error) {
+	views, code, err := s.createWorkloads([]workloadSpec{spec})
+	if err != nil {
+		return proto.WorkloadView{}, code, err
+	}
+	return views[0], 200, nil
+}
+
+// createWorkloads saves several workloads together: every one of them, or, if
+// any has a problem, none. Apps from one branch are built from the same commit.
+func (s *Server) createWorkloads(specs []workloadSpec) ([]proto.WorkloadView, int, error) {
+	which := func(i int, err error) error {
+		if len(specs) > 1 {
+			return fmt.Errorf("%s: %w", specs[i].Name, err)
+		}
+		return err
+	}
+	commits := map[string]string{}
+	ready := make([]preparedWorkload, len(specs))
+	for i, spec := range specs {
+		p, code, err := s.prepareWorkload(spec, commits)
+		if err != nil {
+			return nil, code, which(i, err)
+		}
+		ready[i] = p
+	}
+	// The apps and their secrets are saved together: the scheduler never sees one without the other.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 500, err
+	}
+	defer tx.Rollback()
+	for i := range ready {
+		if code, err := s.saveWorkload(tx, &ready[i]); err != nil {
+			return nil, code, which(i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 500, err
+	}
+	s.kickAssigner()
+	views := make([]proto.WorkloadView, len(ready))
+	for i, p := range ready {
+		log.Printf("workload %s created: %s %s (%s), owner %s, org %q", p.req.Name, p.req.Kind, p.req.Image, p.req.Mode, p.req.Owner, p.spec.OrgID)
+		if views[i], err = s.workloadView(p.req.Name); err != nil {
+			return nil, 500, err
+		}
+	}
+	return views, 200, nil
+}
+
+// preparedWorkload is a workload that passed its checks, ready to save.
+type preparedWorkload struct {
+	id, state, digest, commit string
+	spec                      workloadSpec
+	req                       proto.WorkloadRequest
+	src                       *buildSource
+	secrets                   []secretInput
+	health                    string // its encoded health check; '' for a job
+}
+
+// prepareWorkload checks a workload and asks what must be asked outside the
+// transaction, which a slow registry would hold open. commits remembers each
+// branch's commit for this batch.
+func (s *Server) prepareWorkload(spec workloadSpec, commits map[string]string) (preparedWorkload, int, error) {
 	req, src := spec.WorkloadRequest, spec.Source
+	var none preparedWorkload
 	if src != nil {
 		switch {
 		case !s.buildsOn():
-			return proto.WorkloadView{}, 400, errors.New("this cloud does not build apps from source (no image registry)")
+			return none, 400, errors.New("this cloud does not build apps from source (no image registry)")
 		case req.Kind != proto.KindService:
-			return proto.WorkloadView{}, 400, errors.New("only services are built from source")
+			return none, 400, errors.New("only services are built from source")
 		}
 		if _, _, err := src.check(); err != nil {
-			return proto.WorkloadView{}, 400, err
+			return none, 400, err
 		}
 		// The app listens on $PORT, and an owner's PORT wins over ours (sourceEnv),
 		// so traffic goes there too. Routed to the form's port instead, the app
@@ -548,7 +648,7 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 		if p, ok := req.Env["PORT"]; ok {
 			n, err := strconv.Atoi(strings.TrimSpace(p))
 			if err != nil || n <= 0 || n > 65535 {
-				return proto.WorkloadView{}, 400, errors.New("PORT must be a port number (1 to 65535)")
+				return none, 400, errors.New("PORT must be a port number (1 to 65535)")
 			}
 			req.Port = n
 		}
@@ -558,30 +658,30 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	}
 	switch {
 	case !nameRe.MatchString(req.Name):
-		return proto.WorkloadView{}, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the app's address)")
+		return none, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the app's address)")
 	case src == nil && req.Image == "":
-		return proto.WorkloadView{}, 400, errors.New("image is required")
+		return none, 400, errors.New("image is required")
 	case src == nil && !imageRe.MatchString(req.Image):
-		return proto.WorkloadView{}, 400, errors.New("that is not an image name, e.g. docker.io/library/nginx:1.27")
+		return none, 400, errors.New("that is not an image name, e.g. docker.io/library/nginx:1.27")
 	case req.Kind != proto.KindService && req.Kind != proto.KindJob:
-		return proto.WorkloadView{}, 400, errors.New("kind must be service or job")
+		return none, 400, errors.New("kind must be service or job")
 	case req.Kind == proto.KindService && (req.Port <= 0 || req.Port > 65535):
-		return proto.WorkloadView{}, 400, errors.New("a service needs the container port to expose (1 to 65535)")
+		return none, 400, errors.New("a service needs the container port to expose (1 to 65535)")
 	}
 	if err := validEnv(req.Env); err != nil {
-		return proto.WorkloadView{}, 400, err
+		return none, 400, err
 	}
 	health := ""
 	if req.Kind == proto.KindService {
 		hc, err := checkHealth(req.Health)
 		if err != nil {
-			return proto.WorkloadView{}, 400, err
+			return none, 400, err
 		}
 		health = encodeHealth(hc)
 	}
 	secrets, err := s.checkSecrets(spec.Secrets, req.Env)
 	if err != nil {
-		return proto.WorkloadView{}, 400, err
+		return none, 400, err
 	}
 	if req.CPUMilli <= 0 {
 		req.CPUMilli = unitCPU
@@ -600,7 +700,7 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	case proto.ModeActive:
 		req.Replicas = min(max(req.Replicas, 2), 5)
 	default:
-		return proto.WorkloadView{}, 400, errors.New("mode must be spot, standby or active")
+		return none, 400, errors.New("mode must be spot, standby or active")
 	}
 	if req.Kind == proto.KindJob {
 		req.Mode, req.Replicas = proto.ModeSpot, 1
@@ -618,7 +718,6 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 	// Pin the build the tag points to now, so every copy (and every retry of a
 	// job) runs the same one. A registry the control plane cannot ask (private,
 	// or down) is no reason to refuse: machines then run the tag as before.
-	// Asked before the transaction, which a slow registry would hold open.
 	// An app built from source has no image yet: it is pinned to the commit its
 	// branch points to now, and its first build gives it one.
 	var digest, commit string
@@ -630,53 +729,50 @@ func (s *Server) createWorkload(spec workloadSpec) (proto.WorkloadView, int, err
 			log.Printf("workload %s: %s not pinned to a digest (%v): machines run the tag", req.Name, req.Image, err)
 			digest = ""
 		}
-	} else if commit, err = s.sourceCommit(context.Background(), src); err != nil {
-		return proto.WorkloadView{}, 400, err
+	} else {
+		key := src.Repo + "\x00" + src.Branch
+		if commit = commits[key]; commit == "" {
+			if commit, err = s.sourceCommit(context.Background(), src); err != nil {
+				return none, 400, err
+			}
+			commits[key] = commit
+		}
 	}
-	// The app and its secrets are saved together: the scheduler never sees one without the other.
 	id := newID("w")
-	now := nowMS()
 	if src != nil {
 		req.Image, state = s.registryImage(id), "building"
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return proto.WorkloadView{}, 500, err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
-  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at,source,health)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
+	return preparedWorkload{id: id, state: state, digest: digest, commit: commit, spec: spec, req: req, src: src, secrets: secrets, health: health}, 200, nil
+}
+
+// saveWorkload writes a prepared workload in tx.
+func (s *Server) saveWorkload(tx *sql.Tx, p *preparedWorkload) (int, error) {
+	req, spec := p.req, p.spec
+	now := nowMS()
+	_, err := tx.Exec(`INSERT INTO workloads(id,name,kind,image,port,cmd,env,cpu_milli,mem_mb,units,size,mode,replicas,retries,
+  owner,created_by,org_id,lease_until,state,created_at,digest,digest_at,source,project,health)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.id, req.Name, req.Kind, req.Image, req.Port, encodeCmd(req.Cmd), encodeEnv(req.Env),
 		req.CPUMilli, req.MemMB, spec.Units, spec.Size, req.Mode, req.Replicas, req.Retries,
-		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, state, now, digest, now, encodeSource(src), health)
+		req.Owner, spec.CreatedBy, nullStr(spec.OrgID), spec.LeaseUntil, p.state, now, p.digest, now, encodeSource(p.src), spec.Project, p.health)
 	if err != nil {
 		if isUnique(err) {
-			return proto.WorkloadView{}, 409, errors.New("that name is taken: pick another")
+			return 409, errors.New("that name is taken: pick another")
 		}
-		return proto.WorkloadView{}, 500, err
+		return 500, err
 	}
-	for _, x := range secrets {
+	for _, x := range p.secrets {
 		sid := newID("s")
 		if _, err := tx.Exec(`INSERT INTO secrets(id, workload_id, name, host, url_env, url_path, value, created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			sid, id, x.Name, x.Host, x.URLEnv, x.URLPath, s.vault.seal(sid, x.Value), nowMS()); err != nil {
-			return proto.WorkloadView{}, 500, err
+			sid, p.id, x.Name, x.Host, x.URLEnv, x.URLPath, s.vault.seal(sid, x.Value), nowMS()); err != nil {
+			return 500, err
 		}
 	}
-	if src != nil {
-		if _, err := queueBuild(tx, id, src, commit, spec.CreatedBy); err != nil {
-			return proto.WorkloadView{}, 500, err
+	if p.src != nil {
+		if _, err := queueBuild(tx, p.id, p.src, p.commit, spec.CreatedBy); err != nil {
+			return 500, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return proto.WorkloadView{}, 500, err
-	}
-	log.Printf("workload %s created: %s %s (%s), owner %s, org %q", req.Name, req.Kind, req.Image, req.Mode, req.Owner, spec.OrgID)
-	s.kickAssigner()
-	v, err := s.workloadView(req.Name)
-	if err != nil {
-		return v, 500, err
-	}
-	return v, 200, nil
+	return 200, nil
 }
 
 func (s *Server) workloadView(name string) (proto.WorkloadView, error) {

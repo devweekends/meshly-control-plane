@@ -7,6 +7,8 @@ One platform, one API and one database for two clouds:
 
 Consumers deploy a container image and get a public URL (`https://<app>.<apps-domain>`). The owner of a shared machine always comes first.
 
+**Docs:** [`docs/README.md`](docs/README.md) has the roadmap, the decisions behind the system and what they cost, what went wrong and why, and how to run the live platform. Every change updates them in the same commit.
+
 ### How an organization works
 
 1. Anyone signs up and picks **New organization**: they become its **admin**.
@@ -74,6 +76,10 @@ app ──Bearer ccs_…──► https://<cp>/egress/v1/chat ──Bearer sk-�
 
 The control plane checks the stand-in key (signed, and its copy still running), puts the real key in its place, calls that key's one host over HTTPS on a public address only, and streams the answer back. A key may name a variable for the API's address (`OPENAI_BASE_URL`): it is set to `/egress` in the community cloud, so SDKs that read it need no code change. Each copy may make 10 calls a second (`-egress-rate`); calls are counted per key; a key kept in the control plane can be changed in place (`PUT /api/v1/deployments/{name}/secrets/{secret}`), with no restart. Code in `internal/cp/secrets.go` and `internal/cp/egress.go`.
 
+## Changing variables and secrets
+
+An app's Settings tab changes them while it runs (`PUT /api/v1/deployments/{name}/config`). New copies start with the new values, the old ones stop once the new ones serve, and a copy that fails puts the old values back. A value built into the app (`VITE_…`, `NEXT_PUBLIC_…` and the like) builds the commit it already runs first, and nothing changes unless that build succeeds. See [0019](docs/decisions/0019-changing-a-running-apps-variables.md).
+
 ## Redeploy: a new build at the same address
 
 A deploy pins the build the image's tag points to (its digest), and machines run that exact build, so every copy runs the same code. After pushing a new build to the same tag, **Redeploy** on the app's page asks the registry again. A new digest replaces the copies one at a time: a new copy starts, and an old one stops only once the new one serves (Piko spreads visitors over both meanwhile). A tunnel opens only once its app answers on its port.
@@ -87,6 +93,12 @@ A deploy pins the build the image's tag points to (its digest), and machines run
 If a copy of the new build fails, or does not serve within 15 minutes, the app goes back to the build it ran and the page says why. A failed app runs again after a redeploy.
 
 Measured locally (two agents, a request every 100 ms): the switch took about 6 s, and one request failed, at the moment the old copy's tunnel closed. Piko v0.10.1 learns that a tunnel is going away from the next request it sends there, and answers that one with 502 instead of trying another copy.
+
+## Import from GitHub
+
+With the [GitHub App](docs/operations.md#github-app) set up, people connect GitHub on this page, pick a repository from their list, and can deploy private ones. Their access is GitHub's answer to their own token each time ([0014](docs/decisions/0014-github-app.md)). A public repository can always be pasted by address. Each app has an **Add variable** button for anything the code didn't show, one at a time or by pasting `NAME=value` lines.
+
+`/deploy/import` reads a repository before anything is built (`GET /api/v1/repositories/inspect`) and shows the apps in it: framework, commands, port, the variables they read, what they depend on, what would go wrong, and why we think so. One app can go to the deploy form already filled in. Several can be deployed together (`POST /api/v1/imports`): all of them or none, from one commit, with each app's address in the others' variables wherever the code shows what shape it takes. The code is `internal/detect`, which only reads files. See [0013](docs/decisions/0013-detect-apps-before-building.md) and [0018](docs/decisions/0018-import-apps-together.md).
 
 ## Deploy from source
 
@@ -121,6 +133,8 @@ bash scripts/dev-up.sh down                    # stop; `reset` also deletes the 
 Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs, and skip those tests when they are not running. The dashboard: `cd web && npm install && npm run build` (or `npm run dev` against a running control plane).
 
 ## Deploy
+
+The live platform's services, update steps and recovery are in [`docs/operations.md`](docs/operations.md).
 
 - `scripts/package-provider.sh SERVER_URL TUNNEL_URL` builds `dist/Meshly.zip` (desktop app + agent for WSL) and `dist/download/{ccloud,agent}-linux-amd64`; copy them to the control plane's `-download-dir`.
 - The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN`, `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) `REGISTRY_URL` (the image registry on 127.0.0.1) and `REGISTRY_HOST` (its public name, e.g. `registry.meshlycloud.com`; without both, no builds from source) from its environment.

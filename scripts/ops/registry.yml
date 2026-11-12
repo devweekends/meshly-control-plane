@@ -1,0 +1,29 @@
+# The image registry for apps built from source (CNCF Distribution). It listens
+# on 127.0.0.1 only: everything reaches it through the control plane's gate at
+# registry.meshlycloud.com/v2/, which checks who may push or pull each app.
+# The upload secret comes from REGISTRY_HTTP_SECRET in /etc/meshly/registry.env.
+version: 0.1
+log:
+  level: info
+  accesslog:
+    disabled: true
+storage:
+  filesystem:
+    rootdirectory: /var/lib/meshly-registry
+  delete:
+    enabled: true
+  maintenance:
+    uploadpurging:
+      enabled: true
+      age: 24h
+      interval: 6h
+      dryrun: false
+http:
+  addr: 127.0.0.1:5000
+  relativeurls: true
+  draintimeout: 30s
+health:
+  storagedriver:
+    enabled: true
+    interval: 30s
+    threshold: 3

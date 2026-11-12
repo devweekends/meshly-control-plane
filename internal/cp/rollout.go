@@ -3,6 +3,7 @@ package cp
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"log"
 	"net/http"
 	"time"
@@ -39,7 +40,7 @@ const rolloutStuck = 15 * time.Minute
 type rolloutCopy struct {
 	id, machine, role, state, digest string
 	tunnel                           bool
-	started, updated                 int64
+	started, updated, rev            int64
 }
 
 // ready: a primary serves visitors; a standby runs warm.
@@ -62,24 +63,28 @@ func (s *Server) rolloutStep(w workloadRow) bool {
 	var from string
 	var since int64
 	// The app's row stays locked: a redeploy changing its target waits for this step.
-	if tx.QueryRow(`SELECT digest, rollout_from, rollout_at FROM workloads WHERE id = ? AND state = 'active' FOR UPDATE`, w.id).
-		Scan(&w.digest, &from, &since) != nil || since == 0 {
+	if tx.QueryRow(`SELECT digest, rollout_from, rollout_at, config_rev, rollout_config FROM workloads WHERE id = ? AND state = 'active' FOR UPDATE`, w.id).
+		Scan(&w.digest, &from, &since, &w.configRev, &w.savedConfig) != nil || since == 0 {
 		return false
 	}
 	// A copy of the new build that failed ends the redeploy. (Going back to the
 	// build that ran before, nothing is new, so nothing rolls back.)
-	fresh := w.digest != from
+	fresh := w.digest != from || w.savedConfig != ""
+	what := "new build"
+	if w.digest == from {
+		what = "new variables"
+	}
 	if fresh {
 		var why string
-		if tx.QueryRow(`SELECT error FROM instances WHERE workload_id = ? AND digest = ? AND state = 'failed' AND created_at >= ?
-ORDER BY updated_at DESC LIMIT 1`, w.id, w.digest, since).Scan(&why) == nil {
+		if tx.QueryRow(`SELECT error FROM instances WHERE workload_id = ? AND digest = ? AND config_rev = ? AND state = 'failed' AND created_at >= ?
+ORDER BY updated_at DESC LIMIT 1`, w.id, w.digest, w.configRev, since).Scan(&why) == nil {
 			if why == "" {
 				why = "a copy of it did not start"
 			}
-			return s.rollBack(tx, w, from, "the new build failed: "+why, now)
+			return s.rollBack(tx, w, from, "the "+what+" failed: "+why, now)
 		}
 	}
-	rows, err := tx.Query(`SELECT id, machine_id, role, state, tunnel, digest, started_at, updated_at FROM instances
+	rows, err := tx.Query(`SELECT id, machine_id, role, state, tunnel, digest, started_at, updated_at, config_rev FROM instances
 WHERE workload_id = ? AND state IN `+active+` ORDER BY created_at`, w.id)
 	if err != nil {
 		return false
@@ -88,11 +93,12 @@ WHERE workload_id = ? AND state IN `+active+` ORDER BY created_at`, w.id)
 	pending, stuck := false, false
 	for rows.Next() {
 		var c rolloutCopy
-		rows.Scan(&c.id, &c.machine, &c.role, &c.state, &c.tunnel, &c.digest, &c.started, &c.updated)
+		rows.Scan(&c.id, &c.machine, &c.role, &c.state, &c.tunnel, &c.digest, &c.started, &c.updated, &c.rev)
+		old := c.digest != w.digest || c.rev != w.configRev
 		switch {
-		case c.digest != w.digest && c.role == proto.RoleStandby:
+		case old && c.role == proto.RoleStandby:
 			oldS = append(oldS, c)
-		case c.digest != w.digest:
+		case old:
 			oldP = append(oldP, c)
 		case !c.ready():
 			pending = true
@@ -105,14 +111,14 @@ WHERE workload_id = ? AND state IN `+active+` ORDER BY created_at`, w.id)
 	}
 	rows.Close()
 	if stuck {
-		return s.rollBack(tx, w, from, "a copy of the new build did not serve within 15 minutes", now)
+		return s.rollBack(tx, w, from, "a copy with the "+what+" did not serve within 15 minutes", now)
 	}
 	wantP, _ := w.wants()
 	switch {
 	case len(oldP)+len(oldS) == 0:
 		// Every copy runs the new build: done once one of them serves.
 		if !pending && len(newP) > 0 {
-			tx.Exec(`UPDATE workloads SET rollout_at = 0, rollout_from = '' WHERE id = ?`, w.id)
+			tx.Exec(`UPDATE workloads SET rollout_at = 0, rollout_from = '', rollout_config = '' WHERE id = ?`, w.id)
 			if tx.Commit() == nil {
 				log.Printf("redeploy: every copy of %s runs %s", w.name, shortDigest(w.digest))
 			}
@@ -199,12 +205,12 @@ func (s *Server) replaceStandby(tx *sql.Tx, w workloadRow, old rolloutCopy, now 
 	return s.commitWake(tx, machines...)
 }
 
-// rollBack ends a redeploy whose new build failed: its copies stop, and the
-// app's target goes back to the build it ran before, which the scheduler
+// rollBack ends a redeploy whose new build or variables failed: the new copies
+// stop, and the app goes back to what it ran before, which the scheduler
 // places wherever a copy is missing. why shows on the app's page.
 func (s *Server) rollBack(tx *sql.Tx, w workloadRow, from, why string, now int64) bool {
 	var machines []string
-	rows, err := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND digest = ? AND state IN `+active, w.id, w.digest)
+	rows, err := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND digest = ? AND config_rev = ? AND state IN `+active, w.id, w.digest, w.configRev)
 	if err != nil {
 		return false
 	}
@@ -214,9 +220,16 @@ func (s *Server) rollBack(tx *sql.Tx, w workloadRow, from, why string, now int64
 		machines = append(machines, m)
 	}
 	rows.Close()
-	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND digest = ? AND state IN `+active,
-		now, now, w.id, w.digest)
-	tx.Exec(`UPDATE workloads SET digest = ?, digest_at = ?, rollout_at = 0, rollout_from = '', rollout_error = ? WHERE id = ?`, from, now, why, w.id)
+	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND digest = ? AND config_rev = ? AND state IN `+active,
+		now, now, w.id, w.digest, w.configRev)
+	if w.savedConfig != "" {
+		var cfg appConfig
+		if json.Unmarshal([]byte(w.savedConfig), &cfg) != nil || writeConfig(tx, w.id, cfg) != nil {
+			return false
+		}
+	}
+	tx.Exec(`UPDATE workloads SET digest = ?, digest_at = CASE WHEN digest = ? THEN digest_at ELSE ? END, rollout_at = 0, rollout_from = '', rollout_config = '',
+  rollout_error = ?, rollout_error_at = ? WHERE id = ?`, from, from, now, why, now, w.id)
 	if !s.commitWake(tx, machines...) {
 		return false
 	}
@@ -250,16 +263,29 @@ func (s *Server) redeploy(id, digest string) (changed, rolling bool, err error) 
 		return false, false, err
 	}
 	defer tx.Rollback()
-	var state, target, from string
-	var since int64
-	if err := tx.QueryRow(`SELECT state, digest, rollout_from, rollout_at FROM workloads WHERE id = ? FOR UPDATE`, id).
-		Scan(&state, &target, &from, &since); err != nil {
+	if changed, rolling, err = s.redeployTx(tx, id, digest, nil); err != nil || !changed {
+		return changed, rolling, err
+	}
+	if err := tx.Commit(); err != nil {
 		return false, false, err
 	}
-	if digest == target && state != "failed" {
+	s.kickAssigner()
+	return changed, rolling, nil
+}
+
+// redeployTx is redeploy inside tx. With cfg, the app also moves to those
+// variables and secrets, even on the same build; the caller commits and kicks.
+func (s *Server) redeployTx(tx *sql.Tx, id, digest string, cfg *appConfig) (changed, rolling bool, err error) {
+	var state, target, from, saved string
+	var since, digestAt int64
+	if err := tx.QueryRow(`SELECT state, digest, rollout_from, rollout_at, rollout_config, digest_at FROM workloads WHERE id = ? FOR UPDATE`, id).
+		Scan(&state, &target, &from, &since, &saved, &digestAt); err != nil {
+		return false, false, err
+	}
+	if digest == target && state != "failed" && cfg == nil {
 		return false, since > 0, nil
 	}
-	if digest != target {
+	if digest != target || cfg != nil {
 		if since == 0 {
 			from = target // what serves now, and where a failed redeploy goes back to
 		}
@@ -270,17 +296,30 @@ func (s *Server) redeploy(id, digest string) (changed, rolling bool, err error) 
 			since = nowMS()
 		}
 	}
+	if cfg != nil {
+		was, err := readConfig(tx, id)
+		if err != nil {
+			return false, false, err
+		}
+		raw, err := json.Marshal(was)
+		if err != nil {
+			return false, false, err
+		}
+		saved = string(raw)
+		if err := writeConfig(tx, id, *cfg); err != nil {
+			return false, false, err
+		}
+	}
 	if since == 0 {
-		from = ""
+		from, saved = "", ""
 	}
-	if _, err := tx.Exec(`UPDATE workloads SET state = 'active', digest = ?, digest_at = ?, rollout_at = ?, rollout_from = ?, rollout_error = ''
-WHERE id = ?`, digest, nowMS(), since, from, id); err != nil {
+	if cfg == nil || digest != target {
+		digestAt = nowMS() // a change of variables is not a new build
+	}
+	if _, err := tx.Exec(`UPDATE workloads SET state = 'active', digest = ?, digest_at = ?, rollout_at = ?, rollout_from = ?, rollout_config = ?, rollout_error = ''
+WHERE id = ?`, digest, digestAt, since, from, saved, id); err != nil {
 		return false, false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return false, false, err
-	}
-	s.kickAssigner()
 	return true, since > 0, nil
 }
 
@@ -302,7 +341,7 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, u accoun
 		return
 	}
 	if rec.source != "" { // built from source: build the branch's newest commit, rolled out when done
-		id, code, err := s.rebuild(r.Context(), rec, u.ID)
+		id, code, err := s.rebuild(r.Context(), rec, u)
 		if err != nil {
 			fail(w, code, err.Error())
 			return

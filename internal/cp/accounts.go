@@ -451,7 +451,14 @@ func jsonWrites(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v); err != nil {
+	return readJSONUpTo(w, r, v, 64<<10)
+}
+
+// maxLargeBody is for requests carrying several variables and secrets.
+const maxLargeBody = 512 << 10
+
+func readJSONUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v); err != nil {
 		fail(w, 400, "bad request body")
 		return false
 	}

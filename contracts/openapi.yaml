@@ -23,6 +23,7 @@ security:
 tags:
   - name: accounts
   - name: deploy
+  - name: jobs
   - name: provide
   - name: usage
   - name: organization
@@ -212,6 +213,125 @@ paths:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Deployment" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/github/connect:
+    get:
+      tags: [deploy]
+      summary: Open in the browser to connect GitHub; sends the person to GitHub and back to the callback
+      responses:
+        "302": { description: To GitHub, to /login, or back to the import page with ?github=off }
+  /api/v1/github/callback:
+    get:
+      tags: [deploy]
+      summary: Where GitHub sends people back
+      description: >-
+        Needs the state /github/connect made for the signed-in person. Ends on the import page with ?github=connected,
+        denied, expired, failed or off, or on GitHub to install the App if they have no installation. A request with no
+        state starts /github/connect again, since the code it carries could be anyone's. installation_id is ignored.
+      responses:
+        "302": { description: See above }
+  /api/v1/github/webhook:
+    post:
+      tags: [deploy]
+      summary: What changed on GitHub, signed with the webhook secret (X-Hub-Signature-256)
+      responses:
+        "202": { description: Accepted. Pushes are not acted on yet }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/github/repositories:
+    get:
+      tags: [deploy]
+      summary: The signed-in person's GitHub accounts and the repositories they can read, most recently pushed first
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean, description: this server has the GitHub App set up }
+                  connected: { type: boolean }
+                  login: { type: string }
+                  install_url: { type: string, description: where to install the App or change which repositories it reads }
+                  accounts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        login: { type: string }
+                        settings_url: { type: string }
+                  repositories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        full_name: { type: string }
+                        private: { type: boolean }
+                        default_branch: { type: string }
+                        pushed: { type: integer, description: last push, in milliseconds }
+                        url: { type: string }
+                        account: { type: integer }
+                  truncated: { type: boolean, description: some repositories were not listed }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/github:
+    delete:
+      tags: [deploy]
+      summary: Forget the signed-in person's GitHub; the App stays installed on GitHub
+      responses:
+        "200": { description: "{connected: false}" }
+  /api/v1/repositories/inspect:
+    get:
+      tags: [deploy]
+      summary: The apps in a GitHub repository, found by reading it; nothing is built or run
+      description: >-
+        A private repository needs a connected GitHub account that can read it; private is then true. Results are kept by commit, and access is checked before they are shown. Variables come back by name only, never with a value. partial means some source
+        files could not be read in time, so variables and warnings may be missing.
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string }, example: "https://github.com/owner/app" }
+        - { name: branch, in: query, schema: { type: string }, description: "empty: the repository's default branch" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Inspected" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /api/v1/imports:
+    post:
+      tags: [deploy]
+      summary: Deploy several apps from repositories as one project, all of them or none
+      description: >-
+        Every app is checked, then all are saved in one transaction: any problem means nothing is created, and the
+        error starts with the app's name. Apps from one branch are built from the same commit. 1 to 10 apps.
+      parameters: [{ $ref: "#/components/parameters/Org" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, apps]
+              properties:
+                project: { type: string }
+                mode: { type: string, enum: [spot, standby, active] }
+                replicas: { type: integer }
+                lease_minutes: { type: integer }
+                apps:
+                  type: array
+                  items: { $ref: "#/components/schemas/DeploymentRequest" }
+                  description: name, source, port, size, env and secrets; mode and lease come from above
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project: { type: string }
+                  deployments: { type: array, items: { $ref: "#/components/schemas/Deployment" } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}:
     parameters: [{ $ref: "#/components/parameters/Name" }]
     get:
@@ -224,6 +344,44 @@ paths:
       tags: [deploy]
       summary: Stop every copy and free the name
       responses: { "200": { description: Removed } }
+  /api/v1/deployments/{name}/config:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    put:
+      tags: [deploy]
+      summary: Change a running app's variables and secrets
+      description: |
+        env and secrets are the whole new set: a secret left out is removed, and
+        one sent with no value keeps its own. Its host can't change unless the
+        value is sent again. New copies start with the new values and the old
+        ones stop once they serve; a failing copy puts everything back
+        (update_error says why). A variable with a build-time name, or rebuild
+        true, builds the commit the app runs first, and nothing changes unless
+        that build succeeds. Only one change at a time: 409 while one is being
+        applied or a build is running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env: { type: object, additionalProperties: { type: string } }
+                secrets: { type: array, items: { type: object, properties: { name: { type: string }, value: { type: string }, host: { type: string }, url_env: { type: string }, url_path: { type: string } } } }
+                rebuild: { type: boolean }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changed: { type: boolean }
+                  rolling: { type: boolean, description: copies are being replaced now }
+                  build: { type: string, description: the build the change is waiting for }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}/secrets/{secret}:
     parameters:
       - { $ref: "#/components/parameters/Name" }
@@ -235,7 +393,7 @@ paths:
         Only a community app's API key (a secret with a host) changes in place: the
         next call through /egress carries the new value, with no restart. A secret
         inside the container (any secret of an organization's app, or one a
-        community app uses itself) changes only with a new deployment: 409.
+        community app uses itself) is changed with PUT .../config instead: 409.
       requestBody:
         required: true
         content:
@@ -245,6 +403,107 @@ paths:
         "200": { description: Changed }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs:
+    get:
+      tags: [jobs]
+      summary: Your jobs; ?all=1 lets an admin see every job in the cloud
+      parameters:
+        - { $ref: "#/components/parameters/Org" }
+        - { name: all, in: query, schema: { type: string } }
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Job" } } } } }
+    post:
+      tags: [jobs]
+      summary: Create a job (a container run to completion, by hand or on a schedule)
+      description: |
+        Left out: enabled true, retries 2, max_minutes 60, overlap skip,
+        timezone UTC, size small. A schedule of "" means the job runs only by hand.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/JobSettings" }
+                - { type: object, required: [name, image], properties: { name: { type: string } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    get:
+      tags: [jobs]
+      summary: A job with its newest 50 runs (history)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [jobs]
+      summary: Change a job's settings; fields left out keep their values
+      description: |
+        The on/off switch is {"enabled": false}. env, when sent, is the whole new
+        set. Runs already started keep the settings they started with; the next
+        run time is worked out again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JobSettings" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [jobs]
+      summary: Remove a job; a run still going is stopped, past runs stay recorded
+      responses:
+        "200": { description: Removed }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}/runs:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    post:
+      tags: [jobs]
+      summary: Run it now
+      description: |
+        The overlap rule applies: replace stops the run still going, allow runs
+        both, and skip answers 409 while a run is still going.
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}/runs/{run}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: run, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [jobs]
+      summary: One run, with each attempt's machine, exit code and output (tries)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}/runs/{run}/cancel:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: run, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [jobs]
+      summary: Stop a run that is waiting or running
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/schedules/next:
+    get:
+      tags: [jobs]
+      summary: The next five times a cron expression fires in a time zone (for the form)
+      parameters:
+        - { name: schedule, in: query, required: true, schema: { type: string }, example: "*/15 * * * *" }
+        - { name: timezone, in: query, schema: { type: string, default: UTC }, example: Asia/Karachi }
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { next: { type: array, items: { type: integer, description: Unix ms } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
   /egress/{path}:
     parameters:
       - { name: path, in: path, required: true, schema: { type: string }, description: "the API's own path and query, e.g. v1/chat/completions" }
@@ -591,6 +850,77 @@ components:
               user: { $ref: "#/components/schemas/Account" }
               token: { type: string }
   schemas:
+    Inspected:
+      type: object
+      properties:
+        repo: { type: string }
+        owner: { type: string }
+        name: { type: string }
+        branch: { type: string, description: the branch that was read }
+        commit: { type: string }
+        project: { type: string, description: a name to start from }
+        files: { type: integer }
+        read: { type: integer, description: files actually read }
+        partial: { type: boolean }
+        warnings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
+        apps:
+          type: array
+          items:
+            type: object
+            properties:
+              folder: { type: string, description: empty for the repository's root }
+              name: { type: string }
+              framework: { type: string }
+              framework_name: { type: string }
+              kind: { type: string, enum: [frontend, backend, fullstack] }
+              runtime: { type: string }
+              builder: { type: string, enum: [railpack, dockerfile] }
+              package_manager: { type: string }
+              build: { type: string, description: predicted; empty for none or worked out at build time }
+              start: { type: string, description: predicted; empty for a static site or worked out at build time }
+              output: { type: string }
+              static: { type: boolean }
+              port: { type: integer }
+              route: { type: string, description: where it would sit under one address }
+              size: { type: string }
+              scanned: { type: integer }
+              source_files: { type: integer }
+              reasons: { type: array, items: { type: object, properties: { about: { type: string }, why: { type: string } } } }
+              warnings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
+              needs:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind: { type: string }
+                    name: { type: string }
+                    reason: { type: string }
+                    variable: { type: string }
+                    optional: { type: boolean }
+              env:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    secret: { type: boolean }
+                    build_time: { type: boolean }
+                    optional: { type: boolean }
+                    from: { type: string }
+                    wire:
+                      type: object
+                      description: it holds another app's address
+                      properties:
+                        to: { type: string, enum: [backend, frontend] }
+                        path: { type: string }
+                        sure: { type: boolean }
+                        why: { type: string }
+    Finding:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        file: { type: string }
     SignupRequest:
       type: object
       required: [email, name, password]
@@ -742,6 +1072,7 @@ components:
         folder: { type: string, description: "the app's folder, for a repository holding several", example: apps/web }
         build_cmd: { type: string, description: "Railpack only: instead of the build command it works out" }
         start_cmd: { type: string, description: "Railpack only: instead of the start command it works out" }
+        private: { type: boolean, readOnly: true, description: "read through the GitHub App; set by the server, ignored in a request" }
     Build:
       type: object
       properties:
@@ -753,6 +1084,7 @@ components:
         digest: { type: string, description: "done: the image it made" }
         size_mb: { type: integer }
         current: { type: boolean, description: the build the app runs }
+        config_change: { type: boolean, description: queued for a change of variables, made when it succeeds }
         created: { type: integer }
         started: { type: integer }
         finished: { type: integer }
@@ -802,6 +1134,7 @@ components:
         health: { type: string, enum: [starting, healthy, unhealthy], description: "what its checks say; absent from agents before health checks" }
         health_error: { type: string, example: "GET /healthz: 500", description: "the last failed check; kept after it recovers, until it has been healthy 10 minutes" }
         restarts: { type: integer, description: restarts for failing its checks (forgotten after 10 minutes healthy) }
+        current: { type: boolean, description: it runs the app's target build and variables }
     Deployment:
       type: object
       properties:
@@ -820,6 +1153,7 @@ components:
         url: { type: string }
         status: { type: string, enum: [building, serving, starting, waiting, retrying, failed, expired, done] }
         source: { $ref: "#/components/schemas/Source" }
+        project: { type: string, description: imported together with others - their shared label }
         build: { $ref: "#/components/schemas/Build" }
         detail: { type: string }
         owner: { type: string }
@@ -842,6 +1176,67 @@ components:
             since: { type: integer }
         update_error: { type: string, description: why the last redeploy was rolled back (shown for a day) }
         health: { $ref: "#/components/schemas/HealthCheck" }
+    JobSettings:
+      type: object
+      properties:
+        image: { type: string }
+        cmd: { type: array, items: { type: string }, description: 'the command; the dashboard sends ["sh", "-c", text]' }
+        size: { type: string, enum: [small, medium, large, custom] }
+        cpu_milli: { type: integer, description: custom size only }
+        mem_mb: { type: integer, description: custom size only }
+        env: { type: object, additionalProperties: { type: string } }
+        schedule: { type: string, description: 'five-field cron (minute hour day-of-month month day-of-week), or @hourly, @daily, @weekly, @monthly, @yearly; "" = by hand only', example: "0 3 * * *" }
+        timezone: { type: string, description: an IANA time zone, example: Asia/Karachi }
+        enabled: { type: boolean, description: the schedule's on/off switch }
+        retries: { type: integer, minimum: 0, maximum: 5, description: "runs again after an error exit, a failed start or a lost machine" }
+        max_minutes: { type: integer, minimum: 1, maximum: 1440, description: stopped (timed_out) once it has run this long since it first started }
+        overlap: { type: string, enum: [skip, allow, replace], description: what a due run does while an earlier one is still going }
+    Job:
+      allOf:
+        - { $ref: "#/components/schemas/JobSettings" }
+        - type: object
+          properties:
+            name: { type: string }
+            units: { type: integer }
+            next_run: { type: integer, description: "Unix ms; absent when off or without a schedule" }
+            last_run: { type: integer, description: when the schedule last fired }
+            owner: { type: string }
+            org_id: { type: string }
+            org_name: { type: string }
+            created: { type: integer }
+            credits: { type: number, description: spent on every run so far }
+            runs: { type: integer }
+            last: { $ref: "#/components/schemas/Run" }
+            history: { type: array, items: { $ref: "#/components/schemas/Run" }, description: one job only }
+    Run:
+      type: object
+      properties:
+        name: { type: string, example: backup-3fa2b1c9 }
+        trigger: { type: string, enum: [schedule, manual] }
+        state: { type: string, enum: [queued, retrying, running, done, failed, timed_out, skipped, cancelled] }
+        note: { type: string, description: "why it was skipped, cancelled or timed out" }
+        due: { type: integer, description: a scheduled run's due time (Unix ms) }
+        created: { type: integer }
+        started: { type: integer }
+        ended: { type: integer }
+        attempts: { type: integer }
+        exit_code: { type: integer, description: of the latest attempt }
+        machine: { type: string, description: of the latest attempt }
+        credits: { type: number, description: "billed per minute started: 61 s costs 2 minutes" }
+        tries:
+          type: array
+          description: one run only
+          items:
+            type: object
+            properties:
+              attempt: { type: integer }
+              machine: { type: string }
+              state: { type: string }
+              exit_code: { type: integer }
+              error: { type: string }
+              output: { type: string, description: its last lines }
+              started: { type: integer }
+              ended: { type: integer }
     Capacity:
       type: object
       properties:

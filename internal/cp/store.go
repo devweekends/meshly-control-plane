@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   client TEXT NOT NULL DEFAULT 'web', expires_at BIGINT NOT NULL);
+-- A person's GitHub tokens, sealed (githubapp.go). What they may read is asked of GitHub each time.
+CREATE TABLE IF NOT EXISTS github_connections(
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, github_id BIGINT NOT NULL, login TEXT NOT NULL,
+  token TEXT NOT NULL, refresh TEXT NOT NULL DEFAULT '', token_expires BIGINT NOT NULL DEFAULT 0,
+  refresh_expires BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS github_connections_github ON github_connections(github_id);
 CREATE TABLE IF NOT EXISTS capacity(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_id TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
   machine_id TEXT, cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL,
@@ -115,6 +121,16 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAUL
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
 -- source: where an app built from source comes from (JSON, builds.go); '' for an image.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+-- config_rev counts changes to an app's variables and secrets, and each copy
+-- records the one it started with (config.go). rollout_config is what to go
+-- back to if a change fails; builds.config is the change a build makes when it succeeds.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS config_rev BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_config TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS config_rev BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE builds ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT '';
+-- project: the apps imported together from one repository share this label; '' for the others.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS project TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS digest TEXT NOT NULL DEFAULT '';
 -- Health checks (health.go): workloads.health is the app's check (JSON; '' =
 -- the default TCP check); each copy's latest result, last failure and restarts
@@ -136,6 +152,30 @@ UPDATE machines m SET owner_id = a.id FROM (SELECT DISTINCT ON (org_id) org_id, 
   WHERE org_id IS NOT NULL AND org_role = 'admin' ORDER BY org_id, created_at) a WHERE m.org_id = a.org_id AND m.owner_id = '';
 UPDATE capacity c SET owner_id = a.id FROM (SELECT DISTINCT ON (org_id) org_id, id FROM users
   WHERE org_id IS NOT NULL AND org_role = 'admin' ORDER BY org_id, created_at) a WHERE c.org_id = a.org_id AND c.owner_id = '';
+-- Jobs (jobs.go): a container to run to completion, now or on a schedule. Each
+-- run is a workload of kind 'job' with job_id set, so placement, retries,
+-- moving off a lost machine and billing are the ones every job already has.
+-- schedule is a cron expression read in timezone ('' = run only by hand);
+-- next_run_at is when the control plane starts the next run (0 = none).
+-- overlap is what a due run does while an earlier one is still going: skip,
+-- allow or replace. state is 'active' or 'removed'.
+CREATE TABLE IF NOT EXISTS jobs(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, image TEXT NOT NULL, cmd TEXT NOT NULL DEFAULT '[]', env TEXT NOT NULL DEFAULT '{}',
+  cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL, units INTEGER NOT NULL, size TEXT NOT NULL DEFAULT '',
+  schedule TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT 'UTC', enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  retries INTEGER NOT NULL DEFAULT 2, max_minutes INTEGER NOT NULL DEFAULT 60, overlap TEXT NOT NULL DEFAULT 'skip',
+  next_run_at BIGINT NOT NULL DEFAULT 0, last_run_at BIGINT NOT NULL DEFAULT 0,
+  owner TEXT NOT NULL, created_by TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
+  state TEXT NOT NULL DEFAULT 'active', created_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS jobs_due ON jobs(next_run_at) WHERE state = 'active' AND enabled;
+-- A run: its job, what started it (schedule or manual), when it was due, its
+-- time limit, and a note on why it ended the way it did (skipped, timed out).
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS job_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_trigger TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_due BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_max_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_note TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS workloads_job ON workloads(job_id, created_at) WHERE job_id <> '';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.
