@@ -496,29 +496,37 @@ func (s *Server) DomainsHTTPHandler() http.Handler {
 	return s.dom.certs.HTTPHandler(redirect) // which asks certPolicy before answering a challenge
 }
 
-// openDomainListeners opens the custom-domain listeners and returns how to
-// serve each one. A busy port fails here, at start.
-func (s *Server) openDomainListeners() ([]func() error, error) {
+// domainServer is an open custom-domain listener and the server for it.
+type domainServer struct {
+	srv   *http.Server
+	ln    net.Listener
+	tlsOn bool
+}
+
+func (d domainServer) serve() error {
+	if d.tlsOn {
+		return d.srv.ServeTLS(d.ln, "", "")
+	}
+	return d.srv.Serve(d.ln)
+}
+
+// openDomainListeners opens the custom-domain listeners, ready to serve. A
+// busy port fails here, at start.
+func (s *Server) openDomainListeners() ([]domainServer, error) {
 	if !s.domainsOn() {
 		return nil, nil
 	}
-	var serve []func() error
-	var opened []net.Listener
+	var serve []domainServer
 	open := func(what, addr string, srv *http.Server, tlsOn bool) error {
 		ln, network, err := listenOn(addr)
 		if err != nil {
-			for _, l := range opened {
-				l.Close()
+			for _, d := range serve {
+				d.ln.Close()
 			}
 			return fmt.Errorf("custom domains (%s): %w", what, err)
 		}
-		opened = append(opened, ln)
 		log.Printf("custom domains: %s on %s (%s), for names pointed at %s", what, addr, network, s.cfg.DomainsTarget)
-		if tlsOn {
-			serve = append(serve, func() error { return srv.ServeTLS(ln, "", "") })
-		} else {
-			serve = append(serve, func() error { return srv.Serve(ln) })
-		}
+		serve = append(serve, domainServer{srv: srv, ln: ln, tlsOn: tlsOn})
 		return nil
 	}
 	// Visitors' idle connections are closed after a while, so they can't pile up.

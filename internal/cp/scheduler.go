@@ -126,17 +126,7 @@ func (s *Server) kickAssigner() {
 	}
 }
 
-func (s *Server) assignLoop() {
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-s.assign:
-		case <-t.C:
-		}
-		s.assignOnce()
-	}
-}
+func (s *Server) assignLoop() { s.loop(5*time.Second, s.assign, s.assignOnce) }
 
 func (s *Server) assignOnce() {
 	rows, err := s.db.Query(`SELECT id, name, kind, state, owner, mode, COALESCE(org_id, ''), replicas, retries, cpu_milli, mem_mb,

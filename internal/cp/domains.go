@@ -583,11 +583,7 @@ ORDER BY checked_at, created_at LIMIT ?`,
 // domainLoop checks the claims that are due, then gets the certificates that
 // verified hosts still need (domains_serve.go).
 func (s *Server) domainLoop() {
-	t := time.NewTicker(s.cfg.DomainsCheckEvery)
-	defer t.Stop()
-	for range t.C {
-		s.domainsOnce(time.Now())
-	}
+	s.loop(s.cfg.DomainsCheckEvery, nil, func() { s.domainsOnce(time.Now()) })
 }
 
 func (s *Server) domainsOnce(now time.Time) {

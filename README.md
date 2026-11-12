@@ -143,6 +143,7 @@ The live platform's services, update steps and recovery are in [`docs/operations
 - nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`. The registry's own name sends `/v2/` to the control plane with `client_max_body_size 0` and both bufferings off (layers are large and stream).
 
 ## How the owner of a shared laptop is protected
+- The control plane stops gracefully on SIGTERM (systemd stopping or restarting it) or Ctrl-C: it stops taking connections, answers held agent syncs at once, lets each background loop finish its round, and gives requests in flight up to `-drain` (default 10 s) to finish. A second signal stops it at once. Keep systemd's `TimeoutStopSec` above `-drain`.
 
 1. **CPU:** shared containers get the lowest CPU weight (`--cpu-shares 2`).
 2. **Memory, slow path:** the agent reports only what is free beyond a reserve (512 MB or 10% of RAM); the scheduler uses the smaller of that and the owner's offer.

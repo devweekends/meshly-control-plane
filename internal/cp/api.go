@@ -39,6 +39,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fyp/internal/detect"
@@ -87,6 +88,9 @@ type Config struct {
 	ACMEEmail         string        // optional contact for the ACME account
 	DomainsResolver   string        // a DNS server (host:port) for the checks; empty = the system's
 	DomainsCheckEvery time.Duration // how often claims that are due are checked; 0 = a minute
+	// Drain is how long requests in flight may take to finish when the control
+	// plane stops (shutdown.go); 0 = 10 seconds.
+	Drain time.Duration
 }
 
 type Server struct {
@@ -123,6 +127,11 @@ type Server struct {
 	lookupTXT func(ctx context.Context, name string) ([]string, error)
 	lookupIP  func(ctx context.Context, host string) ([]net.IP, error)
 	dom       *customDomains // serving custom domains (domains_serve.go)
+	// stopping is closed when the control plane starts to stop (shutdown.go):
+	// loops start no new round, and held agent syncs are answered at once.
+	stopping chan struct{}
+	stopOnce sync.Once
+	loops    sync.WaitGroup // the background loops, which shutdown waits for
 }
 
 func New(cfg Config) (*Server, error) {
@@ -141,6 +150,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.TokenTTL <= 0 {
 		cfg.TokenTTL = 10 * time.Minute
+	}
+	if cfg.Drain <= 0 {
+		cfg.Drain = defaultDrain
 	}
 	if err := checkDomainsConfig(&cfg); err != nil {
 		return nil, err
@@ -183,7 +195,7 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("connecting GitHub is off: %v", err) // nothing else needs it
 	}
 	resolver := newResolver(cfg.DomainsResolver)
-	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
+	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
@@ -214,37 +226,6 @@ func listenOn(addr string) (net.Listener, string, error) {
 	}
 	ln, err := net.Listen(network, addr)
 	return ln, network, err
-}
-
-func (s *Server) Run() error {
-	ln, network, err := listenOn(s.cfg.Addr)
-	if err != nil {
-		return err
-	}
-	// Custom domains' listeners open now too, so a busy port fails at start.
-	serveDomains, err := s.openDomainListeners()
-	if err != nil {
-		ln.Close()
-		return err
-	}
-	go s.assignLoop()
-	go s.livenessLoop()
-	go s.meterLoop()
-	go s.platformMetricsLoop()
-	go s.renewLoop()
-	go s.cronLoop()
-	if s.domainsOn() {
-		go s.domainLoop()
-	}
-	log.Printf("control plane listening on %s (%s)", s.cfg.Addr, network)
-	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	// Whichever listener fails first stops the control plane.
-	errs := make(chan error, 1+len(serveDomains))
-	go func() { errs <- srv.Serve(ln) }()
-	for _, serve := range serveDomains {
-		go func() { errs <- serve() }()
-	}
-	return <-errs
 }
 
 // Handler serves the Agent API, the admin-token API for the CLI, and the dashboard.
@@ -336,6 +317,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-woken:
 		case <-time.After(s.holdFor(machineID)):
+		case <-s.stopping: // answer now: the agent reaches the next control plane sooner
 		case <-r.Context().Done():
 			return
 		}

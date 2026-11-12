@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"fyp/internal/proto"
 )
@@ -51,13 +50,11 @@ WHERE i.id = ? AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.instance_id = i.id
 }
 
 func (s *Server) meterLoop() {
-	t := time.NewTicker(s.cfg.MeterEvery)
-	defer t.Stop()
-	for range t.C {
+	s.loop(s.cfg.MeterEvery, nil, func() {
 		if err := s.meterOnce(nowMS()); err != nil {
 			log.Printf("meter: %v", err)
 		}
-	}
+	})
 }
 
 // meterOnce closes the leases of copies that stopped, then bills every lease

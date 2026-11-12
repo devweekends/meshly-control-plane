@@ -87,13 +87,7 @@ func scanJob(sc interface{ Scan(...any) error }) (jobRow, error) {
 
 // --- the loop
 
-func (s *Server) cronLoop() {
-	t := time.NewTicker(cronEvery)
-	defer t.Stop()
-	for range t.C {
-		s.cronOnce(time.Now())
-	}
-}
+func (s *Server) cronLoop() { s.loop(cronEvery, nil, func() { s.cronOnce(time.Now()) }) }
 
 // cronOnce starts every run that is due by now, then ends runs past their limit.
 func (s *Server) cronOnce(now time.Time) {

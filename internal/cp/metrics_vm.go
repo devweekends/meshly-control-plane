@@ -222,11 +222,7 @@ func (v *vmStore) instancesSeries(ids []string, window time.Duration) ([]point, 
 
 // platformMetricsLoop writes the platform-wide numbers every minute.
 func (s *Server) platformMetricsLoop() {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	for range t.C {
-		s.metrics.addPlatform(s.platformSamples())
-	}
+	s.loop(time.Minute, nil, func() { s.metrics.addPlatform(s.platformSamples()) })
 }
 
 func orgLabel(org string) string {

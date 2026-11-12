@@ -18,13 +18,7 @@ import (
 //     all gone is down now, so its apps fail over in seconds, not minutes;
 //   - an organization's lease that has run out stops its app.
 
-func (s *Server) livenessLoop() {
-	t := time.NewTicker(2 * time.Second)
-	defer t.Stop()
-	for range t.C {
-		s.livenessOnce()
-	}
-}
+func (s *Server) livenessLoop() { s.loop(2*time.Second, nil, s.livenessOnce) }
 
 func (s *Server) livenessOnce() {
 	now := nowMS()

@@ -529,13 +529,7 @@ func (s *Server) renewToken(ctx context.Context, userID string, needed func(gith
 // renewLoop keeps connections alive however long their owners stay away: a
 // refresh token lasts six months, and spending one brings a new one. So someone
 // connects once, and has to again only if they take back the permission on GitHub.
-func (s *Server) renewLoop() {
-	t := time.NewTicker(githubRenewEvery)
-	defer t.Stop()
-	for range t.C {
-		s.renewEnding()
-	}
-}
+func (s *Server) renewLoop() { s.loop(githubRenewEvery, nil, s.renewEnding) }
 
 func (s *Server) renewEnding() {
 	if s.app == nil {

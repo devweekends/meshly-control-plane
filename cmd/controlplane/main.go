@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"fyp/internal/cp"
@@ -59,6 +62,7 @@ func main() {
 	flag.StringVar(&c.ACMEDirectory, "acme-directory", envOr("ACME_DIRECTORY", "https://acme-v02.api.letsencrypt.org/directory"), "where custom-domain certificates come from; Let's Encrypt's staging is https://acme-staging-v02.api.letsencrypt.org/directory (env ACME_DIRECTORY)")
 	flag.StringVar(&c.ACMEEmail, "acme-email", envOr("ACME_EMAIL", ""), "optional contact address for the ACME account (env ACME_EMAIL)")
 	flag.StringVar(&c.DomainsResolver, "domains-resolver", envOr("DOMAINS_RESOLVER", ""), "a DNS server, host:port, for the custom-domain checks (env DOMAINS_RESOLVER; empty = the system's)")
+	flag.DurationVar(&c.Drain, "drain", 10*time.Second, "when the control plane stops (SIGTERM, Ctrl-C), how long requests in flight may take to finish")
 	flag.Parse()
 	if c.PikoSecret == "" {
 		log.Fatal("-piko-secret is required")
@@ -72,5 +76,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Fatal(s.Run())
+	// SIGTERM (systemd stopping or restarting the service) or Ctrl-C stops the
+	// control plane gracefully; a second one stops it at once.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() { <-ctx.Done(); stop() }()
+	err = s.Run(ctx)
+	s.Close()
+	if err != nil {
+		log.Fatal(err)
+	}
 }
