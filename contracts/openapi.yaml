@@ -23,6 +23,7 @@ security:
 tags:
   - name: accounts
   - name: deploy
+  - name: jobs
   - name: provide
   - name: usage
   - name: organization
@@ -402,6 +403,107 @@ paths:
         "200": { description: Changed }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs:
+    get:
+      tags: [jobs]
+      summary: Your jobs; ?all=1 lets an admin see every job in the cloud
+      parameters:
+        - { $ref: "#/components/parameters/Org" }
+        - { name: all, in: query, schema: { type: string } }
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Job" } } } } }
+    post:
+      tags: [jobs]
+      summary: Create a job (a container run to completion, by hand or on a schedule)
+      description: |
+        Left out: enabled true, retries 2, max_minutes 60, overlap skip,
+        timezone UTC, size small. A schedule of "" means the job runs only by hand.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/JobSettings" }
+                - { type: object, required: [name, image], properties: { name: { type: string } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    get:
+      tags: [jobs]
+      summary: A job with its newest 50 runs (history)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [jobs]
+      summary: Change a job's settings; fields left out keep their values
+      description: |
+        The on/off switch is {"enabled": false}. env, when sent, is the whole new
+        set. Runs already started keep the settings they started with; the next
+        run time is worked out again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JobSettings" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [jobs]
+      summary: Remove a job; a run still going is stopped, past runs stay recorded
+      responses:
+        "200": { description: Removed }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}/runs:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    post:
+      tags: [jobs]
+      summary: Run it now
+      description: |
+        The overlap rule applies: replace stops the run still going, allow runs
+        both, and skip answers 409 while a run is still going.
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}/runs/{run}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: run, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [jobs]
+      summary: One run, with each attempt's machine, exit code and output (tries)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/jobs/{name}/runs/{run}/cancel:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: run, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [jobs]
+      summary: Stop a run that is waiting or running
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/schedules/next:
+    get:
+      tags: [jobs]
+      summary: The next five times a cron expression fires in a time zone (for the form)
+      parameters:
+        - { name: schedule, in: query, required: true, schema: { type: string }, example: "*/15 * * * *" }
+        - { name: timezone, in: query, schema: { type: string, default: UTC }, example: Asia/Karachi }
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { next: { type: array, items: { type: integer, description: Unix ms } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
   /egress/{path}:
     parameters:
       - { name: path, in: path, required: true, schema: { type: string }, description: "the API's own path and query, e.g. v1/chat/completions" }
@@ -1053,6 +1155,67 @@ components:
             of: { type: integer, description: copies the app wants }
             since: { type: integer }
         update_error: { type: string, description: why the last redeploy was rolled back (shown for a day) }
+    JobSettings:
+      type: object
+      properties:
+        image: { type: string }
+        cmd: { type: array, items: { type: string }, description: 'the command; the dashboard sends ["sh", "-c", text]' }
+        size: { type: string, enum: [small, medium, large, custom] }
+        cpu_milli: { type: integer, description: custom size only }
+        mem_mb: { type: integer, description: custom size only }
+        env: { type: object, additionalProperties: { type: string } }
+        schedule: { type: string, description: 'five-field cron (minute hour day-of-month month day-of-week), or @hourly, @daily, @weekly, @monthly, @yearly; "" = by hand only', example: "0 3 * * *" }
+        timezone: { type: string, description: an IANA time zone, example: Asia/Karachi }
+        enabled: { type: boolean, description: the schedule's on/off switch }
+        retries: { type: integer, minimum: 0, maximum: 5, description: "runs again after an error exit, a failed start or a lost machine" }
+        max_minutes: { type: integer, minimum: 1, maximum: 1440, description: stopped (timed_out) once it has run this long since it first started }
+        overlap: { type: string, enum: [skip, allow, replace], description: what a due run does while an earlier one is still going }
+    Job:
+      allOf:
+        - { $ref: "#/components/schemas/JobSettings" }
+        - type: object
+          properties:
+            name: { type: string }
+            units: { type: integer }
+            next_run: { type: integer, description: "Unix ms; absent when off or without a schedule" }
+            last_run: { type: integer, description: when the schedule last fired }
+            owner: { type: string }
+            org_id: { type: string }
+            org_name: { type: string }
+            created: { type: integer }
+            credits: { type: number, description: spent on every run so far }
+            runs: { type: integer }
+            last: { $ref: "#/components/schemas/Run" }
+            history: { type: array, items: { $ref: "#/components/schemas/Run" }, description: one job only }
+    Run:
+      type: object
+      properties:
+        name: { type: string, example: backup-3fa2b1c9 }
+        trigger: { type: string, enum: [schedule, manual] }
+        state: { type: string, enum: [queued, retrying, running, done, failed, timed_out, skipped, cancelled] }
+        note: { type: string, description: "why it was skipped, cancelled or timed out" }
+        due: { type: integer, description: a scheduled run's due time (Unix ms) }
+        created: { type: integer }
+        started: { type: integer }
+        ended: { type: integer }
+        attempts: { type: integer }
+        exit_code: { type: integer, description: of the latest attempt }
+        machine: { type: string, description: of the latest attempt }
+        credits: { type: number, description: "billed per minute started: 61 s costs 2 minutes" }
+        tries:
+          type: array
+          description: one run only
+          items:
+            type: object
+            properties:
+              attempt: { type: integer }
+              machine: { type: string }
+              state: { type: string }
+              exit_code: { type: integer }
+              error: { type: string }
+              output: { type: string, description: its last lines }
+              started: { type: integer }
+              ended: { type: integer }
     Capacity:
       type: object
       properties:

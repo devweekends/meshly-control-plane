@@ -21,7 +21,7 @@ The October brief, item by item:
 | 5. Health checks | Partly. A tunnel opens only once the app accepts connections. There is no HTTP health path (step 18) |
 | 6. Terminal access | Not started (step 24) |
 | 7. Custom domains | Not started (step 17) |
-| 8. Cron jobs | Not started; one-off jobs work in the scheduler and agent (step 19) |
+| 8. Cron jobs | **Built 2026-11-12**: jobs in the dashboard and API, cron schedules with a time zone, retries, a time limit, an overlap rule and an on/off switch, run history with output, billing per run-minute (step 19) |
 
 ## Now: deploys like Vercel's
 
@@ -178,7 +178,7 @@ This runs alongside Phases 2 and 3. Each row starts when its limit gets close, i
 
 Each kind plugs into the resource model. In order, because each depends on the ones before:
 
-**19. Workers and cron jobs.** A worker is a service with no address; a cron job is the existing job with a schedule.
+**19. Workers and cron jobs.** A worker is a service with no address; a cron job is the existing job with a schedule. **Cron jobs built 2026-11-12** (`internal/cp/jobs.go`, `cron.go`); workers not started. Not yet in jobs: secrets, images built from source.
 
 **20. Private networks inside a project.** On one machine first, then between machines, which needs an overlay network. Secrets that are database passwords stop crossing the public internet.
 
