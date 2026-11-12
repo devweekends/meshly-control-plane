@@ -32,9 +32,16 @@ import (
 // files (sent as a Bearer token), and the database keeps only its hash.
 
 const (
-	sessionCookie = "meshly_session"
-	sessionTTL    = 30 * 24 * time.Hour
-	passwordIters = 600_000 // OWASP's figure for PBKDF2-HMAC-SHA256
+	// The web app's session cookie. Over HTTPS it is __Host-meshly_session: a
+	// browser keeps a cookie with that prefix only if it is Secure, for the
+	// path / and for this host alone, so an app on a sibling name (they share
+	// the parent domain) can't plant one that signs a visitor's dashboard in
+	// to the app owner's account. Over plain HTTP (local development) browsers
+	// refuse the prefix, so it keeps the old name.
+	sessionCookie       = "meshly_session"
+	secureSessionCookie = "__Host-meshly_session"
+	sessionTTL          = 30 * 24 * time.Hour
+	passwordIters       = 600_000 // OWASP's figure for PBKDF2-HMAC-SHA256
 	// clientHeader marks requests from the desktop app ("desktop") or the CLI
 	// ("cli"): log-in answers them with the session token, since they have no
 	// cookie jar to keep it in.
@@ -256,6 +263,7 @@ func (s *Server) replySession(w http.ResponseWriter, r *http.Request, u account)
 		reply.Token = token
 	} else {
 		http.SetCookie(w, cookie(r, token, int(sessionTTL.Seconds())))
+		expireOldCookie(w, r)
 	}
 	writeJSON(w, 200, reply)
 }
@@ -344,6 +352,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hashToken(t))
 	}
 	http.SetCookie(w, cookie(r, "", -1))
+	expireOldCookie(w, r)
 	writeJSON(w, 200, map[string]string{"logged_out": "ok"})
 }
 
@@ -371,17 +380,42 @@ func (s *Server) handleMakeAdmin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"email": normEmail(req.Email), "admin": admin})
 }
 
-// cookie keeps the session token out of reach of page scripts, sends it only to
-// this site, and over HTTPS (nginx says so in X-Forwarded-Proto) never over plain HTTP.
-func cookie(r *http.Request, value string, maxAge int) *http.Cookie {
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	return &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Secure: secure}
+// overHTTPS: the request came over HTTPS, here or to nginx in front (it says
+// so in X-Forwarded-Proto).
+func overHTTPS(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
-// sessionToken is the session cookie, or the desktop app's or CLI's Bearer token.
+// sessionCookieName is the session cookie's name for the request's scheme.
+func sessionCookieName(r *http.Request) string {
+	if overHTTPS(r) {
+		return secureSessionCookie
+	}
+	return sessionCookie
+}
+
+// cookie keeps the session token out of reach of page scripts, sends it only to
+// this site, and over HTTPS never over plain HTTP. It has no Domain, so it is
+// this host's alone.
+func cookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: sessionCookieName(r), Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, Secure: overHTTPS(r)}
+}
+
+// expireOldCookie removes, over HTTPS, a session cookie under the name used
+// before __Host-meshly_session. It is never read over HTTPS any more.
+func expireOldCookie(w http.ResponseWriter, r *http.Request) {
+	if overHTTPS(r) {
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+			SameSite: http.SameSiteLaxMode, Secure: true})
+	}
+}
+
+// sessionToken is the session cookie, or the desktop app's or CLI's Bearer
+// token. Over HTTPS only __Host-meshly_session counts: a plain meshly_session
+// may have been planted for the parent domain by an app on a sibling name.
 func sessionToken(r *http.Request) string {
-	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+	if c, err := r.Cookie(sessionCookieName(r)); err == nil && c.Value != "" {
 		return c.Value
 	}
 	if clientOf(r) != "web" {

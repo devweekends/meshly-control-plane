@@ -22,6 +22,7 @@
 //	metrics*.go   metrics ingest: VictoriaMetrics, or SQLite when none is set
 //	logs.go       log lines: each copy's latest in Postgres, the history in VictoriaLogs
 //	routes.go     public URLs and Piko tokens
+//	domains*.go   custom domains: claims, DNS checks, certificates, the HTTPS proxy to Piko
 //	web.go        the dashboard's API (/api/v1) and the dashboard itself
 package cp
 
@@ -75,6 +76,17 @@ type Config struct {
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
+	// Custom domains (domains.go, domains_serve.go). DomainsTarget is the name
+	// people point a CNAME at, such as custom.meshlycloud.com; empty turns
+	// custom domains off.
+	DomainsTarget     string
+	DomainsHTTPS      string        // the HTTPS listener for custom domains, e.g. :443; empty = none
+	DomainsHTTP       string        // a plain HTTP listener, e.g. :80: ACME challenges, and redirects to HTTPS
+	PikoProxy         string        // Piko's proxy address, where custom-domain requests go; needed with DomainsHTTPS
+	ACMEDirectory     string        // where certificates come from; empty = Let's Encrypt
+	ACMEEmail         string        // optional contact for the ACME account
+	DomainsResolver   string        // a DNS server (host:port) for the checks; empty = the system's
+	DomainsCheckEvery time.Duration // how often claims that are due are checked; 0 = a minute
 }
 
 type Server struct {
@@ -106,6 +118,11 @@ type Server struct {
 	// (inspect.go); tests put fakes here.
 	defaultBranchOf func(ctx context.Context, owner, repo string) (string, error)
 	repoOf          func(ctx context.Context, owner, repo, commit string) (detect.Repo, error)
+	// lookupTXT and lookupIP answer the custom-domain checks (domains.go);
+	// tests put a fake DNS here.
+	lookupTXT func(ctx context.Context, name string) ([]string, error)
+	lookupIP  func(ctx context.Context, host string) ([]net.IP, error)
+	dom       *customDomains // serving custom domains (domains_serve.go)
 }
 
 func New(cfg Config) (*Server, error) {
@@ -124,6 +141,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.TokenTTL <= 0 {
 		cfg.TokenTTL = 10 * time.Minute
+	}
+	if err := checkDomainsConfig(&cfg); err != nil {
+		return nil, err
 	}
 	db, err := openStore(cfg.DatabaseURL)
 	if err != nil {
@@ -162,11 +182,16 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		log.Printf("connecting GitHub is off: %v", err) // nothing else needs it
 	}
-	return &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
+	resolver := newResolver(cfg.DomainsResolver)
+	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
-		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}}}, nil
+		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}},
+		lookupTXT:   resolver.LookupTXT,
+		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) }}
+	s.setupDomains()
+	return s, nil
 }
 
 func (s *Server) Close() {
@@ -177,17 +202,29 @@ func (s *Server) Close() {
 	s.db.Close()
 }
 
-func (s *Server) Run() error {
-	// An IPv4 address (e.g. 0.0.0.0:8080) gets an IPv4-only socket. Go otherwise
-	// opens a dual-stack one, and WSL then sometimes forwards only [::1] to Windows.
+// listenOn opens a TCP listener. An IPv4 address (e.g. 0.0.0.0:8080) gets an
+// IPv4-only socket. Go otherwise opens a dual-stack one, and WSL then sometimes
+// forwards only [::1] to Windows.
+func listenOn(addr string) (net.Listener, string, error) {
 	network := "tcp"
-	if host, _, err := net.SplitHostPort(s.cfg.Addr); err == nil {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
 		if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
 			network = "tcp4"
 		}
 	}
-	ln, err := net.Listen(network, s.cfg.Addr)
+	ln, err := net.Listen(network, addr)
+	return ln, network, err
+}
+
+func (s *Server) Run() error {
+	ln, network, err := listenOn(s.cfg.Addr)
 	if err != nil {
+		return err
+	}
+	// Custom domains' listeners open now too, so a busy port fails at start.
+	serveDomains, err := s.openDomainListeners()
+	if err != nil {
+		ln.Close()
 		return err
 	}
 	go s.assignLoop()
@@ -196,9 +233,18 @@ func (s *Server) Run() error {
 	go s.platformMetricsLoop()
 	go s.renewLoop()
 	go s.cronLoop()
+	if s.domainsOn() {
+		go s.domainLoop()
+	}
 	log.Printf("control plane listening on %s (%s)", s.cfg.Addr, network)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	return srv.Serve(ln)
+	// Whichever listener fails first stops the control plane.
+	errs := make(chan error, 1+len(serveDomains))
+	go func() { errs <- srv.Serve(ln) }()
+	for _, serve := range serveDomains {
+		go func() { errs <- serve() }()
+	}
+	return <-errs
 }
 
 // Handler serves the Agent API, the admin-token API for the CLI, and the dashboard.
@@ -869,9 +915,13 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 	rows.Close()
 	now := nowMS()
 	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, id)
+	var hosts []string // its custom domains, which go with it
 	if final == "removed" {
 		tx.Exec(`UPDATE workloads SET state = 'removed', name = name || '~' || ? WHERE id = ?`, strconv.FormatInt(now, 10), id)
 		tx.Exec(`DELETE FROM secrets WHERE workload_id = ?`, id) // nothing will use them again
+		if hosts, err = deleteClaims(tx, id); err != nil {
+			return 500, err
+		}
 	} else {
 		tx.Exec(`UPDATE workloads SET state = ? WHERE id = ?`, final, id)
 	}
@@ -881,6 +931,7 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 500, err
 	}
+	s.domainsFreed(hosts)
 	for _, m := range machines {
 		s.waits.wake(m)
 	}

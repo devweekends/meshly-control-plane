@@ -78,6 +78,11 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/deployments/{name}/logs/history", s.signedIn(s.handleDeploymentLogHistory))
 	api("PUT /api/v1/deployments/{name}/secrets/{secret}", s.signedIn(s.handleSetSecret))
 	api("PUT /api/v1/deployments/{name}/config", s.signedIn(s.handleSetConfig))
+	// Custom domains (domains.go)
+	api("GET /api/v1/deployments/{name}/domains", s.signedIn(s.handleListDomains))
+	api("POST /api/v1/deployments/{name}/domains", s.signedIn(s.handleAddDomain))
+	api("POST /api/v1/deployments/{name}/domains/{host}/verify", s.signedIn(s.handleCheckDomain))
+	api("DELETE /api/v1/deployments/{name}/domains/{host}", s.signedIn(s.handleRemoveDomain))
 	// Jobs: run now or on a schedule (jobs.go)
 	api("GET /api/v1/jobs", s.signedIn(s.handleListJobs))
 	api("POST /api/v1/jobs", s.signedIn(s.handleCreateJob))
@@ -164,7 +169,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
 	}
 	writeJSON(w, 200, map[string]any{"user": u, "credits": s.creditsOf(u.ID), "app_url": s.cfg.AppURL,
 		"public_url": s.publicURL(), "downloads": avail, "sizes": sizesView(), "custom_size": customLimits(),
-		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}, "builds": s.buildsOn(), "github": s.app != nil})
+		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}, "builds": s.buildsOn(), "github": s.app != nil,
+		"domains": domainsInfo{On: s.domainsOn(), HTTPS: s.cfg.DomainsHTTPS != "", Target: s.cfg.DomainsTarget}})
 }
 
 // downloadPath is a file this control plane hands out, if it has it.

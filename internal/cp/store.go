@@ -176,6 +176,24 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_due BIGINT NOT NULL DEFAULT 0
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_max_ms BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_note TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS workloads_job ON workloads(job_id, created_at) WHERE job_id <> '';
+-- Custom domains (domains.go): a claim of a hostname for an app. status is
+-- pending (waiting for the TXT record), verified (proven: serves the app) or
+-- taken (another app verified this host first). Only one claim per host can be
+-- verified; pending claims never block anyone.
+CREATE TABLE IF NOT EXISTS domains(
+  id TEXT PRIMARY KEY, host TEXT NOT NULL, workload_id TEXT NOT NULL,
+  created_by TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
+  token TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '',
+  failures INTEGER NOT NULL DEFAULT 0, pointing BOOLEAN NOT NULL DEFAULT FALSE,
+  checked_at BIGINT NOT NULL DEFAULT 0, verified_at BIGINT NOT NULL DEFAULT 0,
+  cert_until BIGINT NOT NULL DEFAULT 0, cert_error TEXT NOT NULL DEFAULT '', cert_tried_at BIGINT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS domains_verified_host ON domains(host) WHERE status = 'verified';
+CREATE UNIQUE INDEX IF NOT EXISTS domains_claim ON domains(host, workload_id);
+CREATE INDEX IF NOT EXISTS domains_workload ON domains(workload_id);
+-- Certificates and the ACME account key for custom domains (autocert's cache),
+-- sealed with the secrets key when there is one.
+CREATE TABLE IF NOT EXISTS certs(key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at BIGINT NOT NULL);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

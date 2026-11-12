@@ -218,7 +218,7 @@ paths:
       tags: [deploy]
       summary: Open in the browser to connect GitHub; sends the person to GitHub and back to the callback
       responses:
-        "302": { description: To GitHub, to /login, or back to the import page with ?github=off }
+        "302": { description: "To GitHub, to /login, or back to the import page with ?github=off" }
   /api/v1/github/callback:
     get:
       tags: [deploy]
@@ -342,7 +342,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
     delete:
       tags: [deploy]
-      summary: Stop every copy and free the name
+      summary: Stop every copy and free the name; its custom domains are removed too
       responses: { "200": { description: Removed } }
   /api/v1/deployments/{name}/config:
     parameters:
@@ -403,6 +403,66 @@ paths:
         "200": { description: Changed }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{name}/domains:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    get:
+      tags: [deploy]
+      summary: An app's custom domains, newest first
+      description: |
+        Services only. Every custom-domain endpoint answers 400 "custom domains
+        are off on this server" when the control plane has no -domains-target.
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Domain" } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [deploy]
+      summary: Add a custom domain to an app, and get the DNS records to create
+      description: |
+        The name is tidied (spaces, capitals and a trailing dot go; letters
+        outside ASCII become xn-- form) and must be one someone can own: not an
+        IP address, a single name, localhost or a .local name, a wildcard, or a
+        name of this platform (its dashboard, its apps' domain, its registry,
+        its tunnels, the domain target, or anything under them). An app has at
+        most 10. The new domain is checked at once. A domain someone only added
+        (pending) blocks nobody; once one app's domain is verified, nobody else
+        can add that name until it is removed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [host], properties: { host: { type: string, example: shop.example.com } } }
+      responses:
+        "201": { content: { application/json: { schema: { $ref: "#/components/schemas/Domain" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: '"this app already has that domain", or "this domain is already connected to an app" (another app''s is verified)'
+          content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
+  /api/v1/deployments/{name}/domains/{host}:
+    parameters: [{ $ref: "#/components/parameters/Name" }, { $ref: "#/components/parameters/Host" }]
+    delete:
+      tags: [deploy]
+      summary: Remove a custom domain; a verified one stops serving at once and its certificates are deleted
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/deployments/{name}/domains/{host}/verify:
+    parameters: [{ $ref: "#/components/parameters/Name" }, { $ref: "#/components/parameters/Host" }]
+    post:
+      tags: [deploy]
+      summary: Check a custom domain's DNS records now
+      description: |
+        The control plane also checks by itself: a pending domain every minute in
+        its first hour, every 10 minutes in its first day, then hourly; a verified
+        or taken one every 6 hours. A domain can be checked at most once every 10
+        seconds (429 "wait a few seconds").
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Domain" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /api/v1/jobs:
     get:
       tags: [jobs]
@@ -818,7 +878,7 @@ paths:
 
 components:
   securitySchemes:
-    cookie: { type: apiKey, in: cookie, name: meshly_session }
+    cookie: { type: apiKey, in: cookie, name: __Host-meshly_session, description: "Over HTTPS. Over plain HTTP (local development) it is meshly_session, and each scheme reads only its own name." }
     session: { type: http, scheme: bearer, description: "Session token for the desktop app and CLI (with X-Meshly-Client)" }
     standIn: { type: http, scheme: bearer, description: "A community app's stand-in key (ccs_…), from its environment; Basic auth, another header or the query work too" }
   parameters:
@@ -836,6 +896,12 @@ components:
       name: minutes
       in: query
       schema: { type: integer, minimum: 5, maximum: 43200, default: 30 }
+    Host:
+      name: host
+      in: path
+      required: true
+      description: a custom domain of the app, as the list shows it
+      schema: { type: string, example: shop.example.com }
   responses:
     Error:
       description: Error
@@ -969,6 +1035,15 @@ components:
           description: the bounds of a custom size
           properties: { min_cpu_milli: { type: integer }, max_cpu_milli: { type: integer }, min_mem_mb: { type: integer }, max_mem_mb: { type: integer } }
         modes: { type: array, items: { type: string } }
+        builds: { type: boolean, description: this cloud builds apps from source }
+        github: { type: boolean, description: people can connect GitHub }
+        domains:
+          type: object
+          description: custom domains on this control plane
+          properties:
+            on: { type: boolean, description: "apps can have custom domains (the control plane has a -domains-target)" }
+            https: { type: boolean, description: "it serves them over HTTPS itself (-domains-https), so it gets their certificates; without it, domains can be verified but not served" }
+            target: { type: string, example: custom.meshlycloud.com, description: where their CNAMEs point; empty when off }
     Size:
       type: object
       description: "Billing counts units of ¼ core and 256 MB (small = 1, medium = 2, large = 4); a custom size pays for the units it covers, whichever of CPU and memory needs more"
@@ -1176,6 +1251,33 @@ components:
             since: { type: integer }
         update_error: { type: string, description: why the last redeploy was rolled back (shown for a day) }
         health: { $ref: "#/components/schemas/HealthCheck" }
+    Domain:
+      type: object
+      description: |
+        A custom domain of an app. Its owner proves the name is theirs with a TXT
+        record (txt_name holding txt_value) and points it here with a CNAME to
+        cname; a root domain, where DNS allows no CNAME, gets A or AAAA records
+        with the addresses instead. Once verified, the name serves the app over
+        HTTPS, with a Let's Encrypt certificate. A verified domain whose TXT
+        record is missing at 3 checks in a row goes back to pending and stops
+        serving; a failed lookup changes nothing. Times are Unix ms; 0 means never.
+      properties:
+        host: { type: string, example: shop.example.com }
+        status:
+          type: string
+          enum: [pending, verified, taken]
+          description: "pending: waiting for its TXT record; verified: proven, it serves the app; taken: another account verified the same name first (pending again once that one goes)"
+        error: { type: string, description: why the last check failed, or why it went back to pending }
+        txt_name: { type: string, example: _meshly-verify.shop.example.com }
+        txt_value: { type: string, description: 32 hex characters, this domain's own token }
+        cname: { type: string, example: custom.meshlycloud.com, description: where the name points (the control plane's -domains-target) }
+        addresses: { type: array, items: { type: string }, example: ["203.0.113.10"], description: "for a root domain only: cname's addresses now, for A (IPv4) and AAAA (IPv6) records; empty when they could not be looked up" }
+        pointing: { type: boolean, description: the name's addresses already include one of cname's }
+        checked_at: { type: integer }
+        verified_at: { type: integer }
+        cert_until: { type: integer, description: when its certificate ends; 0 while it has none }
+        cert_error: { type: string, description: why the last attempt to get its certificate failed }
+        url: { type: string, example: "https://shop.example.com/" }
     JobSettings:
       type: object
       properties:

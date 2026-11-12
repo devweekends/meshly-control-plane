@@ -50,6 +50,15 @@ func main() {
 	flag.Float64Var(&c.EgressRate, "egress-rate", 10, "API calls a second each copy of a community app may make through /egress")
 	flag.BoolVar(&c.PrivateRegistries, "private-registries", os.Getenv("PRIVATE_REGISTRIES") != "",
 		"let image checks reach registries on loopback and private addresses, plain HTTP too: development only (env PRIVATE_REGISTRIES)")
+	// Custom domains: people point their own names at -domains-target, prove
+	// them with a TXT record, and the listeners below serve them over HTTPS.
+	flag.StringVar(&c.DomainsTarget, "domains-target", envOr("DOMAINS_TARGET", ""), "the name people point a custom domain's CNAME at, e.g. custom.meshlycloud.com (env DOMAINS_TARGET; empty = custom domains off)")
+	flag.StringVar(&c.DomainsHTTPS, "domains-https", envOr("DOMAINS_HTTPS", ""), "the HTTPS listener for custom domains, e.g. :443 (env DOMAINS_HTTPS; empty = none)")
+	flag.StringVar(&c.DomainsHTTP, "domains-http", envOr("DOMAINS_HTTP", ""), "a plain HTTP listener for custom domains, e.g. :80: answers Let's Encrypt's HTTP-01 challenges and redirects the rest to HTTPS (env DOMAINS_HTTP; empty = none)")
+	flag.StringVar(&c.PikoProxy, "piko-proxy", envOr("PIKO_PROXY", ""), "Piko's proxy address, where custom-domain requests go, e.g. http://127.0.0.1:8000 (env PIKO_PROXY; required with -domains-https)")
+	flag.StringVar(&c.ACMEDirectory, "acme-directory", envOr("ACME_DIRECTORY", "https://acme-v02.api.letsencrypt.org/directory"), "where custom-domain certificates come from; Let's Encrypt's staging is https://acme-staging-v02.api.letsencrypt.org/directory (env ACME_DIRECTORY)")
+	flag.StringVar(&c.ACMEEmail, "acme-email", envOr("ACME_EMAIL", ""), "optional contact address for the ACME account (env ACME_EMAIL)")
+	flag.StringVar(&c.DomainsResolver, "domains-resolver", envOr("DOMAINS_RESOLVER", ""), "a DNS server, host:port, for the custom-domain checks (env DOMAINS_RESOLVER; empty = the system's)")
 	flag.Parse()
 	if c.PikoSecret == "" {
 		log.Fatal("-piko-secret is required")
