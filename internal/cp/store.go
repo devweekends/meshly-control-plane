@@ -145,6 +145,30 @@ UPDATE machines m SET owner_id = a.id FROM (SELECT DISTINCT ON (org_id) org_id, 
   WHERE org_id IS NOT NULL AND org_role = 'admin' ORDER BY org_id, created_at) a WHERE m.org_id = a.org_id AND m.owner_id = '';
 UPDATE capacity c SET owner_id = a.id FROM (SELECT DISTINCT ON (org_id) org_id, id FROM users
   WHERE org_id IS NOT NULL AND org_role = 'admin' ORDER BY org_id, created_at) a WHERE c.org_id = a.org_id AND c.owner_id = '';
+-- Jobs (jobs.go): a container to run to completion, now or on a schedule. Each
+-- run is a workload of kind 'job' with job_id set, so placement, retries,
+-- moving off a lost machine and billing are the ones every job already has.
+-- schedule is a cron expression read in timezone ('' = run only by hand);
+-- next_run_at is when the control plane starts the next run (0 = none).
+-- overlap is what a due run does while an earlier one is still going: skip,
+-- allow or replace. state is 'active' or 'removed'.
+CREATE TABLE IF NOT EXISTS jobs(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, image TEXT NOT NULL, cmd TEXT NOT NULL DEFAULT '[]', env TEXT NOT NULL DEFAULT '{}',
+  cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL, units INTEGER NOT NULL, size TEXT NOT NULL DEFAULT '',
+  schedule TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT 'UTC', enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  retries INTEGER NOT NULL DEFAULT 2, max_minutes INTEGER NOT NULL DEFAULT 60, overlap TEXT NOT NULL DEFAULT 'skip',
+  next_run_at BIGINT NOT NULL DEFAULT 0, last_run_at BIGINT NOT NULL DEFAULT 0,
+  owner TEXT NOT NULL, created_by TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
+  state TEXT NOT NULL DEFAULT 'active', created_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS jobs_due ON jobs(next_run_at) WHERE state = 'active' AND enabled;
+-- A run: its job, what started it (schedule or manual), when it was due, its
+-- time limit, and a note on why it ended the way it did (skipped, timed out).
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS job_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_trigger TEXT NOT NULL DEFAULT '';
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_due BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_max_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_note TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS workloads_job ON workloads(job_id, created_at) WHERE job_id <> '';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

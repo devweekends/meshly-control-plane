@@ -78,6 +78,16 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/deployments/{name}/logs/history", s.signedIn(s.handleDeploymentLogHistory))
 	api("PUT /api/v1/deployments/{name}/secrets/{secret}", s.signedIn(s.handleSetSecret))
 	api("PUT /api/v1/deployments/{name}/config", s.signedIn(s.handleSetConfig))
+	// Jobs: run now or on a schedule (jobs.go)
+	api("GET /api/v1/jobs", s.signedIn(s.handleListJobs))
+	api("POST /api/v1/jobs", s.signedIn(s.handleCreateJob))
+	api("GET /api/v1/jobs/{name}", s.signedIn(s.handleGetJob))
+	api("PUT /api/v1/jobs/{name}", s.signedIn(s.handleUpdateJob))
+	api("DELETE /api/v1/jobs/{name}", s.signedIn(s.handleDeleteJob))
+	api("POST /api/v1/jobs/{name}/runs", s.signedIn(s.handleRunJob))
+	api("GET /api/v1/jobs/{name}/runs/{run}", s.signedIn(s.handleGetRun))
+	api("POST /api/v1/jobs/{name}/runs/{run}/cancel", s.signedIn(s.handleCancelRun))
+	api("GET /api/v1/schedules/next", s.signedIn(s.handleNextRuns))
 	// Community apps' API calls: the real key is added here (egress.go). The app
 	// proves itself with its stand-in token, not a session.
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
@@ -416,7 +426,7 @@ func (s *Server) waitingReason(rec workloadRec) string {
 
 // ownDeployment loads a deployment its consumer, or an admin of its cloud, may see.
 func (s *Server) ownDeployment(name string, u account) (workloadRec, error) {
-	rec, err := scanWorkload(s.db.QueryRow(`SELECT `+workloadCols+workloadFrom+` WHERE w.name = ? AND w.state != 'removed'`, name))
+	rec, err := scanWorkload(s.db.QueryRow(`SELECT `+workloadCols+workloadFrom+` WHERE w.name = ? AND w.state != 'removed' AND w.job_id = ''`, name))
 	if err != nil || (rec.createdBy != u.ID && !u.manages(rec.orgID)) {
 		return rec, errors.New("no such app")
 	}
@@ -424,7 +434,8 @@ func (s *Server) ownDeployment(name string, u account) (workloadRec, error) {
 }
 
 func (s *Server) listDeployments(where string, args ...any) ([]deploymentView, error) {
-	rows, err := s.db.Query(`SELECT `+workloadCols+workloadFrom+` WHERE w.state != 'removed'`+where+` ORDER BY w.created_at DESC`, args...)
+	// A job's runs are on its own page (jobs.go), not among the deployments.
+	rows, err := s.db.Query(`SELECT `+workloadCols+workloadFrom+` WHERE w.state != 'removed' AND w.job_id = ''`+where+` ORDER BY w.created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

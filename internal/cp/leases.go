@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"fyp/internal/proto"
 )
 
 // Leases and credits. A lease is one copy of an app holding units of a
@@ -14,6 +16,10 @@ import (
 // bills each lease for the time since it was last billed: the consumer pays,
 // the provider earns, as two rows of the credit ledger. Balances are sums.
 // Inside an organization nobody pays: its leases only record usage.
+//
+// A job's run is billed per run-minute: while it runs it is billed like any
+// copy, and when it ends its lease is rounded up to a whole minute, so a run
+// of 61 seconds pays for 2 minutes. A service is billed to the millisecond.
 //
 // Credits are kept as millicredits (1 credit = 1000).
 
@@ -67,7 +73,8 @@ func (s *Server) meterOnce(now int64) error {
 WHERE i.id = l.instance_id AND l.end_at = 0 AND i.ended_at > 0`); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT l.id, l.consumer_id, l.provider_id, l.units, l.role, l.billed_until, l.end_at, w.name, l.org_id IS NOT NULL
+	rows, err := tx.Query(`SELECT l.id, l.consumer_id, l.provider_id, l.units, l.role, l.billed_until, l.end_at, w.name, l.org_id IS NOT NULL,
+  l.start_at, w.kind
 FROM leases l JOIN workloads w ON w.id = l.workload_id
 WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
 	if err != nil {
@@ -76,23 +83,31 @@ WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
 	type bill struct {
 		id, consumer, provider, role, app string
 		units                             int64
-		from, to                          int64
+		start, from, to                   int64
 		inOrg                             bool
 	}
 	var bills []bill
 	for rows.Next() {
 		var b bill
 		var end int64
-		rows.Scan(&b.id, &b.consumer, &b.provider, &b.units, &b.role, &b.from, &end, &b.app, &b.inOrg)
+		var kind string
+		rows.Scan(&b.id, &b.consumer, &b.provider, &b.units, &b.role, &b.from, &end, &b.app, &b.inOrg, &b.start, &kind)
 		b.to = now
 		if end > 0 {
 			b.to = end
+			if kind == proto.KindJob {
+				b.to = wholeMinutes(b.start, end)
+			}
 		}
 		bills = append(bills, b)
 	}
 	rows.Close()
 	for _, b := range bills {
-		mc := b.units * rateMC(b.role) * (b.to - b.from) / 60_000
+		// What the lease owes from its start to `to`, less what it owed at the
+		// last bill: each bill rounds down, but the roundings don't add up, so a
+		// lease's bills always sum to its whole time (3 run-minutes, 3 credits).
+		owed := func(t int64) int64 { return b.units * rateMC(b.role) * (t - b.start) / 60_000 }
+		mc := owed(b.to) - owed(b.from)
 		if mc > 0 && !b.inOrg {
 			if b.consumer != "" {
 				tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, at) VALUES(?,?,?,?,?)`,
@@ -106,6 +121,13 @@ WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
 		tx.Exec(`UPDATE leases SET billed_until = ? WHERE id = ?`, b.to, b.id)
 	}
 	return tx.Commit()
+}
+
+// wholeMinutes is end moved forward so that start to end is a whole number of
+// minutes: a job's run is billed for every minute it started.
+func wholeMinutes(start, end int64) int64 {
+	const minute = 60_000
+	return start + (end-start+minute-1)/minute*minute
 }
 
 // credits is a person's balance and what they earned and spent, in credits.

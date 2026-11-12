@@ -18,6 +18,7 @@
 //	rollout.go    redeploy: an app's copies replaced by a new build, one at a time
 //	liveness.go   health: offline, lost, Piko tunnel status, lease ends
 //	leases.go     leases and the per-minute credit meter
+//	jobs.go       jobs: runs started by hand or on a cron schedule (cron.go)
 //	metrics*.go   metrics ingest: VictoriaMetrics, or SQLite when none is set
 //	logs.go       log lines: each copy's latest in Postgres, the history in VictoriaLogs
 //	routes.go     public URLs and Piko tokens
@@ -194,6 +195,7 @@ func (s *Server) Run() error {
 	go s.meterLoop()
 	go s.platformMetricsLoop()
 	go s.renewLoop()
+	go s.cronLoop()
 	log.Printf("control plane listening on %s (%s)", s.cfg.Addr, network)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.Serve(ln)
@@ -350,11 +352,12 @@ func (s *Server) applySync(machineID string, req *proto.SyncRequest, ip string) 
 	var history []logRecord // stored in VictoriaLogs once this commits
 	machineName := ""
 	for _, rep := range req.Instances {
-		var state, wid, kind, wname, role, org, tail string
+		var state, wid, kind, wname, role, org, tail, jobID string
 		var logAt int64
-		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name, i.role, COALESCE(w.org_id, ''), i.output, i.log_at
+		var retries int
+		err := tx.QueryRow(`SELECT i.state, i.workload_id, w.kind, w.name, i.role, COALESCE(w.org_id, ''), i.output, i.log_at, w.job_id, w.retries
 FROM instances i JOIN workloads w ON w.id = i.workload_id
-WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kind, &wname, &role, &org, &tail, &logAt)
+WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kind, &wname, &role, &org, &tail, &logAt, &jobID, &retries)
 		if err != nil || !(state == proto.StateAssigned || state == proto.StateStarting || state == proto.StateRunning) {
 			continue
 		}
@@ -405,6 +408,12 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			result := "done"
 			if rep.ExitCode == nil || *rep.ExitCode != 0 {
 				result = "failed"
+				// A job's run that failed runs again while it has retries left
+				// (jobs.go). A one-off job from the CLI does not: its retries are
+				// for lost machines only, as before.
+				if jobID != "" && retryRun(tx, wid, retries) {
+					result = "queued"
+				}
 			}
 			tx.Exec(`UPDATE workloads SET state = ? WHERE id = ?`, result, wid)
 			log.Printf("job %s %s (exit code %v) on %s", wname, result, codeOf(rep.ExitCode), machineID)
