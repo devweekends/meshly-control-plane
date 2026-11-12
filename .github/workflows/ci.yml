@@ -1,0 +1,101 @@
+# CI: the worm guard, the dashboard's build, and the Go code's format, vet,
+# tests (with PostgreSQL, VictoriaMetrics and VictoriaLogs) and builds.
+# Runs on pull requests and on pushes to dev and main. Actions are pinned to
+# commits, not tags, so a moved tag can't change what runs here.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dashboard:
+    name: Worm guard and dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before anything installs or runs npm.
+      - name: Worm guard
+        run: bash scripts/ci-guard.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # No install scripts: the build doesn't need them.
+      - name: Install
+        working-directory: web
+        run: npm ci --ignore-scripts
+      - name: Type check
+        working-directory: web
+        run: npm run typecheck
+      - name: Build
+        working-directory: web
+        run: npm run build
+      # The dashboard is embedded in the control plane from internal/cp/ui, so a
+      # change to web/ needs its build committed too.
+      - name: Is the committed build up to date?
+        run: |
+          if [ -n "$(git status --porcelain -- internal/cp/ui)" ]; then
+            echo "::warning title=Dashboard build::internal/cp/ui differs from a fresh build of web/. Run npm run build in web/ and commit internal/cp/ui."
+            git status --short -- internal/cp/ui
+          fi
+
+  go:
+    name: Go format, vet, tests and builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cc
+          POSTGRES_PASSWORD: cc
+          POSTGRES_DB: cc
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cc"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      victoriametrics:
+        image: victoriametrics/victoria-metrics:v1.106.1
+        ports: ["8428:8428"]
+      victorialogs:
+        image: victoriametrics/victoria-logs:v1.53.0
+        ports: ["9428:9428"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [ -n "$unformatted" ]; then
+            echo "::error title=gofmt::run gofmt -w on these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build what ships
+        run: |
+          for c in controlplane agent ccloud; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/$c
+          done
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/meshly-desktop

@@ -356,7 +356,7 @@ func TestJobSettingsAndAccess(t *testing.T) {
 		t.Fatalf("delete: %d", code)
 	}
 	var going int
-	s.db.QueryRow(`SELECT COUNT(*) FROM workloads WHERE job_id <> '' AND state IN `+runActive).Scan(&going)
+	s.db.QueryRow(`SELECT COUNT(*) FROM workloads WHERE job_id <> '' AND state IN ` + runActive).Scan(&going)
 	if going != 0 {
 		t.Fatalf("%d runs still going after the job was removed", going)
 	}

@@ -133,17 +133,21 @@ bash scripts/dev-up.sh down                    # stop; `reset` also deletes the 
 
 Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs, and skip those tests when they are not running. The dashboard: `cd web && npm install && npm run build` (or `npm run dev` against a running control plane).
 
+Before any npm command in `web/`, run the worm guard: `bash scripts/ci-guard.sh`. This repository was hit twice by a worm that hid code in `.vscode/`, npm scripts and build configs ([incident](docs/incidents/2026-10-21-repository-malware.md)); the guard fails on those signs, and on lock-file packages from outside the npm registry or with new install scripts.
+
+CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `dev` and `main`: the worm guard, then the dashboard's install (without install scripts), type check and build, which warns if the committed `internal/cp/ui` is not the build of `web/`; and `gofmt`, `go vet`, `go test -race` with Postgres, VictoriaMetrics and VictoriaLogs, and builds of the control plane, agent and CLI for Linux and the desktop app for Windows.
+
 ## Deploy
 
 The live platform's services, update steps and recovery are in [`docs/operations.md`](docs/operations.md).
 
 - `scripts/package-provider.sh SERVER_URL TUNNEL_URL` builds `dist/Meshly.zip` (desktop app + agent for WSL) and `dist/download/{ccloud,agent}-linux-amd64`; copy them to the control plane's `-download-dir`.
 - The control plane reads `DATABASE_URL`, `VM_URL`, `VL_URL` (VictoriaLogs; without it, only each copy's latest lines are kept), `PIKO_SECRET`, `PIKO_ADMIN`, `PUBLIC_URL`, `TUNNEL_URL`, `APP_URL`, `ADMIN_TOKEN`, `SECRETS_KEY` (`openssl rand -base64 32`; keep it: without it, stored secrets cannot be opened) `REGISTRY_URL` (the image registry on 127.0.0.1) and `REGISTRY_HOST` (its public name, e.g. `registry.meshlycloud.com`; without both, no builds from source) from its environment.
+- The control plane stops gracefully on SIGTERM (systemd stopping or restarting it) or Ctrl-C: it stops taking connections, answers held agent syncs at once, lets each background loop finish its round, and gives requests in flight up to `-drain` (default 10 s) to finish. A second signal stops it at once. Keep systemd's `TimeoutStopSec` above `-drain`.
 - Custom domains are off unless `DOMAINS_TARGET` (`-domains-target`) is set: the name people point their domain's CNAME at, such as `custom.meshlycloud.com`. `DOMAINS_HTTPS` (`-domains-https`, e.g. `:443`) is the control plane's own listener that serves verified names, each with its own Let's Encrypt certificate, and passes their requests to Piko's proxy at `PIKO_PROXY` (`-piko-proxy`, e.g. `http://127.0.0.1:8000`, required with it). `DOMAINS_HTTP` (`-domains-http`, e.g. `:80`) answers Let's Encrypt's HTTP-01 challenges and redirects everything else to HTTPS. `ACME_DIRECTORY` (`-acme-directory`) picks the certificate authority: Let's Encrypt by default, its staging server (`https://acme-staging-v02.api.letsencrypt.org/directory`) for trials. `ACME_EMAIL` (`-acme-email`) is an optional contact for the account, and `DOMAINS_RESOLVER` (`-domains-resolver`, `host:port`) the DNS server the checks ask instead of the system's. Certificates are kept in the database, encrypted with `SECRETS_KEY` when there is one.
 - nginx terminates TLS: the dashboard/API, Piko's upstream port for tunnels (WebSocket, 1 h timeout), and `*.apps` to Piko's proxy port. `/egress/` needs `proxy_buffering off`, `proxy_request_buffering off`, a long `proxy_read_timeout` (answers stream) and `client_max_body_size 32m`. The registry's own name sends `/v2/` to the control plane with `client_max_body_size 0` and both bufferings off (layers are large and stream).
 
 ## How the owner of a shared laptop is protected
-- The control plane stops gracefully on SIGTERM (systemd stopping or restarting it) or Ctrl-C: it stops taking connections, answers held agent syncs at once, lets each background loop finish its round, and gives requests in flight up to `-drain` (default 10 s) to finish. A second signal stops it at once. Keep systemd's `TimeoutStopSec` above `-drain`.
 
 1. **CPU:** shared containers get the lowest CPU weight (`--cpu-shares 2`).
 2. **Memory, slow path:** the agent reports only what is free beyond a reserve (512 MB or 10% of RAM); the scheduler uses the smaller of that and the owner's offer.

@@ -50,33 +50,33 @@ const (
 )
 
 type capacityView struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Status       string `json:"status"`
-	Detail       string `json:"detail,omitempty"`
-	Provider     string `json:"provider"` // email; in an organization, whose key the server joined with
-	ProviderName string `json:"provider_name"`
-	OrgID        string `json:"org_id,omitempty"`
-	OrgName      string `json:"org_name,omitempty"`
-	PromisedCPU  int    `json:"promised_cpu_milli"`
-	PromisedMem  int    `json:"promised_mem_mb"`
-	Created      int64  `json:"created"`
-	MachineID    string `json:"machine_id,omitempty"`
-	MachineName  string `json:"machine_name,omitempty"`
-	Role         string `json:"role,omitempty"` // "builder": builds apps' images, runs no apps
-	OS           string `json:"os,omitempty"`
-	OfferCPU     int    `json:"offer_cpu_milli"`
-	OfferMem     int    `json:"offer_mem_mb"`
-	HWCPU        int    `json:"hw_cpu_milli,omitempty"`
-	HWMem        int    `json:"hw_mem_mb,omitempty"`
-	AllocMem     int    `json:"alloc_mem_mb"` // shared: the machine's offer, or the promise before it joins
-	FreeCPU      int    `json:"free_cpu_milli"`
-	FreeMem      int    `json:"free_mem_mb"` // of AllocMem, what an app can still get; 0 unless taking work
-	Apps         int    `json:"apps"`
-	LastSeen     int64  `json:"last_seen,omitempty"`
-	PoolMS       int64  `json:"pool_ms"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Status       string  `json:"status"`
+	Detail       string  `json:"detail,omitempty"`
+	Provider     string  `json:"provider"` // email; in an organization, whose key the server joined with
+	ProviderName string  `json:"provider_name"`
+	OrgID        string  `json:"org_id,omitempty"`
+	OrgName      string  `json:"org_name,omitempty"`
+	PromisedCPU  int     `json:"promised_cpu_milli"`
+	PromisedMem  int     `json:"promised_mem_mb"`
+	Created      int64   `json:"created"`
+	MachineID    string  `json:"machine_id,omitempty"`
+	MachineName  string  `json:"machine_name,omitempty"`
+	Role         string  `json:"role,omitempty"` // "builder": builds apps' images, runs no apps
+	OS           string  `json:"os,omitempty"`
+	OfferCPU     int     `json:"offer_cpu_milli"`
+	OfferMem     int     `json:"offer_mem_mb"`
+	HWCPU        int     `json:"hw_cpu_milli,omitempty"`
+	HWMem        int     `json:"hw_mem_mb,omitempty"`
+	AllocMem     int     `json:"alloc_mem_mb"` // shared: the machine's offer, or the promise before it joins
+	FreeCPU      int     `json:"free_cpu_milli"`
+	FreeMem      int     `json:"free_mem_mb"` // of AllocMem, what an app can still get; 0 unless taking work
+	Apps         int     `json:"apps"`
+	LastSeen     int64   `json:"last_seen,omitempty"`
+	PoolMS       int64   `json:"pool_ms"`
 	BusyPct      float64 `json:"busy_pct"` // the whole machine's CPU, owner included
-	RuntimeError string `json:"runtime_error,omitempty"`
+	RuntimeError string  `json:"runtime_error,omitempty"`
 	Earned       float64 `json:"earned"` // credits its leases earned
 }
 
