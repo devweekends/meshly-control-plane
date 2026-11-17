@@ -74,6 +74,9 @@ func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
 		return resp, err
 	}
 	resp.Instances = insts
+	if resp.VPS, resp.VPSRemove, err = s.desiredVPS(machineID); err != nil {
+		return resp, err
+	}
 	resp.PikoToken, resp.PikoTokenExp = s.pikoToken(endpointsOf(insts))
 	if s.buildsOn() {
 		resp.Registry = s.cfg.RegistryHost

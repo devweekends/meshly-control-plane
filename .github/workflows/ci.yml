@@ -99,3 +99,7 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/$c
           done
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/meshly-desktop
+          # ccloud ssh runs on people's own computers, to reach their VPSs.
+          for p in windows/amd64 darwin/arm64 darwin/amd64; do
+            CGO_ENABLED=0 GOOS=${p%/*} GOARCH=${p#*/} go build -o /dev/null ./cmd/ccloud
+          done

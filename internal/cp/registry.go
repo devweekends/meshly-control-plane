@@ -178,6 +178,10 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 	if err == nil && h.HWCPUMilli > 0 && h.HWMemMB > 0 {
 		_, err = tx.Exec(`UPDATE machines SET hw_cpu_milli = ?, hw_mem_mb = ? WHERE id = ?`, h.HWCPUMilli, h.HWMemMB, machineID)
 	}
+	if err == nil { // whether it can keep VPS disks (vpscopies.go)
+		_, err = tx.Exec(`UPDATE machines SET vps_store = ?, vps_room_mb = ?, vps_store_error = ? WHERE id = ?`,
+			h.VPSStore, h.VPSRoomMB, h.VPSStoreError, machineID)
+	}
 	if err == nil && h.Device != nil {
 		_, err = tx.Exec(`UPDATE machines SET dev_busy_pct = ?, dev_mem_total = ?, dev_mem_avail = ? WHERE id = ?`,
 			h.Device.CPUBusyPct, h.Device.MemTotalMB, h.Device.MemAvailMB, machineID)
@@ -203,15 +207,18 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 	return
 }
 
-// machineQuery lists machines with what their instances reserve, so free
-// capacity can be worked out the same way the scheduler does.
+// machineQuery lists machines with what their instances and switched-on VPSs
+// reserve, so free capacity can be worked out the same way the scheduler does.
 const machineQuery = `
 SELECT m.id, m.name, m.status, m.cpu_milli, m.mem_mb, m.last_seen, m.version,
   m.host_free_cpu, m.host_free_mem, m.host_busy_pct, m.host_mem_total, m.host_mem_avail,
   m.dev_busy_pct, m.dev_mem_total, m.dev_mem_avail, m.runtime_error,
-  COALESCE((SELECT SUM(w.cpu_milli) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
-  COALESCE((SELECT SUM(w.mem_mb) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
-  COALESCE((SELECT SUM(w.units) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0),
+  COALESCE((SELECT SUM(w.cpu_milli) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0)
+    + COALESCE((SELECT SUM(v.cpu_milli) FROM vps v WHERE v.machine_id = m.id AND ` + vpsHolds + `), 0),
+  COALESCE((SELECT SUM(w.mem_mb) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0)
+    + COALESCE((SELECT SUM(v.mem_mb) FROM vps v WHERE v.machine_id = m.id AND ` + vpsHolds + `), 0),
+  COALESCE((SELECT SUM(w.units) FROM instances i JOIN workloads w ON w.id = i.workload_id WHERE i.machine_id = m.id AND i.state IN ` + active + `), 0)
+    + COALESCE((SELECT SUM(v.units) FROM vps v WHERE v.machine_id = m.id AND ` + vpsHolds + `), 0),
   (SELECT COUNT(*) FROM instances i WHERE i.machine_id = m.id AND i.state IN ` + active + `),
   COALESCE(u.email, ''), m.owner_id, COALESCE(m.org_id, ''), COALESCE(o.name, ''), m.os, m.public_ip,
   m.hw_cpu_milli, m.hw_mem_mb, m.pool_ms, m.online_since, m.synced_at, m.created_at, m.role
@@ -297,6 +304,9 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 // stops working and whatever ran on it moves elsewhere. The row stays for history.
 func retireMachine(tx *sql.Tx, id string, now int64) error {
 	if err := markLost(tx, id, "lost", now); err != nil {
+		return err
+	}
+	if err := vpsMachineGone(tx, id, now); err != nil {
 		return err
 	}
 	if err := setStatus(tx, id, "removed", now); err != nil {

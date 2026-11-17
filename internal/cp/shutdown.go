@@ -68,6 +68,10 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 // loops' current rounds up to cfg.Drain together.
 func (s *Server) shutdown(servers []*http.Server) {
 	s.stopOnce.Do(func() { close(s.stopping) })
+	// Agents' tunnels and VPS sessions are hijacked connections, which the
+	// servers' Shutdown doesn't wait for: they end with s.stopping, and this
+	// closes the tunnels so agents reconnect to the next control plane at once.
+	defer s.agentTunnels().closeAll()
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Drain)
 	defer cancel()
 	loopsDone := make(chan struct{})
@@ -94,7 +98,7 @@ func (s *Server) shutdown(servers []*http.Server) {
 
 // startLoops starts the background loops; shutdown waits for them.
 func (s *Server) startLoops() {
-	loops := []func(){s.assignLoop, s.livenessLoop, s.meterLoop, s.platformMetricsLoop, s.renewLoop, s.cronLoop}
+	loops := []func(){s.assignLoop, s.livenessLoop, s.meterLoop, s.platformMetricsLoop, s.renewLoop, s.cronLoop, s.copiesLoop}
 	if s.domainsOn() {
 		loops = append(loops, s.domainLoop)
 	}

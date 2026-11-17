@@ -42,11 +42,18 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Metrics ingest: VictoriaMetrics, SQLite fallback | `internal/cp/metrics_vm.go`, `internal/cp/metrics.go` |
 | Logs: each copy's latest lines (Postgres, the live view), every line (VictoriaLogs, the searchable history) | `internal/cp/logs.go` |
 | Custom domains: an app's own names (`shop.example.com`), proven with a TXT record and one owner each, served over HTTPS with Let's Encrypt certificates (for verified names only) and passed to Piko with `x-piko-endpoint` | `internal/cp/domains.go`, `internal/cp/domains_serve.go` |
+| VPSs: placement, moving when a machine is gone, SSH keys, power, billing | `internal/cp/vps.go` |
+| VPS copies: accepting them in order (fencing), restore maps, checkpoints, cleanup | `internal/cp/vpscopies.go` |
+| Disk images, the XFS reflink store, photos, changed blocks, sealed packs | `internal/vpsdisk/` |
+| Where copies are kept: a folder or S3 (SigV4) | `internal/objstore/` |
+| The agents' own tunnels (WebSocket + yamux) and the VPS terminal and SSH relays | `internal/cp/tunnel.go`, `internal/tunnel/` |
+| Agent: VPS containers, their disks, terminals and the SSH server into them | `internal/agent/vps.go`, `internal/agent/sessions.go` |
+| Agent: sending copies and restoring them | `internal/agent/copies.go` |
 | Database: PostgreSQL 16 | `internal/cp/store.go`, `internal/cp/db.go` |
 | Dashboard API and the embedded dashboard | `internal/cp/web.go`, built from `web/` into `internal/cp/ui` |
 | Agent: enroll, host report, owner guard, sync, reconcile, Podman (`--env-file`), tunnels (Piko's Go library), local API | `internal/agent/` |
 | Desktop app for Windows laptops (WebView2) | `cmd/meshly-desktop` |
-| CLI for Linux servers (`ccloud join` installs the agent as a systemd service) | `cmd/ccloud` |
+| CLI for Linux servers (`ccloud join` installs the agent as a systemd service), and `ccloud ssh` into a VPS from any computer | `cmd/ccloud` |
 | Admin-token CLI | `cmd/fyp` |
 
 ## Reliability modes
@@ -112,6 +119,19 @@ Deploy takes a public GitHub repository instead of an image (`source: {repo, bra
 - **Credentials:** a build's only one is its registry token (an HMAC of the build, only its hash stored), good for its own app's repository and only while it runs. Machines pull with their own machine token.
 - **Redeploy** builds the branch's newest commit and rolls it out like a new image; a failed build leaves the app on the one it runs. Any finished build can be deployed again (`POST /api/v1/deployments/{name}/builds/{build}/deploy`).
 
+## VPS
+
+A VPS is a Linux machine with root (Ubuntu 24.04 or Debian 12, medium or larger), on one of the pool's machines: the community's, or an organization's own servers for its people ([0020](docs/decisions/0020-vps-first-version.md)). The dashboard's **VPS** pages create, start, stop, reboot and delete them, and open a terminal in the page; **SSH keys** holds the public keys that log in.
+
+- **Its disk** is an ext4 image of 10, 20 or 40 GB (chosen at create; also its quota), kept in an XFS store on its machine that can clone files instantly (a `vps-store.xfs` file the agent makes when its folder isn't on XFS; needs `xfsprogs`).
+- **Copies** ([0021](docs/decisions/0021-vps-copies.md)), when the control plane has `VPS_COPIES`: every minute its machine freezes the disk for a moment, clones it, and sends the blocks that changed, sealed with the VPS's own key, to a folder or an S3 bucket. The control plane accepts a copy only from the machine that holds the VPS now, built on the newest copy. If its machine is offline for more than 5 minutes (the owner can choose to wait instead, or press **Move now**), the VPS restarts on another machine from its newest copy, losing at most about a minute of changes; the old machine's disk is kept stopped for 7 days, then removed.
+- **Without copies** a VPS stays where it starts: while its machine is offline it shows *host offline* and waits, unbilled; a machine that leaves the platform for good takes its VPSs with it (*lost*) ([0020](docs/decisions/0020-vps-first-version.md)).
+- **What runs it:** a Podman system container (`fyp-vps-<id>`) with the same CPU, memory and priority limits as apps, a network of its own, and its own user namespace where the host allows it. Its files survive stop, start, reboot and agent restarts. A microVM tier for machines with KVM comes next (the host report already says `kvm`).
+- **The way in:** each agent keeps one WebSocket to the control plane (`/agent/v1/tunnel`, yamux), and the control plane opens a stream per session: the dashboard's terminal (`/api/v1/vps/{name}/terminal`, xterm.js) and `ccloud ssh` (`/api/v1/vps/{name}/ssh`). Piko is not used for these: its tunnels are renewed every few minutes, which would cut every SSH session.
+- **SSH:** `ccloud login --server URL --email you@…` once, then `ccloud ssh NAME [COMMAND]`, or `ccloud ssh config NAME >> ~/.ssh/config` and plain `ssh NAME.meshly` (scp, sftp and VS Code's Remote-SSH too). ssh goes through the control plane over HTTPS as a `ProxyCommand`, so it works through Cloudflare. The SSH server is the agent, with the VPS's own host key (ccloud pins it), letting in the owner's keys; sessions run inside the VPS with `podman exec`. No port forwarding.
+- **Billing:** per minute while it runs, like a primary copy; nothing while it is stopped.
+- **Honest limits:** on a community machine its owner can look inside a running VPS (the dashboard asks people to confirm they understand). Copies are sealed in storage, not on the machine it runs on. Outgoing traffic leaves from the machine's address with no extra limits. `nproc` and `free` inside show the whole machine; the limits still apply.
+
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
 Test databases:
@@ -133,7 +153,7 @@ bash scripts/dev-up.sh down                    # stop; `reset` also deletes the 
 
 Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs, and skip those tests when they are not running. The dashboard: `cd web && npm install && npm run build` (or `npm run dev` against a running control plane).
 
-Before any npm command in `web/`, run the worm guard: `bash scripts/ci-guard.sh`. This repository was hit twice by a worm that hid code in `.vscode/`, npm scripts and build configs ([incident](docs/incidents/2026-10-21-repository-malware.md)); the guard fails on those signs, and on lock-file packages from outside the npm registry or with new install scripts.
+Before any npm command in `web/`, run the worm guard: `bash scripts/ci-guard.sh` (in WSL or Linux: it needs a real `python3`, and refuses to run without one). This repository was hit twice by a worm that hid code in `.vscode/`, npm scripts and build configs ([incident](docs/incidents/2026-10-21-repository-malware.md)); the guard fails on those signs, and on lock-file packages from outside the npm registry or with new install scripts.
 
 CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `dev` and `main`: the worm guard, then the dashboard's install (without install scripts), type check and build, which warns if the committed `internal/cp/ui` is not the build of `web/`; and `gofmt`, `go vet`, `go test -race` with Postgres, VictoriaMetrics and VictoriaLogs, and builds of the control plane, agent and CLI for Linux and the desktop app for Windows.
 
