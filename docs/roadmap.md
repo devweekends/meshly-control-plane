@@ -190,12 +190,14 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **24. Terminal access,** in the browser and through `ccloud ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`); the same streams can carry a shell into an app's container.
 
-**25. VPS** ([0017](decisions/0017-vps.md), [0020](decisions/0020-vps-first-version.md), [0021](decisions/0021-vps-copies.md)). **First version built 2026-11-15:** a system container placed once and kept on its machine, SSH keys, start, stop, reboot, delete, billing, the dashboard's VPS pages. **Copies built 2026-11-16:** each VPS has its own ext4 disk image (10/20/40 GB, which is also its quota) in an XFS reflink store; every minute its machine sends the changed blocks, sealed, to `VPS_COPIES` (a folder or S3); the control plane applies them in order with generation fencing in Postgres; a VPS whose machine is offline past its `move_after_min` (or on **Move now**) restarts elsewhere from its newest copy. Next, in order:
-1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`ccloud join`, the desktop app's WSL image).
-2. The microVM tier (Cloud Hypervisor, the Ubuntu cloud image, cloud-init) on machines that report `kvm`.
-3. Outgoing limits (port 25, the host's own network), and an exit for flagged VPSs.
-4. Idle VPSs copied less often (ext4's freeze rewrites its superblock, so every interval sends a tiny pack).
-5. Copies in seconds: the ordered write log (`reports/VPS disk architecture review.md`).
+**25. VPS** ([0017](decisions/0017-vps.md), [0020](decisions/0020-vps-first-version.md), [0021](decisions/0021-vps-copies.md), [0022](decisions/0022-vps-write-log.md)). **First version built 2026-11-15:** a system container placed once and kept on its machine, SSH keys, start, stop, reboot, delete, billing, the dashboard's VPS pages. **Copies built 2026-11-16:** each VPS has its own ext4 disk image (10/20/40 GB, which is also its quota) in an XFS reflink store; every minute its machine sends the changed blocks, sealed, to `VPS_COPIES` (a folder or S3); the control plane applies them in order with generation fencing in Postgres; a VPS whose machine is offline past its `move_after_min` (or on **Move now**) restarts elsewhere from its newest copy. **Write log built 2026-11-19** ([0022](decisions/0022-vps-write-log.md)): VPS disks served through NBD by the agent, every write logged and sent to the hub within seconds (Fast mode), photos every 15 minutes and as the one fallback, the disk slowed when its upload falls behind its budget, lag on the dashboard. Next, in order:
+1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`ccloud join`, the desktop app's WSL image), the nginx upload rule.
+2. Measure real flush and write rates and round trips from several ISPs (the research's step 0).
+3. The hub's group commit: all VPSs' batches as one object every 1-2 s, before the fleet passes a few hundred VPSs.
+4. Safe mode (fsync waits for the hub) with a hub in Mumbai, for machines under 100 ms from it, with an install pause.
+5. The microVM tier (Cloud Hypervisor, the Ubuntu cloud image, cloud-init) on machines that report `kvm`; its write log behind vhost-user-blk.
+6. Outgoing limits (port 25, the host's own network), and an exit for flagged VPSs.
+7. Machines without NBD: idle VPSs copied less often (ext4's freeze rewrites its superblock, so every interval sends a tiny pack).
 
 **26. Compose import and templates.** Both produce plans. Compose translates only the allowed fields and never runs the user's file as it is: `privileged`, `network_mode: host` and host folders would break out of our limits.
 

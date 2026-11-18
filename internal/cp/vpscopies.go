@@ -230,7 +230,15 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	// The photo holds the log up to its log_seq: the hub's log goes on from
 	// there if it was behind (records the photo holds needn't come at all).
-	tx.Exec(`UPDATE vps SET log_seq = GREATEST(log_seq, ?) WHERE id = ?`, c.LogSeq, v.id)
+	// A machine whose log started over takes the hub's log back to the photo:
+	// batches past it are from the old log, and its next one may reuse
+	// their numbers.
+	if c.LogReset {
+		tx.Exec(`UPDATE vps SET log_seq = ? WHERE id = ?`, c.LogSeq, v.id)
+		tx.Exec(`UPDATE vps_log SET unused_at = ? WHERE vps_id = ? AND to_seq > ? AND unused_at = 0`, now, v.id, c.LogSeq)
+	} else {
+		tx.Exec(`UPDATE vps SET log_seq = GREATEST(log_seq, ?) WHERE id = ?`, c.LogSeq, v.id)
+	}
 	if c.Full {
 		tx.Exec(`DELETE FROM vps_photos WHERE vps_id = ? AND seq < ?`, v.id, c.Seq)
 		tx.Exec(`UPDATE vps_packs SET unused_at = ? WHERE vps_id = ? AND committed AND unused_at = 0`, now, v.id)
@@ -539,6 +547,9 @@ func (s *Server) handleMoveVPS(w http.ResponseWriter, r *http.Request, u account
 func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u account) {
 	var req struct {
 		MoveAfterMin *int `json:"move_after_min"`
+		// LagBudget: seconds it may fall behind the hub before its writes are
+		// slowed (decision 0022); 0 never slows them.
+		LagBudget *int `json:"lag_budget"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -554,6 +565,16 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 			return
 		}
 		s.db.Exec(`UPDATE vps SET move_after_min = ?, updated_at = ? WHERE id = ?`, *req.MoveAfterMin, nowMS(), v.id)
+	}
+	if req.LagBudget != nil {
+		if *req.LagBudget < 0 || *req.LagBudget > 3600 {
+			fail(w, 400, "lag_budget is 0 (never slow its disk) to 3600 seconds")
+			return
+		}
+		s.db.Exec(`UPDATE vps SET lag_budget = ?, updated_at = ? WHERE id = ?`, *req.LagBudget, nowMS(), v.id)
+		if v.machineID != "" {
+			s.waits.wake(v.machineID) // its machine hears of it at once
+		}
 	}
 	v, _ = s.ownVPS(v.name, u)
 	writeJSON(w, 200, s.vpsView(v, true))

@@ -227,7 +227,20 @@ type VPSSpec struct {
 	CopyEvery int    `json:"copy_every,omitempty"`
 	CopySeq   int64  `json:"copy_seq,omitempty"`
 	CopyKey   string `json:"copy_key,omitempty"`
+	// The write log (decision 0022): LogSeq is the newest record the hub has
+	// (a machine starting the VPS's log afresh goes on after it). LagBudget
+	// is, in seconds, how far behind the hub the VPS may fall before its
+	// disk writes are slowed to what the upload carries; 0 never slows them
+	// (past the log's ceiling, the machine sends a photo instead).
+	LogSeq    int64 `json:"log_seq,omitempty"`
+	LagBudget int   `json:"lag_budget,omitempty"`
 }
+
+// Disk modes a VPS report gives (decision 0022).
+const (
+	DiskLog    = "log"    // every write is logged and sent within seconds
+	DiskPhotos = "photos" // only photos are sent (no NBD here, or catching up)
+)
 
 // VPSPackPath is where an agent uploads (PUT) and downloads (GET) a VPS's
 // packs; VPSCopiesPath where it records a copy (POST), VPSCopyPath what a
@@ -255,6 +268,11 @@ type VPSCopy struct {
 	// 0022): the disk was frozen once every record up to it was in the
 	// image. 0 without a write log.
 	LogSeq int64 `json:"log_seq,omitempty"`
+	// LogReset: the machine's log starts over after LogSeq (it couldn't go
+	// on: it overflowed, was damaged, or the computer restarted without a
+	// clean stop, or there is no log). The hub forgets any record past it.
+	// Such a copy is never sent as Unchanged.
+	LogReset bool `json:"log_reset,omitempty"`
 }
 
 // VPSLogPath is where an agent sends a batch of its write log (POST, with
@@ -321,6 +339,15 @@ type VPSReport struct {
 	// HostKey is the VPS's SSH host key (an authorized_keys-style public key),
 	// so ccloud can pin it in known_hosts.
 	HostKey string `json:"host_key,omitempty"`
+	// Its disk (decision 0022): DiskMode is DiskLog or DiskPhotos; LagMS how
+	// long the oldest saved write the hub doesn't have yet has waited;
+	// BacklogBytes what waits to be sent; UploadBps how fast it has been
+	// going; Throttled that its writes are being slowed to keep up.
+	DiskMode     string `json:"disk_mode,omitempty"`
+	LagMS        int64  `json:"lag_ms,omitempty"`
+	BacklogBytes int64  `json:"backlog_bytes,omitempty"`
+	UploadBps    int64  `json:"upload_bps,omitempty"`
+	Throttled    bool   `json:"throttled,omitempty"`
 }
 
 // The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the

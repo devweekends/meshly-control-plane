@@ -248,6 +248,16 @@ CREATE TABLE IF NOT EXISTS vps_photos(
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS logged_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vps_photos ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT 0;
+-- lag_budget: seconds the VPS may fall behind the hub before its writes are
+-- slowed to what its machine's upload carries (0: never; photos instead).
+-- disk_mode, lag_ms, backlog_bytes, upload_bps, throttled: its machine's
+-- last word on how far behind it is.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS lag_budget INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS disk_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS lag_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS backlog_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS upload_bps BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS throttled BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE TABLE IF NOT EXISTS vps_log(
   id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, generation BIGINT NOT NULL, from_seq BIGINT NOT NULL,
   to_seq BIGINT NOT NULL, key TEXT NOT NULL UNIQUE, bytes BIGINT NOT NULL, created_at BIGINT NOT NULL,

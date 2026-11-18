@@ -130,4 +130,37 @@ func TestVPSLog(t *testing.T) {
 	if m = a.copyMapOf(id, 1); m.LogSeq != 100 || len(m.Log) != 1 || m.Log[0].From != 101 {
 		t.Fatalf("restore after the reset: %+v", m)
 	}
+	// A copy that starts the log over below the hub's newest record: the
+	// hub's log goes back to it, and later batches are forgotten (the new log
+	// will reuse their numbers).
+	_, p4 := a.putPack(id, 1, "4-0", []byte("pack four"))
+	if code, _ := a.commitCopy(id, proto.VPSCopy{Generation: 1, Seq: 4, Base: 3, LogSeq: 105, LogReset: true,
+		Packs: []proto.VPSPackRef{{Pack: p4.PackID, Blocks: []int64{3}}}}); code != 200 {
+		t.Fatalf("a copy with a log reset: %d", code)
+	}
+	if code, ans := a.sendLog(id, 1, 106, 108, []byte("new log")); code != 200 || ans.LogSeq != 108 {
+		t.Fatalf("the new log's first batch, reusing numbers: %d %+v", code, ans)
+	}
+	if m = a.copyMapOf(id, 1); m.LogSeq != 105 || len(m.Log) != 1 || m.Log[0].From != 106 || m.Log[0].To != 108 {
+		t.Fatalf("restore after the log reset: %+v", m)
+	}
+
+	// The machine's word on how far behind it is reaches the page; the lag
+	// budget reaches the machine.
+	a.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning, DiskMode: proto.DiskLog,
+		LagMS: 7000, BacklogBytes: 3 << 20, UploadBps: 1 << 20, Throttled: true}}})
+	v, _ = vpsOf(t, carol, "box")
+	if c := v.Copies; c.Mode != "log" || c.LagMS != 7000 || c.BacklogBytes != 3<<20 || !c.Throttled || c.LagBudget != 300 || c.LoggedAt == 0 {
+		t.Fatalf("the page's copies: %+v", c)
+	}
+	if code := carol.do("PUT", "/api/v1/vps/box/settings", map[string]any{"lag_budget": 5000}, nil); code != 400 {
+		t.Fatalf("a lag budget of 5000 s: %d", code)
+	}
+	if code := carol.do("PUT", "/api/v1/vps/box/settings", map[string]any{"lag_budget": 30}, nil); code != 200 {
+		t.Fatalf("a lag budget of 30 s: %d", code)
+	}
+	d, _ := a.sync(proto.SyncRequest{})
+	if sp, _ := vpsSpecOf(d, "box"); sp.LagBudget != 30 || sp.LogSeq != 108 {
+		t.Fatalf("the machine's spec: lag budget %d, log_seq %d", sp.LagBudget, sp.LogSeq)
+	}
 }
