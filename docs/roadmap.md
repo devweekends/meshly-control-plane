@@ -196,6 +196,8 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **Later:** Arm machines (multi-architecture images), postponed on 2026-11-07.
 
+**Later, for laptop owners:** Meshly starts at Windows sign-in, so a shared laptop shares again after a restart without opening the app ([0022](decisions/0022-keep-wsl-awake.md) keeps Ubuntu running only once Meshly has been opened).
+
 ## Limits we can't engineer away
 
 On a machine we don't control, the owner has root. They can read an app's files and environment, change them, and read its traffic on that machine, and we can't reliably detect it, since the owner also controls the agent that reports to us. The only real fix is confidential computing (AMD SEV-SNP, Intel TDX), which volunteers' laptops don't have.

@@ -155,11 +155,17 @@ The live platform's services, update steps and recovery are in [`docs/operations
 4. **Last resort:** `--oom-score-adj 1000`, so the kernel kills shared containers first.
 5. **Hard caps:** every container has CPU, memory and PID limits; the offer itself is capped at what the machine has.
 
+## Sharing a Windows laptop (Meshly.exe)
+
+- The agent runs inside WSL (Ubuntu). **Share this laptop** runs `agent/install-agent.sh` from the folder next to Meshly.exe. It installs Podman and the agent, and joins with a one-time key for the signed-in person. **Start sharing** runs the `start-agent.sh` next to Meshly.exe when it is there, and the installed one otherwise.
+- **Meshly keeps Ubuntu running while the agent runs.** Windows stops a distro a few seconds after the last `wsl.exe` command ends, even with programs running in it when systemd is on. While the agent answers on `127.0.0.1:7070`, Meshly.exe holds one hidden `wsl.exe` that only sleeps, under `flock` on `/run/meshly-awake.lock`, so there's one per distro however often Meshly is opened. It isn't tied to the window: closing Meshly doesn't stop sharing (**Pause sharing** does). It ends when Ubuntu stops. After Windows restarts, open Meshly and press **Start sharing**. See [decision 0022](docs/decisions/0022-keep-wsl-awake.md).
+- `start-agent.sh` counts only a process running `/opt/meshly/agent` as running, since a PID file can outlive Ubuntu. It refuses to start while another program holds `127.0.0.1:7070`, and names it. For an older `ccloud-agent` service, it prints the command that turns it off. `stop-agent.sh` waits until the agent has finished leaving, up to a minute, before the installer or a change of addresses starts it again. See [the incident](docs/incidents/2026-11-18-laptop-could-not-share.md).
+
 ## On purpose, for now
 
 - Which cloud a request sees is one helper (`scopeOf` in `orgs.go`): the platform admin picks with `?org=`, everyone else is pinned to their own. The final split into two projects changes that one place.
 - Server keys and invite codes are kept in plain text, so their owner can see them again; replacing one is a click.
-- Podman runs as root (WSL has no systemd); rootless Podman and microVMs (Kata) are later.
+- Podman runs as root (the first laptops' WSL had no systemd, which rootless Podman leans on); rootless Podman and microVMs (Kata) are later.
 - Plain variables, and a community app's secrets that it uses itself, are visible to the machine's owner (root on their machine). Database logins through a proxy (Postgres first) and a signing service are designed, not built.
 - While an app runs on someone's laptop, its owner can use the app's stand-in key through `/egress` (never see the real key); the per-copy rate limit bounds it, and the key dies when the copy stops or moves.
 - Redeploy needs a registry the control plane can ask: public images on public addresses (`-private-registries` lets a local registry in for development). Private registries, a deploy hook and automatic updates are later.

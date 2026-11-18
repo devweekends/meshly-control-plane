@@ -100,6 +100,14 @@ cd ~/cc-upload && sudo bash update.sh
 
 [`update.sh`](../scripts/ops/update.sh) keeps the old binary as `controlplane.old-<time>`, restarts the service, and puts the old one back if the new one doesn't answer within 15 seconds. It then copies the downloads and deletes `~/cc-upload`, so a leftover `~/cc-upload` means an update hasn't been applied.
 
+**Only the desktop app.** When only `cmd/meshly-desktop` or `packaging/` changed, replace just `Meshly.zip` and leave the control plane alone. Build it from a clean commit, as above. If the agent didn't change, put the live zip's `agent/meshly-agent` in it, so laptops get exactly the agent they already run. Upload it to `~` on the main server, then:
+
+```bash
+sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/Meshly.zip /opt/meshly/download/Meshly.zip && rm ~/Meshly.zip
+```
+
+The old one stays next to it as `Meshly.zip.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
+
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 
 **Roll back by hand:**
