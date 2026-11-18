@@ -268,6 +268,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /agent/v1/vps/{id}/packs/{pack}", s.handleVPSGetPack)
 	mux.HandleFunc("POST /agent/v1/vps/{id}/copies", s.handleVPSCommitCopy)
 	mux.HandleFunc("GET /agent/v1/vps/{id}/copy", s.handleVPSCopyMap)
+	mux.HandleFunc("POST /agent/v1/vps/{id}/log", s.handleVPSLog)
+	mux.HandleFunc("GET /agent/v1/vps/{id}/log/{batch}", s.handleVPSLogBatch)
 	// Admin-token API for the fyp CLI (the member token may run workloads).
 	mux.HandleFunc("GET /v1/info", s.member(s.handleInfo))
 	mux.HandleFunc("POST /v1/keys", s.admin(s.handleCreateKey))

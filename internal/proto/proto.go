@@ -251,6 +251,34 @@ type VPSCopy struct {
 	Full  bool         `json:"full,omitempty"`
 	Packs []VPSPackRef `json:"packs,omitempty"`
 	Zeros []int64      `json:"zeros,omitempty"`
+	// LogSeq is the newest write-log record the photo holds (decision
+	// 0022): the disk was frozen once every record up to it was in the
+	// image. 0 without a write log.
+	LogSeq int64 `json:"log_seq,omitempty"`
+}
+
+// VPSLogPath is where an agent sends a batch of its write log (POST, with
+// ?generation=&from=&to=), and VPSLogBatchPath where a restore reads one
+// (GET, ?generation=).
+const (
+	VPSLogPath      = "/agent/v1/vps/%s/log"
+	VPSLogBatchPath = "/agent/v1/vps/%s/log/%d"
+)
+
+// VPSLogAnswer answers a log batch: the hub's newest record afterwards. On
+// 409 Error is "fenced", "base" (no copy to build on yet: send a photo
+// first) or "gap" (the batch doesn't follow LogSeq: go on from there, or
+// send a photo).
+type VPSLogAnswer struct {
+	LogSeq int64  `json:"log_seq"`
+	Error  string `json:"error,omitempty"`
+}
+
+// VPSLogRef is one stored batch a restore applies, in order, after the copy.
+type VPSLogRef struct {
+	ID   int64 `json:"id"`
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
 }
 
 // VPSPackRef is a pack and the blocks in it, in order (Pos, when set, is
@@ -267,6 +295,12 @@ type VPSCopyMap struct {
 	DiskMB    int          `json:"disk_mb"`
 	BlockSize int          `json:"block_size"`
 	Packs     []VPSPackRef `json:"packs"`
+	// LogSeq is the newest log record the copy holds; Log the batches to
+	// apply after it, in order (each may start before LogSeq: applying a
+	// batch's newest bytes again is harmless). The restored disk is at the
+	// last batch's To, or at LogSeq without batches.
+	LogSeq int64       `json:"log_seq,omitempty"`
+	Log    []VPSLogRef `json:"log,omitempty"`
 }
 
 // VPSCopyAnswer answers a copy: the control plane's newest copy afterwards.

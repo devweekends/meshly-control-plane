@@ -219,11 +219,18 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// A full copy is the whole disk: a checkpoint, after which nothing older is needed.
-	if _, err := tx.Exec(`INSERT INTO vps_photos(vps_id, seq, full_map, generation, blocks, manifest, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		v.id, c.Seq, c.Full, v.generation, m.Blocks(), m.Encode(), now); err != nil {
+	if c.LogSeq < 0 {
+		fail(w, 400, "log_seq can't be negative")
+		return
+	}
+	if _, err := tx.Exec(`INSERT INTO vps_photos(vps_id, seq, full_map, generation, blocks, manifest, created_at, log_seq) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.id, c.Seq, c.Full, v.generation, m.Blocks(), m.Encode(), now, c.LogSeq); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
+	// The photo holds the log up to its log_seq: the hub's log goes on from
+	// there if it was behind (records the photo holds needn't come at all).
+	tx.Exec(`UPDATE vps SET log_seq = GREATEST(log_seq, ?) WHERE id = ?`, c.LogSeq, v.id)
 	if c.Full {
 		tx.Exec(`DELETE FROM vps_photos WHERE vps_id = ? AND seq < ?`, v.id, c.Seq)
 		tx.Exec(`UPDATE vps_packs SET unused_at = ? WHERE vps_id = ? AND committed AND unused_at = 0`, now, v.id)
@@ -252,40 +259,40 @@ func mbText(bytes int64) string {
 	return fmt.Sprintf("%.1f MB", float64(bytes)/(1<<20))
 }
 
-// copyMap is a VPS's newest copy: where each block's newest data is.
-func copyMap(q querier, id string) (int64, map[int64]vpsdisk.Loc, error) {
-	var seq int64
+// copyMap is a VPS's newest copy: where each block's newest data is, and
+// the newest write-log record that copy holds (decision 0022).
+func copyMap(q querier, id string) (seq, logSeq int64, _ map[int64]vpsdisk.Loc, _ error) {
 	var layers []vpsdisk.Manifest
 	var full []byte
-	err := q.QueryRow(`SELECT seq, manifest FROM vps_photos WHERE vps_id = ? AND full_map ORDER BY seq DESC LIMIT 1`, id).Scan(&seq, &full)
+	err := q.QueryRow(`SELECT seq, log_seq, manifest FROM vps_photos WHERE vps_id = ? AND full_map ORDER BY seq DESC LIMIT 1`, id).Scan(&seq, &logSeq, &full)
 	switch {
 	case err == nil:
 		m, err := vpsdisk.DecodeManifest(full)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		layers = append(layers, m)
 	case errors.Is(err, sql.ErrNoRows):
 	default:
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
-	rows, err := q.Query(`SELECT seq, manifest FROM vps_photos WHERE vps_id = ? AND NOT full_map AND seq > ? ORDER BY seq`, id, seq)
+	rows, err := q.Query(`SELECT seq, log_seq, manifest FROM vps_photos WHERE vps_id = ? AND NOT full_map AND seq > ? ORDER BY seq`, id, seq)
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var b []byte
-		if err := rows.Scan(&seq, &b); err != nil {
-			return 0, nil, err
+		if err := rows.Scan(&seq, &logSeq, &b); err != nil {
+			return 0, 0, nil, err
 		}
 		m, err := vpsdisk.DecodeManifest(b)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		layers = append(layers, m)
 	}
-	return seq, vpsdisk.Merge(layers...), rows.Err()
+	return seq, logSeq, vpsdisk.Merge(layers...), rows.Err()
 }
 
 // handleVPSCopyMap is what a restore needs: every block's newest pack.
@@ -299,14 +306,18 @@ func (s *Server) handleVPSCopyMap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, code, proto.VPSCopyAnswer{Error: msg, CopySeq: v.copySeq})
 		return
 	}
-	seq, m, err := copyMap(s.db, v.id)
+	seq, logSeq, m, err := copyMap(s.db, v.id)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	out := proto.VPSCopyMap{Seq: seq, DiskMB: v.diskMB, BlockSize: vpsdisk.BlockSize, Packs: []proto.VPSPackRef{}}
+	out := proto.VPSCopyMap{Seq: seq, DiskMB: v.diskMB, BlockSize: vpsdisk.BlockSize, Packs: []proto.VPSPackRef{}, LogSeq: logSeq}
 	for _, p := range vpsdisk.FullManifest(m).Packs {
 		out.Packs = append(out.Packs, proto.VPSPackRef{Pack: p.Pack, Blocks: p.Blocks, Pos: p.Pos})
+	}
+	if out.Log, err = logAfter(s.db, v.id, logSeq); err != nil {
+		fail(w, 500, err.Error())
+		return
 	}
 	writeJSON(w, 200, out)
 }
@@ -387,6 +398,7 @@ ORDER BY id LIMIT 500`, now-copyPackGrace.Milliseconds(), now-copyPackGrace.Mill
 		}
 		s.db.Exec(`DELETE FROM vps_packs WHERE id = ?`, g.id)
 	}
+	s.logCleanup(now)
 	// Leftovers past their time on machines that left are forgotten.
 	s.db.Exec(`DELETE FROM vps_leftovers l WHERE remove_after < ? AND NOT EXISTS
   (SELECT 1 FROM machines m WHERE m.id = l.machine_id AND m.status <> 'removed')`, now)
@@ -404,7 +416,7 @@ func (s *Server) checkpoint(id string) error {
 	if err := tx.QueryRow(`SELECT generation, copy_seq FROM vps WHERE id = ? FOR UPDATE`, id).Scan(&gen, &copySeq); err != nil {
 		return err
 	}
-	seq, m, err := copyMap(tx, id)
+	seq, logSeq, m, err := copyMap(tx, id)
 	if err != nil {
 		return err
 	}
@@ -413,8 +425,8 @@ func (s *Server) checkpoint(id string) error {
 	}
 	full := vpsdisk.FullManifest(m)
 	now := nowMS()
-	if _, err := tx.Exec(`INSERT INTO vps_photos(vps_id, seq, full_map, generation, blocks, manifest, created_at) VALUES(?, ?, TRUE, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING`, id, seq, gen, full.Blocks(), full.Encode(), now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO vps_photos(vps_id, seq, full_map, generation, blocks, manifest, created_at, log_seq) VALUES(?, ?, TRUE, ?, ?, ?, ?, ?)
+ON CONFLICT DO NOTHING`, id, seq, gen, full.Blocks(), full.Encode(), now, logSeq); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM vps_photos WHERE vps_id = ? AND (seq < ? OR (NOT full_map AND seq <= ?))`, id, seq, seq); err != nil {
