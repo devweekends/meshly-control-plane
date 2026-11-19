@@ -240,6 +240,29 @@ CREATE INDEX IF NOT EXISTS vps_packs_vps ON vps_packs(vps_id);
 CREATE TABLE IF NOT EXISTS vps_photos(
   vps_id TEXT NOT NULL, seq BIGINT NOT NULL, full_map BOOLEAN NOT NULL, generation BIGINT NOT NULL,
   blocks INTEGER NOT NULL, manifest BYTEA NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(vps_id, seq, full_map));
+-- The write log (vpslog.go, decision 0022). log_seq is the newest write
+-- record the hub has for the VPS, with nothing missing after its newest
+-- copy, and logged_at when it came; a copy holds the log up to its log_seq.
+-- A batch is records from_seq..to_seq merged, sealed, kept under key; unused
+-- once a newer copy holds it (deleted a while later, like packs).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS logged_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps_photos ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT 0;
+-- lag_budget: seconds the VPS may fall behind the hub before its writes are
+-- slowed to what its machine's upload carries (0: never; photos instead).
+-- disk_mode, lag_ms, backlog_bytes, upload_bps, throttled: its machine's
+-- last word on how far behind it is.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS lag_budget INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS disk_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS lag_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS backlog_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS upload_bps BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS throttled BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS vps_log(
+  id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, generation BIGINT NOT NULL, from_seq BIGINT NOT NULL,
+  to_seq BIGINT NOT NULL, key TEXT NOT NULL UNIQUE, bytes BIGINT NOT NULL, created_at BIGINT NOT NULL,
+  unused_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_log_vps ON vps_log(vps_id, to_seq);
 -- A VPS restarted elsewhere leaves its old disk on the old machine, stopped,
 -- with what it had not sent; it is removed there after remove_after.
 CREATE TABLE IF NOT EXISTS vps_leftovers(

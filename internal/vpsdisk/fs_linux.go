@@ -244,6 +244,18 @@ func MountImage(image, mnt string) error {
 	return run("mount", "-o", "loop,noatime,noinit_itable", image, mnt)
 }
 
+// MountDevice mounts a block device holding a disk (a VPS's NBD device,
+// decision 0022) at mnt, once, with the same options as MountImage.
+func MountDevice(dev, mnt string) error {
+	if Mounted(mnt) {
+		return nil
+	}
+	if err := os.MkdirAll(mnt, 0o700); err != nil {
+		return err
+	}
+	return run("mount", "-o", "noatime,noinit_itable", dev, mnt)
+}
+
 // Unmount unmounts mnt, if mounted; its loop device goes with it.
 func Unmount(mnt string) error {
 	if !Mounted(mnt) {

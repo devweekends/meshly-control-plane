@@ -21,6 +21,7 @@ func Extents(path string) ([]Extent, error)                 { return nil, errNot
 func Mounted(dir string) bool                               { return false }
 func CreateImage(path string, sizeMB int) error             { return errNotLinux }
 func MountImage(image, mnt string) error                    { return errNotLinux }
+func MountDevice(dev, mnt string) error                     { return errNotLinux }
 func Unmount(mnt string) error                              { return nil }
 func OpenStore(stateDir string, sizeGB int) (*Store, error) { return nil, errNotLinux }
 func (s *Store) FreeMB() int                                { return 0 }

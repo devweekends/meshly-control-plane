@@ -280,8 +280,55 @@ same base.
 
 A machine given a VPS with `copy_seq > 0` and no disk for it restores: it reads
 the map, makes a sparse image of `disk_mb`, writes every block from its pack,
-keeps a clone as `base.img`, and then copies only what changed. A restore
-that fails is tried again; the VPS is not created empty.
+keeps a clone as `base.img`, applies the map's write-log batches after it (see
+below), and then copies only what changed. A restore that fails is tried
+again; the VPS is not created empty.
+
+### The write log ([decision 0022](../docs/decisions/0022-vps-write-log.md))
+
+Where it can (root, the `nbd` module; `-vps-write-log`), the agent serves a
+VPS's disk itself through NBD: a device set up over generic netlink, named
+`meshly-vps:<id>` (`/sys/block/nbdX/backend`), with `dead_conn_timeout` 10
+minutes and `timeout` 90 s, mounted at `<state>/vps-root/<id>` in place of the
+loop device. Every write, trim and zeroing is appended to the VPS's log
+(`<store>/<id>/log/`, CRC32C records) before the image changes; a flush
+fsyncs the image. `disk.json` keeps the device's mode, the boot it was attached
+in, whether it stopped cleanly, and where a fresh log goes on.
+
+The spec's `log_seq` is the hub's newest record; `lag_budget` (seconds; 0 =
+never) how far behind the VPS may fall before its writes are slowed to 80% of
+the upload rate (from 70% of the budget). Reports carry `disk_mode` (`log` or
+`photos`), `lag_ms` (the oldest flushed write the hub lacks), `backlog_bytes`,
+`upload_bps` and `throttled`.
+
+| Call | |
+|---|---|
+| `POST /agent/v1/vps/{id}/log?generation=&from=&to=` | one sealed batch, records `from`..`to` → `{log_seq}` (409 `fenced`, `base`: no copy yet, `gap`: it doesn't follow the hub's `log_seq`) |
+| `GET /agent/v1/vps/{id}/log/{batch}` | one sealed batch, for a restore |
+
+At most every 2 s (sooner once 4 MiB waits), the agent sends the records a
+completed flush covered that the hub lacks: merged (each 4 KiB block once,
+its newest bytes; trims and zeroings as zero ranges, applied first),
+compressed, sealed with `copy_key` (AES-256-GCM, additional data
+`meshly-vps-log:<id>:<from>-<to>`), `MWS1` in front. The hub takes a batch only
+from the machine with the VPS's generation, only on top of a copy, and only if
+`from <= log_seq + 1`; one it has already is answered as done.
+
+Photos are taken between two of the server's writes (no freeze), after an
+fsync, and carry the newest record they hold (`log_seq` on the copy); with
+the log running they go every 15 minutes or after 1 GB of batches. When the
+log can't go on (past min(8 GiB, a tenth of the store's free room) or 6 h old,
+damaged, a restart without a clean stop, a `gap`, or a failed append) it
+starts over, no batch goes until a photo does, and that copy has `log_reset`:
+the hub sets its `log_seq` to the copy's and forgets later batches. A restore's
+map has the copy's `log_seq` and the batches after it, in order; the restored
+log goes on after the last one.
+
+The agent marks itself `PR_SET_IO_FLUSHER` and caps each device's dirty pages
+(`strict_limit`, `max_bytes` 256 MiB). Stopping, it leaves the devices; the
+next agent takes them over (`NBD_CMD_RECONFIGURE`) while the kernel holds their
+I/O. A device whose server stops on its own is taken over again; after three
+failures the VPS is killed rather than left on a disk nobody serves.
 
 ## The agent's own tunnel: `GET /agent/v1/tunnel` (Bearer machine token)
 

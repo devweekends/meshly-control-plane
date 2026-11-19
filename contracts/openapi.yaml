@@ -990,7 +990,7 @@ paths:
       - { $ref: "#/components/parameters/Name" }
     put:
       tags: [vps]
-      summary: Change how it behaves when its machine goes offline
+      summary: Change how it behaves when its machine goes offline, or its uploads fall behind
       requestBody:
         required: true
         content:
@@ -999,6 +999,7 @@ paths:
               type: object
               properties:
                 move_after_min: { type: integer, minimum: 0, maximum: 60, description: "minutes its machine may be offline before it moves; 0: it waits for the machine" }
+                lag_budget: { type: integer, minimum: 0, maximum: 3600, description: "seconds it may fall behind the hub before its disk's writes are slowed (decision 0022); 0: never slowed (30 and 300 are the dashboard's presets)" }
       responses:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
         "400": { $ref: "#/components/responses/Error" }
@@ -1674,6 +1675,14 @@ components:
             bytes: { type: integer, description: what its copies take in storage, sealed }
             move_after_min: { type: integer, description: "minutes its machine may be offline before it moves; 0: it waits" }
             move_at: { type: integer, description: "its machine is offline: when it moves, unless the machine is back" }
+            mode: { type: string, enum: [log, photos, ""], description: "log: every write goes to the hub within seconds (decision 0022); photos: only copies do" }
+            live: { type: boolean, description: "it runs, and its writes go to the hub within seconds" }
+            logged_at: { type: integer, description: when the hub last got a batch of its writes }
+            lag_ms: { type: integer, description: how long the oldest saved write the hub lacks has waited }
+            backlog_bytes: { type: integer, description: what waits to be sent }
+            upload_bps: { type: integer, description: how fast its machine's uploads have gone }
+            throttled: { type: boolean, description: its writes are slowed to keep within lag_budget }
+            lag_budget: { type: integer, description: "seconds it may fall behind before its disk is slowed (0: never)" }
         ssh:
           type: object
           description: one VPS only
