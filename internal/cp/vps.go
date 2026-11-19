@@ -240,7 +240,7 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 // must remove for good.
 func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
-  v.created_by, v.copy_seq, v.copy_key
+  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -252,7 +252,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		var sp proto.VPSSpec
 		var state, owner, key string
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
-			&owner, &sp.CopySeq, &key); err != nil {
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
@@ -326,7 +326,8 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 		if rep.Generation != generation && !(state == vpsDeleting && rep.State == proto.VPSRemoved) {
 			continue
 		}
-		tx.Exec(`UPDATE vps SET seen_at = ? WHERE id = ?`, now, rep.ID)
+		tx.Exec(`UPDATE vps SET seen_at = ?, disk_mode = ?, lag_ms = ?, backlog_bytes = ?, upload_bps = ?, throttled = ? WHERE id = ?`,
+			now, rep.DiskMode, rep.LagMS, rep.BacklogBytes, rep.UploadBps, rep.Throttled, rep.ID)
 		if rep.HostKey != "" && rep.HostKey != hostKey {
 			tx.Exec(`UPDATE vps SET host_key = ? WHERE id = ?`, rep.HostKey, rep.ID)
 		}
@@ -386,12 +387,18 @@ type vpsRow struct {
 	cpu, mem, units, diskMB, moveAfterMin                                                              int
 	generation, restart, seen, started, created, updated                                               int64
 	copySeq, copiedAt, copyBytes, machineSeen                                                          int64
+	// the write log (decision 0022)
+	diskMode                          string
+	lagBudget                         int
+	loggedAt, lagMS, backlog, uploadB int64
+	throttled                         bool
 }
 
 const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.error, v.machine_id, COALESCE(m.name, ''), COALESCE(m.status, ''),
   v.host_key, v.created_by, COALESCE(u.email, ''), COALESCE(v.org_id, ''), COALESCE(o.name, ''), v.cpu_milli, v.mem_mb, v.units,
   v.disk_mb, v.move_after_min, v.generation, v.restart_seq, v.seen_at, v.started_at, v.created_at, v.updated_at,
-  v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0)`
+  v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
+  v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -400,7 +407,8 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 	err := sc.Scan(&v.id, &v.name, &v.image, &v.tier, &v.size, &v.power, &v.state, &v.errText, &v.machineID, &v.machineName, &v.machineStatus,
 		&v.hostKey, &v.createdBy, &v.ownerEmail, &v.orgID, &v.orgName, &v.cpu, &v.mem, &v.units,
 		&v.diskMB, &v.moveAfterMin, &v.generation, &v.restart, &v.seen, &v.started, &v.created, &v.updated,
-		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen)
+		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
+		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled)
 	return v, err
 }
 
@@ -461,6 +469,20 @@ type copiesInfo struct {
 	Bytes        int64 `json:"bytes,omitempty"`     // kept, sealed
 	MoveAfterMin int   `json:"move_after_min"`      // how long its machine may be offline before it moves (0 = it waits)
 	MoveAt       int64 `json:"move_at,omitempty"`   // its machine is offline: when it moves, unless the machine is back
+	// The write log (decision 0022): Live says every write goes to the hub
+	// within seconds (Mode "log"); "photos" that only copies do. LoggedAt is
+	// when the hub last got a batch; LagMS how long the oldest saved write it
+	// doesn't have has waited; BacklogBytes what waits; UploadBps how fast it
+	// goes; Throttled that writes are slowed to keep within LagBudget seconds
+	// (0: never slowed).
+	Mode         string `json:"mode,omitempty"`
+	Live         bool   `json:"live,omitempty"`
+	LoggedAt     int64  `json:"logged_at,omitempty"`
+	LagMS        int64  `json:"lag_ms,omitempty"`
+	BacklogBytes int64  `json:"backlog_bytes,omitempty"`
+	UploadBps    int64  `json:"upload_bps,omitempty"`
+	Throttled    bool   `json:"throttled,omitempty"`
+	LagBudget    int    `json:"lag_budget"`
 }
 
 type sshInfo struct {
@@ -485,6 +507,10 @@ func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 		Copies: copiesInfo{On: s.copies != nil, Seq: v.copySeq, CopiedAt: v.copiedAt, Bytes: v.copyBytes, MoveAfterMin: v.moveAfterMin}}
 	if out.Copies.On {
 		out.Copies.EverySeconds = int(s.cfg.CopyEvery / time.Second)
+		c := &out.Copies
+		c.Mode, c.LoggedAt, c.LagMS, c.BacklogBytes, c.UploadBps, c.Throttled, c.LagBudget =
+			v.diskMode, v.loggedAt, v.lagMS, v.backlog, v.uploadB, v.throttled, v.lagBudget
+		c.Live = v.diskMode == proto.DiskLog && v.status() == vpsRunning
 		if v.status() == "host_offline" && v.copySeq > 0 && v.moveAfterMin > 0 && v.power == proto.VPSOn && v.machineSeen > 0 {
 			out.Copies.MoveAt = v.machineSeen + int64(v.moveAfterMin)*time.Minute.Milliseconds()
 		}

@@ -133,11 +133,12 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
    ```
 
    `VPS_COPIES_PATH_STYLE=1` for stores that need path-style URLs (MinIO, versitygw, some others); R2 takes region `auto`. `SECRETS_KEY` must be set too: it seals each VPS's copy key, and without it copies stay off. When it starts, the control plane logs `VPS copies are kept in …`, or why they are off.
-3. **nginx** must let the agents send packs of up to 40 MiB (its default is 1 MB), in the same `server` block:
+3. **nginx** must let the agents send packs and write-log batches of up to 48 MB (its default is 1 MB), in the same `server` block:
 
    ```nginx
-   # VPS copies: sealed packs of a VPS's changed disk blocks, from the agents.
-   location ~ ^/agent/v1/vps/[A-Za-z0-9-]+/packs/ {
+   # VPS copies and write logs: sealed packs of a VPS's changed disk blocks,
+   # and batches of its writes (decisions 0021, 0022), from the agents.
+   location ~ ^/agent/v1/vps/[A-Za-z0-9-]+/(packs/|log$) {
        proxy_pass http://127.0.0.1:8080;
        proxy_set_header Host $host;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -152,7 +153,11 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
    Cloudflare's Free plan takes bodies up to 100 MB.
 4. **Providers need xfsprogs** (`apt install xfsprogs` / `dnf install xfsprogs`) for their VPS disk store; a machine without it reports `vps_store_error` and gets no VPSs. The agent makes `vps-store.xfs` (sparse, `-vps-store-gb`, default 200) in its state folder when that folder isn't on XFS.
 
-What it costs: about one PUT per VPS per minute (an idle VPS still sends a tiny pack, see 0021), plus the stored bytes, about the used part of each disk.
+5. **The write log** ([0022](decisions/0022-vps-write-log.md)) needs nothing on the server beyond 3. On providers the agent serves VPS disks through NBD where it can (root and the `nbd` module, which it loads; WSL2's kernel has it); `-vps-write-log=false` keeps the photos-only way. Its log says `VPS disks are served through NBD` or why not.
+
+What it costs: with the write log, one PUT per batch (at most one every 2 s per VPS while it writes) and a copy every 15 minutes; photos only, about one PUT per VPS per minute (an idle VPS still sends a tiny pack, see 0021). Plus the stored bytes, about the used part of each disk. At 1,000 busy VPSs, batches as separate objects cost about $6,500 a month: before the fleet grows past a few hundred, the hub must write all VPSs' batches as one object every 1-2 s (0022).
+
+An agent restart or upgrade doesn't touch running VPSs: the kernel holds their disks' I/O for up to 10 minutes and the new agent takes the devices over. To see them: `cat /sys/block/nbd*/backend`. A machine rebooted without stopping its VPSs sends each VPS's disk as a photo before its log goes on.
 
 To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
 

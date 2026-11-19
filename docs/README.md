@@ -73,6 +73,7 @@ Date · Status: Fixed | Open
 | [0019](decisions/0019-changing-a-running-apps-variables.md) | Changing a running app's variables | Accepted |
 | [0020](decisions/0020-vps-first-version.md) | The first VPS: a system container that stays on its machine, reached over the agent's own tunnel | Accepted |
 | [0021](decisions/0021-vps-copies.md) | VPS copies: a sealed copy of each disk every minute, and a restart elsewhere when its machine is gone | Accepted |
+| [0022](decisions/0022-vps-write-log.md) | VPS write log: every saved write to the hub within seconds, photos as the fallback | Accepted |
 
 ## Incidents
 
@@ -88,4 +89,5 @@ Date · Status: Fixed | Open
 | 2026-11-07 | [Restarting an agent moved its apps](incidents/2026-11-07-agent-restart-counted-as-leaving.md) | Open |
 | 2026-11-07 | [Chrome could not open meshlycloud.com](incidents/2026-11-07-chrome-connection-reset.md) | Open |
 | 2026-11-15 | [VPS sessions never ended: podman exec waits for stdin](incidents/2026-11-15-podman-exec-waits-for-stdin.md) | Fixed |
+| 2026-11-19 | [A VPS paused a minute after its write log started: its own lag figures stopped every sync](incidents/2026-11-19-write-log-figures-stopped-every-sync.md) | Fixed |
 | 2026-11-15 | [The worm guard passed on Windows without its checks](incidents/2026-11-15-worm-guard-skipped-on-windows.md) | Fixed |

@@ -67,6 +67,13 @@ reset)
     [ -n "$m" ] || continue
     for c in $(podman ps -aq --filter "label=fyp.vpsmachine=$m"); do
       v=$(podman inspect -f '{{index .Config.Labels "fyp.vps"}}' "$c" 2>/dev/null)
+      # A disk served through NBD whose agent is gone waits up to 10 minutes
+      # for the next one, and so would its container's removal: let it go.
+      for b in /sys/block/nbd*/backend; do
+        [ -n "$v" ] && [ "$(cat "$b" 2>/dev/null)" = "meshly-vps:$v" ] || continue
+        n=${b#/sys/block/nbd}; n=${n%%/*}
+        [ -x $W/agent ] && $W/agent -release-nbd "$n" >/dev/null 2>&1
+      done
       podman rm -f -v "$c" >/dev/null 2>&1
       [ -n "$v" ] && podman network rm "fyp-vpsnet-$v" >/dev/null 2>&1
     done
