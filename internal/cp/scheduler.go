@@ -144,6 +144,7 @@ func (s *Server) assignOnce() {
 	}
 	rows.Close()
 	s.assignBuilds()
+	s.placeVPS()
 	for _, w := range ws {
 		// A redeploy goes first: a new build that failed is rolled back before
 		// anything else is placed on it.

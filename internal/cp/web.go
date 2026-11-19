@@ -93,6 +93,20 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/jobs/{name}/runs/{run}", s.signedIn(s.handleGetRun))
 	api("POST /api/v1/jobs/{name}/runs/{run}/cancel", s.signedIn(s.handleCancelRun))
 	api("GET /api/v1/schedules/next", s.signedIn(s.handleNextRuns))
+	// VPSs (vps.go), and the sessions into them over the agents' tunnels (tunnel.go)
+	api("GET /api/v1/vps", s.signedIn(s.handleListVPS))
+	api("POST /api/v1/vps", s.signedIn(s.handleCreateVPS))
+	api("GET /api/v1/vps-options", s.signedIn(s.handleVPSOptions))
+	api("GET /api/v1/vps/{name}", s.signedIn(s.handleGetVPS))
+	api("POST /api/v1/vps/{name}/power", s.signedIn(s.handleVPSPower))
+	api("POST /api/v1/vps/{name}/move", s.signedIn(s.handleMoveVPS))
+	api("PUT /api/v1/vps/{name}/settings", s.signedIn(s.handleVPSSettings))
+	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
+	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
+	api("GET /api/v1/vps/{name}/ssh", s.handleVPSSSH)
+	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
+	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
+	api("DELETE /api/v1/ssh-keys/{id}", s.signedIn(s.handleDeleteSSHKey))
 	// Community apps' API calls: the real key is added here (egress.go). The app
 	// proves itself with its stand-in token, not a session.
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {

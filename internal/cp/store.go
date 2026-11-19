@@ -194,6 +194,66 @@ CREATE INDEX IF NOT EXISTS domains_workload ON domains(workload_id);
 -- Certificates and the ACME account key for custom domains (autocert's cache),
 -- sealed with the secrets key when there is one.
 CREATE TABLE IF NOT EXISTS certs(key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at BIGINT NOT NULL);
+-- VPSs (vps.go): a Linux box placed once, on one machine, where it stays. Not a
+-- workload: nothing replaces it with a fresh copy. power is what its owner
+-- wants (on or off); state is what it is: waiting (for a machine), creating,
+-- running, stopped, failed, deleting (removed from its machine once it says
+-- so), deleted, or lost (its machine left the platform, taking its disk).
+-- generation goes up each time it is placed; restart_seq each time its owner
+-- asks for a reboot.
+CREATE TABLE IF NOT EXISTS vps(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, image TEXT NOT NULL, tier TEXT NOT NULL DEFAULT 'container',
+  size TEXT NOT NULL DEFAULT '', cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL, units INTEGER NOT NULL,
+  created_by TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
+  machine_id TEXT NOT NULL DEFAULT '', generation BIGINT NOT NULL DEFAULT 0,
+  power TEXT NOT NULL DEFAULT 'on', state TEXT NOT NULL DEFAULT 'waiting', error TEXT NOT NULL DEFAULT '',
+  restart_seq BIGINT NOT NULL DEFAULT 0, host_key TEXT NOT NULL DEFAULT '',
+  seen_at BIGINT NOT NULL DEFAULT 0, started_at BIGINT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, deleted_at BIGINT NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS vps_name ON vps(name) WHERE state NOT IN ('deleted','lost');
+CREATE INDEX IF NOT EXISTS vps_machine ON vps(machine_id);
+-- What happened to a VPS, newest first on its page.
+CREATE TABLE IF NOT EXISTS vps_events(
+  id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, at BIGINT NOT NULL, what TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS vps_events_vps ON vps_events(vps_id, at);
+-- VPS copies (vpscopies.go, decision 0021). disk_mb is the VPS's disk;
+-- copy_key the key its packs are sealed with (sealed itself with SECRETS_KEY);
+-- copy_seq its newest copy and copied_at when that copy was last known to
+-- match the disk; move_after_min how long its machine may be offline before
+-- it restarts elsewhere from that copy (0 = wait for the machine).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS disk_mb INTEGER NOT NULL DEFAULT 10240;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copied_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_after_min INTEGER NOT NULL DEFAULT 5;
+-- A pack: changed blocks of one copy, sealed, kept in the object store under
+-- key. committed once a copy names it; unused_at once no copy needs it (it is
+-- deleted a while later, so a restore under way still finds it).
+CREATE TABLE IF NOT EXISTS vps_packs(
+  id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, key TEXT NOT NULL UNIQUE, bytes BIGINT NOT NULL,
+  generation BIGINT NOT NULL, created_at BIGINT NOT NULL, committed BOOLEAN NOT NULL DEFAULT FALSE,
+  unused_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_packs_vps ON vps_packs(vps_id);
+-- A copy: which blocks went into which pack (vpsdisk.Manifest). A full one
+-- (a checkpoint) is the whole disk at seq; the copies after it are changes.
+CREATE TABLE IF NOT EXISTS vps_photos(
+  vps_id TEXT NOT NULL, seq BIGINT NOT NULL, full_map BOOLEAN NOT NULL, generation BIGINT NOT NULL,
+  blocks INTEGER NOT NULL, manifest BYTEA NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(vps_id, seq, full_map));
+-- A VPS restarted elsewhere leaves its old disk on the old machine, stopped,
+-- with what it had not sent; it is removed there after remove_after.
+CREATE TABLE IF NOT EXISTS vps_leftovers(
+  vps_id TEXT NOT NULL, machine_id TEXT NOT NULL, generation BIGINT NOT NULL, remove_after BIGINT NOT NULL,
+  PRIMARY KEY(vps_id, machine_id));
+-- Whether a machine can keep VPS disks (a store that clones files), the room
+-- it has for them, and why not.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_room_mb INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store_error TEXT NOT NULL DEFAULT '';
+-- A person's SSH public keys: every one of them may log in to their VPSs.
+CREATE TABLE IF NOT EXISTS ssh_keys(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
+  public_key TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at BIGINT NOT NULL, UNIQUE(user_id, fingerprint));
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

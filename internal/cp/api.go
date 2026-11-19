@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"fyp/internal/detect"
+	"fyp/internal/objstore"
 	"fyp/internal/proto"
 )
 
@@ -91,6 +92,11 @@ type Config struct {
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration
+	// Copies is where VPS copies are kept (vpscopies.go): a folder or an S3
+	// bucket; no URL = no copies. CopyEvery is how often a machine sends what
+	// changed; 0 = a minute.
+	Copies    objstore.Config
+	CopyEvery time.Duration
 }
 
 type Server struct {
@@ -132,6 +138,11 @@ type Server struct {
 	stopping chan struct{}
 	stopOnce sync.Once
 	loops    sync.WaitGroup // the background loops, which shutdown waits for
+	// tunnels are the agents' own tunnels, for VPS sessions (tunnel.go).
+	tunnels     *agentTunnels
+	tunnelsOnce sync.Once
+	// copies keeps VPS copies' packs (vpscopies.go); nil: no copies.
+	copies objstore.Store
 }
 
 func New(cfg Config) (*Server, error) {
@@ -156,6 +167,22 @@ func New(cfg Config) (*Server, error) {
 	}
 	if err := checkDomainsConfig(&cfg); err != nil {
 		return nil, err
+	}
+	if cfg.CopyEvery <= 0 {
+		cfg.CopyEvery = time.Minute
+	}
+	copies, err := objstore.Open(cfg.Copies)
+	if err != nil {
+		return nil, fmt.Errorf("VPS copies: %w", err)
+	}
+	switch {
+	case copies != nil && vault == nil:
+		log.Print("VPS copies are off: they are sealed with keys that need SECRETS_KEY")
+		copies = nil
+	case copies != nil:
+		log.Printf("VPS copies are kept in %s, sent every %s", copies, cfg.CopyEvery)
+	default:
+		log.Print("no VPS copies (-vps-copies): a VPS can't outlive its machine")
 	}
 	db, err := openStore(cfg.DatabaseURL)
 	if err != nil {
@@ -201,7 +228,8 @@ func New(cfg Config) (*Server, error) {
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
 		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}},
 		lookupTXT:   resolver.LookupTXT,
-		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) }}
+		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },
+		copies:      copies}
 	s.setupDomains()
 	return s, nil
 }
@@ -234,6 +262,12 @@ func (s *Server) Handler() http.Handler {
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /agent/v1/sync", s.handleSync)
+	mux.HandleFunc("GET "+proto.TunnelPath, s.handleAgentTunnel)
+	// VPS copies (vpscopies.go): packs up, copies kept, and what a restore downloads.
+	mux.HandleFunc("PUT /agent/v1/vps/{id}/packs/{pack}", s.handleVPSPutPack)
+	mux.HandleFunc("GET /agent/v1/vps/{id}/packs/{pack}", s.handleVPSGetPack)
+	mux.HandleFunc("POST /agent/v1/vps/{id}/copies", s.handleVPSCommitCopy)
+	mux.HandleFunc("GET /agent/v1/vps/{id}/copy", s.handleVPSCopyMap)
 	// Admin-token API for the fyp CLI (the member token may run workloads).
 	mux.HandleFunc("GET /v1/info", s.member(s.handleInfo))
 	mux.HandleFunc("POST /v1/keys", s.admin(s.handleCreateKey))
@@ -485,6 +519,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 			log.Printf("%s evicted from %s: %s", wname, machineID, rep.Error)
 			changed = true
 		}
+	}
+	if len(req.VPS) > 0 && applyVPS(tx, machineID, req.VPS, now) {
+		changed = true
 	}
 	if req.Leaving {
 		if err := markLost(tx, machineID, "lost", now); err != nil {

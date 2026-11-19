@@ -102,6 +102,60 @@ cd ~/cc-upload && sudo bash update.sh
 
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 
+**Before the first control plane with VPSs** (2026-11-15, [0020](decisions/0020-vps-first-version.md)): nginx must pass WebSocket upgrades to the control plane for the agents' tunnels (`/agent/v1/tunnel`) and for VPS sessions (`/api/v1/vps/{name}/terminal`, `/api/v1/vps/{name}/ssh`), with timeouts long enough for a session. In the dashboard's `server` block of `conf.d/meshlycloud.conf`, ahead of the catch-all `location /`:
+
+```nginx
+# The agents' own tunnels and VPS sessions: WebSockets to the control plane,
+# kept open as long as a session lasts (both ends ping every 20-25 s).
+location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    proxy_buffering off;
+}
+```
+
+`sudo nginx -t && sudo systemctl reload nginx`. Without it the dashboard's terminal says it can't connect and `ccloud ssh` gets a 400, but nothing else breaks. Cloudflare passes WebSockets on its Free plan. Not yet tried on the live server.
+
+**Before turning on VPS copies** (2026-11-16, [0021](decisions/0021-vps-copies.md)). Copies are off until the control plane has `VPS_COPIES`; VPSs then stay on their machines as in 0020. To turn them on:
+
+1. **A bucket** in an S3-compatible store (AWS S3 in the region nearest the providers, or Cloudflare R2, Backblaze B2, Wasabi), private, with versioning off. A key that may only `GetObject`, `PutObject` and `DeleteObject` under the prefix. Packs are sealed by the agents before they leave, so the store never sees a disk's contents.
+2. **In `meshly.env`** (typed in, never pasted into chat or a file in the repository):
+
+   ```bash
+   sudo bash -c 'read -rp "Bucket/prefix: " b; read -rp "Endpoint (empty for AWS): " e; read -rp "Region: " r; read -rp "Access key: " a; read -rsp "Secret key: " s; echo; { echo "VPS_COPIES=s3://$b"; [ -n "$e" ] && echo "VPS_COPIES_ENDPOINT=$e"; echo "VPS_COPIES_REGION=$r"; echo "VPS_COPIES_ACCESS_KEY=$a"; echo "VPS_COPIES_SECRET_KEY=$s"; } >> /etc/meshly/meshly.env'
+   ```
+
+   `VPS_COPIES_PATH_STYLE=1` for stores that need path-style URLs (MinIO, versitygw, some others); R2 takes region `auto`. `SECRETS_KEY` must be set too: it seals each VPS's copy key, and without it copies stay off. When it starts, the control plane logs `VPS copies are kept in …`, or why they are off.
+3. **nginx** must let the agents send packs of up to 40 MiB (its default is 1 MB), in the same `server` block:
+
+   ```nginx
+   # VPS copies: sealed packs of a VPS's changed disk blocks, from the agents.
+   location ~ ^/agent/v1/vps/[A-Za-z0-9-]+/packs/ {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       client_max_body_size 48m;
+       proxy_request_buffering off;
+       proxy_read_timeout 10m;
+       proxy_send_timeout 10m;
+   }
+   ```
+
+   Cloudflare's Free plan takes bodies up to 100 MB.
+4. **Providers need xfsprogs** (`apt install xfsprogs` / `dnf install xfsprogs`) for their VPS disk store; a machine without it reports `vps_store_error` and gets no VPSs. The agent makes `vps-store.xfs` (sparse, `-vps-store-gb`, default 200) in its state folder when that folder isn't on XFS.
+
+What it costs: about one PUT per VPS per minute (an idle VPS still sends a tiny pack, see 0021), plus the stored bytes, about the used part of each disk.
+
+To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
+
 **Roll back by hand:**
 
 ```bash
@@ -117,6 +171,8 @@ sudo systemctl restart ccloud-agent
 ```
 
 **This moves the machine's apps** until the [open incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md) is fixed: the restart counts as leaving the pool, and any files the app wrote are lost with the container.
+
+VPSs on the machine keep running through an agent restart (checked on the local stack: the container's uptime didn't change); open terminal and SSH sessions end, and people reconnect. A VPS is removed only when its owner deletes it. To see them: `podman ps -a --filter label=fyp.vps`.
 
 ## Set up from scratch
 

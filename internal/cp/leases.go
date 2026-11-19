@@ -70,9 +70,10 @@ func (s *Server) meterOnce(now int64) error {
 WHERE i.id = l.instance_id AND l.end_at = 0 AND i.ended_at > 0`); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT l.id, l.consumer_id, l.provider_id, l.units, l.role, l.billed_until, l.end_at, w.name, l.org_id IS NOT NULL,
-  l.start_at, w.kind
-FROM leases l JOIN workloads w ON w.id = l.workload_id
+	// A VPS's lease points at the VPS (vps.go), an app copy's at its workload.
+	rows, err := tx.Query(`SELECT l.id, l.consumer_id, l.provider_id, l.units, l.role, l.billed_until, l.end_at,
+  COALESCE(w.name, v.name, ''), l.org_id IS NOT NULL, l.start_at, COALESCE(w.kind, 'vps')
+FROM leases l LEFT JOIN workloads w ON w.id = l.workload_id LEFT JOIN vps v ON v.id = l.workload_id
 WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
 	if err != nil {
 		return err

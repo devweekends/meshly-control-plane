@@ -19,7 +19,7 @@ The October brief, item by item:
 | 3. Templates | Not started (step 26) |
 | 4. Update and rollback | Partly. Redeploy rolls out one copy at a time and rolls back by itself; a source app can go back to an older build; variables and secrets can be changed while it runs. The command, port and size cannot be changed after deploy (step 12) |
 | 5. Health checks | Partly. A tunnel opens only once the app accepts connections. There is no HTTP health path (step 18) |
-| 6. Terminal access | Not started (step 24) |
+| 6. Terminal access | **Built for VPSs 2026-11-15** ([0020](decisions/0020-vps-first-version.md)): a terminal in the dashboard and `ccloud ssh`, over the agent's own tunnel. Not yet into apps' containers (step 24) |
 | 7. Custom domains | Not started (step 17) |
 | 8. Cron jobs | **Built 2026-11-12**: jobs in the dashboard and API, cron schedules with a time zone, retries, a time limit, an overlap rule and an on/off switch, run history with output, billing per run-minute (step 19) |
 
@@ -60,7 +60,7 @@ These protect the people already on the platform. The first group was verified o
 | No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys |
 | `/v1/*` is public behind one fixed token | Close it |
 | Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
-| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08 | One isolated network per customer |
+| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |
 
 Found since:
 
@@ -188,9 +188,14 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **23. Buckets,** reached through the `/egress` proxy, so an app's uploads survive moves.
 
-**24. Terminal access,** in the browser and through `ccloud ssh`, carried over the agent's outgoing connection.
+**24. Terminal access,** in the browser and through `ccloud ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`); the same streams can carry a shell into an app's container.
 
-**25. VPS** ([0017](decisions/0017-vps.md)). A shell tier in containers, and a full tier in microVMs on machines with KVM, with snapshots.
+**25. VPS** ([0017](decisions/0017-vps.md), [0020](decisions/0020-vps-first-version.md), [0021](decisions/0021-vps-copies.md)). **First version built 2026-11-15:** a system container placed once and kept on its machine, SSH keys, start, stop, reboot, delete, billing, the dashboard's VPS pages. **Copies built 2026-11-16:** each VPS has its own ext4 disk image (10/20/40 GB, which is also its quota) in an XFS reflink store; every minute its machine sends the changed blocks, sealed, to `VPS_COPIES` (a folder or S3); the control plane applies them in order with generation fencing in Postgres; a VPS whose machine is offline past its `move_after_min` (or on **Move now**) restarts elsewhere from its newest copy. Next, in order:
+1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`ccloud join`, the desktop app's WSL image).
+2. The microVM tier (Cloud Hypervisor, the Ubuntu cloud image, cloud-init) on machines that report `kvm`.
+3. Outgoing limits (port 25, the host's own network), and an exit for flagged VPSs.
+4. Idle VPSs copied less often (ext4's freeze rewrites its superblock, so every interval sends a tiny pack).
+5. Copies in seconds: the ordered write log (`reports/VPS disk architecture review.md`).
 
 **26. Compose import and templates.** Both produce plans. Compose translates only the allowed fields and never runs the user's file as it is: `privileged`, `network_mode: host` and host folders would break out of our limits.
 
