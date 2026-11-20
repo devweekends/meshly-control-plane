@@ -134,6 +134,10 @@ func TestVPSStaysWhenNoOtherMachineHasRoom(t *testing.T) {
 	if n := g.events("no other machine has room"); n != 1 {
 		t.Fatalf("%d events say it waits for its machine, want 1", n)
 	}
+	// Its page says why it waits, and that nothing is lost.
+	if c := g.view().Copies; !c.Held || c.MoveTo != "" || c.SavedAt == 0 {
+		t.Fatalf("the page while it waits: %+v", c)
+	}
 	var e struct{ Error string }
 	if code := g.carol.do("POST", "/api/v1/vps/box/move", nil, &e); code != 409 || !strings.Contains(e.Error, "No other machine has room") ||
 		!strings.Contains(e.Error, "losing nothing") {
@@ -156,6 +160,9 @@ func TestVPSStaysWhenNoOtherMachineHasRoom(t *testing.T) {
 	g.offline(a)
 	g.s.assignOnce()
 	b := g.machine("laptop-2")
+	if c := g.view().Copies; c.MoveTo != "laptop-2" {
+		t.Fatalf("the page doesn't say where it would go: %+v", c)
+	}
 	g.s.assignOnce()
 	if v := g.view(); v.Machine != "laptop-2" || v.Status != vpsCreating {
 		t.Fatalf("a machine with room came: %+v", v)
@@ -199,6 +206,9 @@ func TestVPSComesBackToTheNewestDisk(t *testing.T) {
 			g.s.assignOnce()
 			if v := g.view(); v.Machine != "laptop-1" {
 				t.Fatalf("not back on laptop-1: %+v", v)
+			}
+			if c := g.view().Copies; c.Continues == laptop2Saves {
+				t.Fatalf("the page says it continues from its own disk: %v, want %v", c.Continues, !laptop2Saves)
 			}
 			gen, written := g.generation()
 			sp, _ := vpsSpecOf(g.sync(a), "box")
@@ -282,5 +292,32 @@ func TestVPSLeftoverKeptWhileNewest(t *testing.T) {
 	g.s.db.Exec(`UPDATE vps_leftovers SET remove_after = 1 WHERE vps_id = ?`, g.id)
 	if d := g.sync(a); len(d.VPSRemove) != 1 || d.VPSRemove[0] != g.id {
 		t.Fatalf("its time is up: %v", d.VPSRemove)
+	}
+}
+
+// A VPS waiting for a machine whose newest disk is a leftover (moved to
+// nowhere before decision 0023, as on 2026-11-20): its page says where that
+// disk is, and the machine is chosen as soon as it is back.
+func TestVPSWaitingForItsNewestDisk(t *testing.T) {
+	g := newStayRig(t)
+	a := g.machine("laptop-1")
+	g.create()
+	g.running(a, 1)
+	g.copy(a, 1)
+	// As the old code left it: off its machine, its disk a leftover there.
+	g.s.db.Exec(`UPDATE vps SET machine_id = '', state = 'waiting' WHERE id = ?`, g.id)
+	g.s.db.Exec(`INSERT INTO vps_leftovers(vps_id, machine_id, generation, remove_after) VALUES(?, ?, 1, ?)`, g.id, a.id, nowMS()+1000)
+	g.offline(a)
+	g.s.assignOnce()
+	if c := g.view().Copies; g.view().Status != vpsWaiting || c.NewestOn != "laptop-1" || c.NewestOnStatus != "offline" {
+		t.Fatalf("waiting: %s %+v", g.view().Status, c)
+	}
+	g.sync(a)
+	g.s.assignOnce()
+	if v := g.view(); v.Machine != "laptop-1" || !v.Copies.Continues {
+		t.Fatalf("back: %+v", v)
+	}
+	if sp, _ := vpsSpecOf(g.sync(a), "box"); sp.Generation != 2 || sp.AdoptGen != 1 {
+		t.Fatalf("its spec: %+v", sp)
 	}
 }

@@ -280,6 +280,9 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS written_gen BIGINT NOT NULL DEFAULT -1;
 UPDATE vps SET written_gen = generation WHERE written_gen = -1;
 ALTER TABLE vps ALTER COLUMN written_gen SET DEFAULT 0;
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_held BIGINT NOT NULL DEFAULT 0;
+-- adopting: its newest placement went to a machine that keeps its newest
+-- disk, and continues from it (the page says so while it is created).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS adopting BOOLEAN NOT NULL DEFAULT FALSE;
 -- Whether a machine can keep VPS disks (a store that clones files), the room
 -- it has for them, and why not.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store BOOLEAN NOT NULL DEFAULT FALSE;

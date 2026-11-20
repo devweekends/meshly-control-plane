@@ -527,8 +527,8 @@ ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation,
 		return "", err
 	}
 	tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, id, to.ID)
-	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, updated_at = ? WHERE id = ?`,
-		to.ID, now, id); err != nil {
+	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?, updated_at = ? WHERE id = ?`,
+		to.ID, to.holds, now, id); err != nil {
 		return "", err
 	}
 	tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, id)

@@ -252,8 +252,8 @@ func (s *Server) placeOneVPS(id string) (string, bool) {
 	}
 	m := fit[0]
 	tx.Exec(`SELECT 1 FROM machines WHERE id = ? FOR UPDATE`, m.ID)
-	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, updated_at = ? WHERE id = ?`,
-		m.ID, now, id); err != nil {
+	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?, updated_at = ? WHERE id = ?`,
+		m.ID, m.holds, now, id); err != nil {
 		return "", false
 	}
 	// An older disk it keeps is no longer a leftover there: its agent
@@ -472,13 +472,17 @@ type vpsRow struct {
 	lagBudget                         int
 	loggedAt, lagMS, backlog, uploadB int64
 	throttled                         bool
+	// decision 0023
+	writtenGen, moveHeld int64
+	adopting             bool
 }
 
 const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.error, v.machine_id, COALESCE(m.name, ''), COALESCE(m.status, ''),
   v.host_key, v.created_by, COALESCE(u.email, ''), COALESCE(v.org_id, ''), COALESCE(o.name, ''), v.cpu_milli, v.mem_mb, v.units,
   v.disk_mb, v.move_after_min, v.generation, v.restart_seq, v.seen_at, v.started_at, v.created_at, v.updated_at,
   v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
-  v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled`
+  v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
+  v.written_gen, v.move_held, v.adopting`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -488,7 +492,8 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.hostKey, &v.createdBy, &v.ownerEmail, &v.orgID, &v.orgName, &v.cpu, &v.mem, &v.units,
 		&v.diskMB, &v.moveAfterMin, &v.generation, &v.restart, &v.seen, &v.started, &v.created, &v.updated,
 		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
-		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled)
+		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
+		&v.writtenGen, &v.moveHeld, &v.adopting)
 	return v, err
 }
 
@@ -563,6 +568,20 @@ type copiesInfo struct {
 	UploadBps    int64  `json:"upload_bps,omitempty"`
 	Throttled    bool   `json:"throttled,omitempty"`
 	LagBudget    int    `json:"lag_budget"`
+	// What the page tells its owner while it waits or moves (decision
+	// 0023). SavedAt: when the platform last had all it saved (a copy or a
+	// batch). Held: its machine is offline long enough for it to move, but
+	// no other machine has room, so it waits there. MoveTo: the machine it
+	// would restart on now (its page only). NewestOn: the machine that keeps
+	// its newest disk while it waits for a machine (a leftover), and that
+	// machine's status. Continues: it is being placed on a machine that
+	// keeps its newest disk, and continues from it.
+	SavedAt        int64  `json:"saved_at,omitempty"`
+	Held           bool   `json:"held,omitempty"`
+	MoveTo         string `json:"move_to,omitempty"`
+	NewestOn       string `json:"newest_on,omitempty"`
+	NewestOnStatus string `json:"newest_on_status,omitempty"`
+	Continues      bool   `json:"continues,omitempty"`
 }
 
 type sshInfo struct {
@@ -579,6 +598,17 @@ type vpsEntry struct {
 
 func vpsHostAlias(name string) string { return name + ".meshly" }
 
+// vpsMoveTarget is the machine a VPS would restart on if it moved now, or
+// "" when no other machine has room.
+func (s *Server) vpsMoveTarget(v vpsRow) string {
+	fit, err := vpsTargets(s.db, vpsPlace{id: v.id, name: v.name, orgID: v.orgID, cpu: v.cpu, mem: v.mem, disk: v.diskMB,
+		copySeq: v.copySeq, writtenGen: v.writtenGen}, v.machineID, nowMS())
+	if err != nil || len(fit) == 0 {
+		return ""
+	}
+	return fit[0].Name
+}
+
 func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 	out := vpsView{Name: v.name, Image: v.image, ImageLabel: vpsImageLabel(v.image), Tier: v.tier, Size: v.size, CPUMilli: v.cpu, MemMB: v.mem,
 		Units: v.units, Power: v.power, State: v.state, Status: v.status(), Error: v.errText, Machine: v.machineName,
@@ -593,6 +623,16 @@ func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 		c.Live = v.diskMode == proto.DiskLog && v.status() == vpsRunning
 		if v.status() == "host_offline" && v.copySeq > 0 && v.moveAfterMin > 0 && v.power == proto.VPSOn && v.machineSeen > 0 {
 			out.Copies.MoveAt = v.machineSeen + int64(v.moveAfterMin)*time.Minute.Milliseconds()
+		}
+		c.SavedAt, c.Held, c.Continues = max(v.copiedAt, v.loggedAt), v.moveHeld > 0, v.state == vpsCreating && v.adopting
+		if details && v.copySeq > 0 {
+			if v.status() == "host_offline" && v.power == proto.VPSOn {
+				c.MoveTo = s.vpsMoveTarget(v)
+			}
+			if v.state == vpsWaiting {
+				s.db.QueryRow(`SELECT m.name, m.status FROM vps_leftovers l JOIN machines m ON m.id = l.machine_id
+WHERE l.vps_id = ? AND l.generation = ? AND m.status <> 'removed'`, v.id, v.writtenGen).Scan(&c.NewestOn, &c.NewestOnStatus)
+			}
 		}
 	}
 	var mc int64

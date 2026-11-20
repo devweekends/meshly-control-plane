@@ -31,6 +31,7 @@ Simply letting the old machine take the VPS back would be worse than all three: 
    - The room a machine reports for new disks keeps space for the disks of the VPSs running there to grow into, but not for old disks (leftovers, set-aside): they never grow, and what they hold is already out of the free space. So old disks are counted exactly once.
    - When a store has less than 5 GB free (`reclaimBelowMB`, checked every minute and before a disk is made), set-aside disks are deleted before their day is up, oldest first. Leftovers are never deleted by the agent on its own: one may be the newest disk its VPS has; the control plane says when it goes.
    - A deleted VPS's log batches are deleted at the next clean-up, as its packs are, instead of 6 hours later.
+9. **The page says where the data is, in plain words.** While its machine is offline: "laptop-1 is offline. Your data is safe. The platform has everything it saved up to 2 minutes ago; anything newer is on laptop-1's own disk", then either where it would restart and when (`move_to`, `move_at`), or that no other machine has room so it waits and loses nothing (`held`). While it waits for a machine: where its newest disk is (`newest_on`). While it is placed: "Continuing from its own disk" (`continues`) or "Restoring". The stat is **Last saved** (`saved_at`: the newest copy or batch). After a move, its page says so for a day. There is no email yet: the page and its activity are where people find out.
 
 ## How the "newest disk" check works, with examples
 
