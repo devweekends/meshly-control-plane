@@ -48,5 +48,5 @@ A disk is adopted only when its placement is exactly `written_gen`; anything uns
 
 - **With no other machine, the VPS is down until its machine is back.** It loses nothing, but it isn't running. More always-on machines are the cure.
 - **Disk space:** a machine may hold an old disk and a new one of the same VPS for up to a day (set aside, less when it runs short of room), and a leftover for as long as it may be the newest disk plus a day.
-- **Once moved, a VPS stays,** even on a machine that is often offline. Moving it somewhere better is a separate feature.
+- **Once moved, a VPS stays,** even on a machine that is often offline. Its owner can move it somewhere better, losing nothing ([0024](0024-vps-planned-move.md)).
 - An older agent (without `vps_set_aside`) never gets back a VPS it keeps a leftover of: it would take that disk for the VPS's own. Upgrade agents to let VPSs come back.

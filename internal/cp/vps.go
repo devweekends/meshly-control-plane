@@ -106,6 +106,7 @@ func (s *Server) placeVPS() {
 	now := nowMS()
 	// Its machine is back: a VPS that waited for it is no longer held.
 	s.db.Exec(`UPDATE vps v SET move_held = 0 FROM machines m WHERE v.move_held > 0 AND m.id = v.machine_id AND m.status = 'online'`)
+	s.finishMoves(now) // planned moves whose machine has drained the VPS (vpsmove.go)
 	if s.copies != nil {
 		for _, id := range s.ids(`SELECT v.id FROM vps v JOIN machines m ON m.id = v.machine_id
 WHERE v.state IN ('creating','running','stopped','failed') AND v.power = 'on' AND v.copy_seq > 0 AND v.move_after_min > 0
@@ -314,7 +315,7 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 // must remove for good.
 func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
-  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen
+  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> ''
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -326,7 +327,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		var sp proto.VPSSpec
 		var state, owner, key string
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
-			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen); err != nil {
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
@@ -408,6 +409,9 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 		}
 		tx.Exec(`UPDATE vps SET seen_at = ?, disk_mode = ?, lag_ms = ?, backlog_bytes = ?, upload_bps = ?, throttled = ? WHERE id = ?`,
 			now, rep.DiskMode, rep.LagMS, rep.BacklogBytes, rep.UploadBps, rep.Throttled, rep.ID)
+		if rep.Drained && rep.DrainedSeq > 0 { // a planned move's last copy (vpsmove.go)
+			tx.Exec(`UPDATE vps SET drained_seq = ?, drained_gen = ? WHERE id = ? AND move_to <> ''`, rep.DrainedSeq, generation, rep.ID)
+		}
 		if rep.HostKey != "" && rep.HostKey != hostKey {
 			tx.Exec(`UPDATE vps SET host_key = ? WHERE id = ?`, rep.HostKey, rep.ID)
 		}
@@ -475,6 +479,9 @@ type vpsRow struct {
 	// decision 0023
 	writtenGen, moveHeld int64
 	adopting             bool
+	// a planned move (decision 0024)
+	moveToName string
+	moveAsked  int64
 }
 
 const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.error, v.machine_id, COALESCE(m.name, ''), COALESCE(m.status, ''),
@@ -482,7 +489,7 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.disk_mb, v.move_after_min, v.generation, v.restart_seq, v.seen_at, v.started_at, v.created_at, v.updated_at,
   v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
-  v.written_gen, v.move_held, v.adopting`
+  v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -493,7 +500,7 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.diskMB, &v.moveAfterMin, &v.generation, &v.restart, &v.seen, &v.started, &v.created, &v.updated,
 		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
-		&v.writtenGen, &v.moveHeld, &v.adopting)
+		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked)
 	return v, err
 }
 
@@ -582,6 +589,14 @@ type copiesInfo struct {
 	NewestOn       string `json:"newest_on,omitempty"`
 	NewestOnStatus string `json:"newest_on_status,omitempty"`
 	Continues      bool   `json:"continues,omitempty"`
+	// A planned move (decision 0024): MovingTo is the machine it is moving
+	// to, asked at MovingSince. MoveOptions (its page only, its machine
+	// online) are where it could move now, best first; MachineOnlinePct how
+	// much of its life its machine has been online.
+	MovingTo         string       `json:"moving_to,omitempty"`
+	MovingSince      int64        `json:"moving_since,omitempty"`
+	MoveOptions      []moveOption `json:"move_options,omitempty"`
+	MachineOnlinePct int          `json:"machine_online_pct,omitempty"`
 }
 
 type sshInfo struct {
@@ -625,6 +640,13 @@ func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 			out.Copies.MoveAt = v.machineSeen + int64(v.moveAfterMin)*time.Minute.Milliseconds()
 		}
 		c.SavedAt, c.Held, c.Continues = max(v.copiedAt, v.loggedAt), v.moveHeld > 0, v.state == vpsCreating && v.adopting
+		c.MovingTo, c.MovingSince = v.moveToName, v.moveAsked
+		if c.MovingTo == "" {
+			c.MovingSince = 0
+		}
+		if details && v.copySeq > 0 && v.machineStatus == "online" && c.MovingTo == "" && (v.state == vpsRunning || v.state == vpsStopped) {
+			c.MoveOptions, c.MachineOnlinePct = s.moveOptions(v), s.machineOnlinePct(v.machineID)
+		}
 		if details && v.copySeq > 0 {
 			if v.status() == "host_offline" && v.power == proto.VPSOn {
 				c.MoveTo = s.vpsMoveTarget(v)
@@ -901,7 +923,7 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 		tx.Exec(`UPDATE vps SET state = 'deleted', power = 'off', deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, v.id)
 		vpsEvent(tx, v.id, "deleted by "+u.Email, now)
 	} else {
-		tx.Exec(`UPDATE vps SET state = 'deleting', power = 'off', updated_at = ? WHERE id = ?`, now, v.id)
+		tx.Exec(`UPDATE vps SET state = 'deleting', power = 'off', move_to = '', updated_at = ? WHERE id = ?`, now, v.id)
 		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, v.id)
 		vpsEvent(tx, v.id, "deleted by "+u.Email+": waiting for "+v.machineName+" to remove it", now)
 		if err := bumpVersion(tx, v.machineID); err != nil {

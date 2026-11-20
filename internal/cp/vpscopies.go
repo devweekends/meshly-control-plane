@@ -527,8 +527,9 @@ ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation,
 		return "", err
 	}
 	tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, id, to.ID)
-	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?, updated_at = ? WHERE id = ?`,
-		to.ID, to.holds, now, id); err != nil {
+	// A planned move of it (decision 0024) is overtaken: it moves now.
+	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?,
+  move_to = '', move_by = '', drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ?`, to.ID, to.holds, now, id); err != nil {
 		return "", err
 	}
 	tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, id)
@@ -559,8 +560,9 @@ ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation,
 	return to.Name, nil
 }
 
-// handleMoveVPS: its owner moves it now, from its newest copy, off a machine
-// that is offline, when another machine has room.
+// handleMoveVPS: its owner moves it now. Off a machine that is offline,
+// from its newest copy, when another machine has room; from one that is
+// online, as a planned move that loses nothing (vpsmove.go).
 func (s *Server) handleMoveVPS(w http.ResponseWriter, r *http.Request, u account) {
 	v, err := s.ownVPS(r.PathValue("name"), u)
 	if err != nil {
@@ -569,7 +571,7 @@ func (s *Server) handleMoveVPS(w http.ResponseWriter, r *http.Request, u account
 	}
 	switch {
 	case v.machineStatus == "online":
-		fail(w, 409, "its machine is online: it doesn't need to move")
+		s.handlePlannedMove(w, r, u, v)
 		return
 	case v.copySeq == 0:
 		fail(w, 409, "it has no copy to restart from")

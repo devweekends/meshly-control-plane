@@ -75,6 +75,7 @@ Date · Status: Fixed | Open
 | [0021](decisions/0021-vps-copies.md) | VPS copies: a sealed copy of each disk every minute, and a restart elsewhere when its machine is gone | Accepted |
 | [0022](decisions/0022-vps-write-log.md) | VPS write log: every saved write to the hub within seconds, photos as the fallback | Accepted |
 | [0023](decisions/0023-vps-stays-put-newest-disk-wins.md) | A VPS moves only when another machine has room, and the newest disk wins | Accepted |
+| [0024](decisions/0024-vps-planned-move.md) | Moving a VPS to another machine, losing nothing | Accepted |
 
 ## Incidents
 

@@ -244,6 +244,11 @@ type VPSSpec struct {
 	// finds that disk here continues from it; one that finds an older
 	// placement's disk sets it aside and restores the newest copy.
 	AdoptGen int64 `json:"adopt_gen,omitempty"`
+	// Drain: its owner moves it to another machine (decision 0024). This
+	// machine stops it, sends a last copy that holds everything it saved,
+	// and reports it drained; the control plane then moves it, and nothing
+	// is lost. It isn't started again while Drain is set.
+	Drain bool `json:"drain,omitempty"`
 }
 
 // Disk modes a VPS report gives (decision 0022).
@@ -358,6 +363,10 @@ type VPSReport struct {
 	BacklogBytes int64  `json:"backlog_bytes,omitempty"`
 	UploadBps    int64  `json:"upload_bps,omitempty"`
 	Throttled    bool   `json:"throttled,omitempty"`
+	// Drained (decision 0024): its spec says Drain, it is stopped, and copy
+	// DrainedSeq holds everything it saved.
+	Drained    bool  `json:"drained,omitempty"`
+	DrainedSeq int64 `json:"drained_seq,omitempty"`
 }
 
 // The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the

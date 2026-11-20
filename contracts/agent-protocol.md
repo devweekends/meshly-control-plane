@@ -75,6 +75,7 @@ Request (`SyncRequest`):
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
   answer's `vps` and `vps_remove`, state one of creating, running, stopped,
   failed, removed (removed: listed in `vps_remove` and gone, disk included).
+  `drained`, `drained_seq`: see `drain` in the answer's `vps`.
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -126,7 +127,11 @@ Answer (`SyncResponse`), always the full desired state:
   folder, or `copy.json` for a disk made before it) is continued from; one of
   any other older placement is set aside (`<id>.old-g<gen>-<unix>`, kept a
   day) and the newest copy restored. Copies and log batches are sent only
-  from the placement's own disk.
+  from the placement's own disk. `drain` ([decision 0024](../docs/decisions/0024-vps-planned-move.md)):
+  its owner moves it to another machine. The agent stops it and keeps it
+  stopped, closes its disk, sends one last copy (starting the hub's write log
+  over if the disk had one), and reports it `drained` with that copy's number
+  as `drained_seq`; the control plane then moves it.
 - `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
   older disk of it set aside). Each stays listed until the agent reports it
   removed. A VPS listed in `vps` is never in it; an agent ignores one that is.

@@ -100,6 +100,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/vps/{name}", s.signedIn(s.handleGetVPS))
 	api("POST /api/v1/vps/{name}/power", s.signedIn(s.handleVPSPower))
 	api("POST /api/v1/vps/{name}/move", s.signedIn(s.handleMoveVPS))
+	api("DELETE /api/v1/vps/{name}/move", s.signedIn(s.handleCancelMove))
 	api("PUT /api/v1/vps/{name}/settings", s.signedIn(s.handleVPSSettings))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks

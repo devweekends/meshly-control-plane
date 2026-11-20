@@ -283,6 +283,15 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_held BIGINT NOT NULL DEFAULT 0;
 -- adopting: its newest placement went to a machine that keeps its newest
 -- disk, and continues from it (the page says so while it is created).
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS adopting BOOLEAN NOT NULL DEFAULT FALSE;
+-- A planned move (vpsmove.go, decision 0024): move_to is the machine its
+-- owner moves it to, asked by move_by at move_asked_at; drained_seq is the
+-- copy its machine says holds everything it saved, once it stopped it, for
+-- placement drained_gen.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_to TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_asked_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS drained_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS drained_gen BIGINT NOT NULL DEFAULT 0;
 -- Whether a machine can keep VPS disks (a store that clones files), the room
 -- it has for them, and why not.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store BOOLEAN NOT NULL DEFAULT FALSE;
