@@ -147,6 +147,10 @@ type HostReport struct {
 	VPSStore      bool   `json:"vps_store,omitempty"`
 	VPSRoomMB     int    `json:"vps_room_mb,omitempty"`
 	VPSStoreError string `json:"vps_store_error,omitempty"`
+	// VPSSetAside: this agent checks whose a VPS disk it finds is, and sets
+	// an older placement's disk aside before it makes the VPS again
+	// (decision 0023), so a VPS may come back to this machine.
+	VPSSetAside bool `json:"vps_set_aside,omitempty"`
 }
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -234,6 +238,12 @@ type VPSSpec struct {
 	// (past the log's ceiling, the machine sends a photo instead).
 	LogSeq    int64 `json:"log_seq,omitempty"`
 	LagBudget int   `json:"lag_budget,omitempty"`
+	// AdoptGen (decision 0023) is the placement whose machine sent the
+	// newest copy or log batch: that placement's disk holds everything the
+	// copies hold, and maybe more (what it hadn't sent yet). A machine that
+	// finds that disk here continues from it; one that finds an older
+	// placement's disk sets it aside and restores the newest copy.
+	AdoptGen int64 `json:"adopt_gen,omitempty"`
 }
 
 // Disk modes a VPS report gives (decision 0022).

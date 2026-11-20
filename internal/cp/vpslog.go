@@ -98,7 +98,8 @@ func (s *Server) handleVPSLog(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	if _, err := tx.Exec(`UPDATE vps SET log_seq = ?, logged_at = ? WHERE id = ?`, to, now, v.id); err != nil {
+	// written_gen: this placement sent the newest batch (decision 0023).
+	if _, err := tx.Exec(`UPDATE vps SET log_seq = ?, logged_at = ?, written_gen = ? WHERE id = ?`, to, now, v.generation, v.id); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}

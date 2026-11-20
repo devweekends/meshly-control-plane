@@ -159,6 +159,8 @@ What it costs: with the write log, one PUT per batch (at most one every 2 s per 
 
 An agent restart or upgrade doesn't touch running VPSs: the kernel holds their disks' I/O for up to 10 minutes and the new agent takes the devices over. To see them: `cat /sys/block/nbd*/backend`. A machine rebooted without stopping its VPSs sends each VPS's disk as a photo before its log goes on.
 
+6. **Moving** ([0023](decisions/0023-vps-stays-put-newest-disk-wins.md)). A VPS whose machine is offline past its `move_after_min` moves only when another machine has room; otherwise it stays, and its activity says `no other machine has room: it waits for …`. A machine that keeps a VPS's older disk can take it back only with an agent from 2026-11-20 or later (`vps_set_aside` in its host report): upgrade providers' agents so VPSs can come back to them. On a provider, set-aside disks are folders `<id>.old-g<gen>-<unix>` in the store (`vps-store/`), deleted after a day; `owner.json` in a VPS's folder says which placement its disk belongs to.
+
 To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
 
 **Roll back by hand:**

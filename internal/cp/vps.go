@@ -97,15 +97,24 @@ func vpsEvent(tx *sql.Tx, id, what string, now int64) {
 // --- placement
 
 // placeVPS moves VPSs whose machine has been offline past their
-// move_after_min (from their newest copy, vpscopies.go), gives each waiting
-// VPS that is switched on a machine with room, one transaction each, and stops
-// billing VPSs that no longer run where they can be reached.
+// move_after_min (from their newest copy, vpscopies.go), but only to a
+// machine with room: with none, a VPS waits for its machine, which continues
+// from its own disk and loses nothing (decision 0023). It gives each waiting
+// VPS that is switched on a machine with room, one transaction each, and
+// stops billing VPSs that no longer run where they can be reached.
 func (s *Server) placeVPS() {
+	now := nowMS()
+	// Its machine is back: a VPS that waited for it is no longer held.
+	s.db.Exec(`UPDATE vps v SET move_held = 0 FROM machines m WHERE v.move_held > 0 AND m.id = v.machine_id AND m.status = 'online'`)
 	if s.copies != nil {
 		for _, id := range s.ids(`SELECT v.id FROM vps v JOIN machines m ON m.id = v.machine_id
 WHERE v.state IN ('creating','running','stopped','failed') AND v.power = 'on' AND v.copy_seq > 0 AND v.move_after_min > 0
-  AND m.status <> 'online' AND m.last_seen + v.move_after_min * 60000 < ?`, nowMS()) {
-			if err := s.moveVPS(id, ""); err != nil {
+  AND m.status <> 'online' AND m.last_seen + v.move_after_min * 60000 < ?`, now) {
+			_, err := s.moveVPS(id, "")
+			switch {
+			case errors.Is(err, errNoRoom):
+				s.holdVPS(id, now)
+			case err != nil:
 				log.Printf("vps: moving %s: %v", id, err)
 			}
 		}
@@ -118,7 +127,111 @@ WHERE v.state IN ('creating','running','stopped','failed') AND v.power = 'on' AN
 	// A VPS whose machine went quiet can't be reached and isn't billed; its
 	// lease opens again when the machine reports it running.
 	s.db.Exec(`UPDATE leases l SET end_at = ? FROM vps v LEFT JOIN machines m ON m.id = v.machine_id
-WHERE l.instance_id = v.id AND l.end_at = 0 AND (v.state <> 'running' OR m.status IS DISTINCT FROM 'online')`, nowMS())
+WHERE l.instance_id = v.id AND l.end_at = 0 AND (v.state <> 'running' OR m.status IS DISTINCT FROM 'online')`, now)
+}
+
+// holdVPS records, once, that a VPS whose machine is offline stays there:
+// no other machine has room for it.
+func (s *Server) holdVPS(id string, now int64) {
+	var machine string
+	if s.db.QueryRow(`UPDATE vps v SET move_held = ? FROM machines m WHERE v.id = ? AND v.move_held = 0 AND m.id = v.machine_id RETURNING m.name`,
+		now, id).Scan(&machine) != nil {
+		return // held already
+	}
+	s.db.Exec(`INSERT INTO vps_events(vps_id, at, what) VALUES(?,?,?)`, id, now, fmt.Sprintf(
+		"%s is offline, and no other machine has room for it: it waits for %s, and continues there from its own disk, losing nothing. It moves if a machine with room comes first",
+		machine, machine))
+	log.Printf("vps: %s stays on %s, which is offline: no other machine has room", id, machine)
+}
+
+// vpsPlace is what placing a VPS needs to know about it.
+type vpsPlace struct {
+	id, name, orgID string
+	cpu, mem, disk  int
+	copySeq         int64
+	writtenGen      int64 // the placement that sent its newest copy or batch (decision 0023)
+}
+
+// vpsTarget is a machine a VPS can go to. holds: it keeps the disk of the
+// placement that sent the newest copy, so the VPS continues there from that
+// disk instead of restoring, and loses nothing.
+type vpsTarget struct {
+	machineRow
+	holds bool
+}
+
+// vpsTargets is where VPS v can go, best first: an online machine in its
+// cloud with room for its disk, CPU and memory, other than exclude (the
+// machine it leaves). A machine that keeps an older disk of it qualifies
+// only if its agent sets such a disk aside (decision 0023); the one that
+// keeps its newest disk comes first, then the one most often online (a VPS
+// stays where it lands), then the one with the most room.
+func vpsTargets(q querier, v vpsPlace, exclude string, now int64) ([]vpsTarget, error) {
+	type info struct {
+		room     int
+		setAside bool
+		oldGen   int64 // the generation of the older disk it keeps; -1: none
+	}
+	infos := map[string]info{}
+	rr, err := q.Query(`SELECT m.id, m.vps_room_mb - COALESCE((SELECT SUM(v.disk_mb) FROM vps v WHERE v.machine_id = m.id AND v.state = 'creating'), 0),
+  m.vps_set_aside, COALESCE((SELECT l.generation FROM vps_leftovers l WHERE l.vps_id = ? AND l.machine_id = m.id), -1)
+FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, exclude)
+	if err != nil {
+		return nil, err
+	}
+	for rr.Next() {
+		var id string
+		var in info
+		if err := rr.Scan(&id, &in.room, &in.setAside, &in.oldGen); err != nil {
+			rr.Close()
+			return nil, err
+		}
+		infos[id] = in
+	}
+	rr.Close()
+	rows, err := q.Query(machineQuery + ` AND m.status = 'online' AND m.role = '' ORDER BY m.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	var fit []vpsTarget
+	for _, m := range scanMachines(rows) {
+		in, ok := infos[m.ID]
+		if !ok || m.orgID != v.orgID || m.FreeCPUMilli < v.cpu || m.FreeMemMB < v.mem || m.RuntimeError != "" {
+			continue
+		}
+		if in.oldGen >= 0 && !in.setAside {
+			continue // an older agent would take that disk for the VPS's own
+		}
+		holds := in.oldGen >= 0 && v.copySeq > 0 && in.oldGen == v.writtenGen
+		// A machine that keeps the newest disk needs no room for another;
+		// what that disk may still grow into it counted already.
+		if (holds && in.room < 0) || (!holds && in.room < v.disk) {
+			continue
+		}
+		fit = append(fit, vpsTarget{m, holds})
+	}
+	sort.SliceStable(fit, func(i, j int) bool {
+		if fit[i].holds != fit[j].holds {
+			return fit[i].holds
+		}
+		ri, rj := fit[i].reliability(now), fit[j].reliability(now)
+		if ri != rj {
+			return ri > rj
+		}
+		return unitsOf(fit[i].FreeCPUMilli, fit[i].FreeMemMB) > unitsOf(fit[j].FreeCPUMilli, fit[j].FreeMemMB)
+	})
+	return fit, nil
+}
+
+// placedText is what a VPS's page says when it is placed on target.
+func placedText(t vpsTarget, copySeq int64) string {
+	switch {
+	case t.holds:
+		return ": it continues there from its own disk, which holds everything it saved"
+	case copySeq > 0:
+		return ": it restarts there from its newest copy"
+	}
+	return ""
 }
 
 func (s *Server) placeOneVPS(id string) (string, bool) {
@@ -127,69 +240,30 @@ func (s *Server) placeOneVPS(id string) (string, bool) {
 		return "", false
 	}
 	defer tx.Rollback()
-	var name, orgID string
-	var cpu, mem, disk int
-	var copySeq int64
-	if err := tx.QueryRow(`SELECT name, COALESCE(org_id, ''), cpu_milli, mem_mb, disk_mb, copy_seq FROM vps WHERE id = ? AND state = 'waiting' FOR UPDATE`, id).
-		Scan(&name, &orgID, &cpu, &mem, &disk, &copySeq); err != nil {
-		return "", false
-	}
-	// Room for its disk: what each machine said it has, less the disks of VPSs
-	// placed there that it hasn't made yet. Not a machine that still keeps an
-	// older disk of this VPS (a leftover): the two would share a name.
-	room := map[string]int{}
-	rr, err := tx.Query(`SELECT m.id, m.vps_room_mb - COALESCE((SELECT SUM(v.disk_mb) FROM vps v WHERE v.machine_id = m.id AND v.state = 'creating'), 0)
-FROM machines m WHERE m.status = 'online' AND m.vps_store
-  AND NOT EXISTS (SELECT 1 FROM vps_leftovers l WHERE l.vps_id = ? AND l.machine_id = m.id)`, id)
-	if err != nil {
-		return "", false
-	}
-	for rr.Next() {
-		var m string
-		var mb int
-		rr.Scan(&m, &mb)
-		room[m] = mb
-	}
-	rr.Close()
-	rows, err := tx.Query(machineQuery + ` AND m.status = 'online' AND m.role = '' ORDER BY m.created_at`)
-	if err != nil {
+	v := vpsPlace{id: id}
+	if err := tx.QueryRow(`SELECT name, COALESCE(org_id, ''), cpu_milli, mem_mb, disk_mb, copy_seq, written_gen FROM vps WHERE id = ? AND state = 'waiting' FOR UPDATE`, id).
+		Scan(&v.name, &v.orgID, &v.cpu, &v.mem, &v.disk, &v.copySeq, &v.writtenGen); err != nil {
 		return "", false
 	}
 	now := nowMS()
-	var fit []machineRow
-	for _, m := range scanMachines(rows) {
-		mb, ok := room[m.ID]
-		if ok && mb >= disk && m.orgID == orgID && m.FreeCPUMilli >= cpu && m.FreeMemMB >= mem && m.RuntimeError == "" {
-			fit = append(fit, m)
-		}
-	}
-	if len(fit) == 0 {
+	fit, err := vpsTargets(tx, v, "", now)
+	if err != nil || len(fit) == 0 {
 		return "", false
 	}
-	// A VPS stays where it lands, so the machine that is most often online
-	// matters most; then the one with the most room.
-	sort.SliceStable(fit, func(i, j int) bool {
-		ri, rj := fit[i].reliability(now), fit[j].reliability(now)
-		if ri != rj {
-			return ri > rj
-		}
-		return unitsOf(fit[i].FreeCPUMilli, fit[i].FreeMemMB) > unitsOf(fit[j].FreeCPUMilli, fit[j].FreeMemMB)
-	})
 	m := fit[0]
 	tx.Exec(`SELECT 1 FROM machines WHERE id = ? FOR UPDATE`, m.ID)
-	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', updated_at = ? WHERE id = ?`,
+	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, updated_at = ? WHERE id = ?`,
 		m.ID, now, id); err != nil {
 		return "", false
 	}
-	what := "placed on " + m.Name
-	if copySeq > 0 {
-		what += ": it restarts there from its newest copy"
-	}
-	vpsEvent(tx, id, what, now)
+	// An older disk it keeps is no longer a leftover there: its agent
+	// continues from it (the newest), or sets it aside.
+	tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, id, m.ID)
+	vpsEvent(tx, id, "placed on "+m.Name+placedText(m, v.copySeq), now)
 	if bumpVersion(tx, m.ID) != nil || tx.Commit() != nil {
 		return "", false
 	}
-	log.Printf("vps: %s placed on %s", name, m.ID)
+	log.Printf("vps: %s placed on %s", v.name, m.ID)
 	return m.ID, true
 }
 
@@ -223,7 +297,7 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 			if g.power != proto.VPSOn {
 				next = vpsStopped
 			}
-			tx.Exec(`UPDATE vps SET machine_id = '', state = ?, error = '', updated_at = ? WHERE id = ?`, next, now, g.id)
+			tx.Exec(`UPDATE vps SET machine_id = '', state = ?, error = '', move_held = 0, updated_at = ? WHERE id = ?`, next, now, g.id)
 			vpsEvent(tx, g.id, "its machine left the platform: it restarts on another machine from its newest copy", now)
 		default:
 			tx.Exec(`UPDATE vps SET state = 'lost', error = 'its machine left the platform, and its disk with it', updated_at = ? WHERE id = ?`, now, g.id)
@@ -240,7 +314,7 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 // must remove for good.
 func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
-  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget
+  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -252,9 +326,12 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		var sp proto.VPSSpec
 		var state, owner, key string
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
-			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget); err != nil {
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen); err != nil {
 			rows.Close()
 			return nil, nil, err
+		}
+		if sp.CopySeq == 0 {
+			sp.AdoptGen = 0 // nothing is copied: there is no newer disk than its own
 		}
 		if state == vpsDeleting {
 			remove = append(remove, sp.ID)
@@ -276,9 +353,12 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		}
 	}
 	// Old disks of VPSs that moved away: removed once their time is up, or at
-	// once when the VPS was deleted.
+	// once when the VPS was deleted. Never while one may be the newest disk
+	// (decision 0023: no newer placement has sent a copy), and never on the
+	// machine the VPS runs on now.
 	remove = append(remove, s.ids(`SELECT l.vps_id FROM vps_leftovers l JOIN vps v ON v.id = l.vps_id
-WHERE l.machine_id = ? AND (l.remove_after < ? OR v.state = 'deleted')`, machineID, nowMS())...)
+WHERE l.machine_id = ? AND (v.state = 'deleted'
+  OR (v.machine_id <> l.machine_id AND l.remove_after > 0 AND l.remove_after < ? AND v.written_gen > l.generation))`, machineID, nowMS())...)
 	return keep, remove, nil
 }
 

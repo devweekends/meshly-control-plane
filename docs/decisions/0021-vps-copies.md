@@ -1,6 +1,6 @@
 # 0021. VPS copies: a sealed copy of each disk every minute, and a restart elsewhere when its machine is gone
 
-Status: Accepted · 2026-11-16 · Builds on [0020](0020-vps-first-version.md)
+Status: Accepted · 2026-11-16 · Builds on [0020](0020-vps-first-version.md) · Moving and leftovers changed by [0023](0023-vps-stays-put-newest-disk-wins.md)
 
 ## Problem
 

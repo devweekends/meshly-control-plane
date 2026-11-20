@@ -264,15 +264,30 @@ CREATE TABLE IF NOT EXISTS vps_log(
   unused_at BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS vps_log_vps ON vps_log(vps_id, to_seq);
 -- A VPS restarted elsewhere leaves its old disk on the old machine, stopped,
--- with what it had not sent; it is removed there after remove_after.
+-- with what it had not sent; it is removed there after remove_after (0: not
+-- yet; decision 0023: only once a newer placement has sent copies, so the
+-- old disk can never be the newest again).
 CREATE TABLE IF NOT EXISTS vps_leftovers(
   vps_id TEXT NOT NULL, machine_id TEXT NOT NULL, generation BIGINT NOT NULL, remove_after BIGINT NOT NULL,
   PRIMARY KEY(vps_id, machine_id));
+-- Decision 0023. written_gen is the placement (generation) whose machine sent
+-- the newest copy or log batch: that placement's disk holds all the copies
+-- hold, and maybe more, so a machine that keeps it continues from it instead
+-- of restoring. VPSs from before take their generation. move_held is when its
+-- machine had been offline long enough for it to move, but no other machine
+-- had room: it waits for its machine (0 otherwise).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS written_gen BIGINT NOT NULL DEFAULT -1;
+UPDATE vps SET written_gen = generation WHERE written_gen = -1;
+ALTER TABLE vps ALTER COLUMN written_gen SET DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_held BIGINT NOT NULL DEFAULT 0;
 -- Whether a machine can keep VPS disks (a store that clones files), the room
 -- it has for them, and why not.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_room_mb INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store_error TEXT NOT NULL DEFAULT '';
+-- vps_set_aside: its agent sets an older placement's disk aside before making
+-- a VPS again (decision 0023): a VPS may come back to it.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_set_aside BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
