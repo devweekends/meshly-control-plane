@@ -26,6 +26,11 @@ Simply letting the old machine take the VPS back would be worse than all three: 
    A container made for an older placement, or by this computer under an identity it had before it joined again, is stopped and removed first, so the name is free. Copies and log batches go to the hub **only from the placement's own disk**: an older disk can never be sent as the newest.
 6. **A leftover is kept while it may be the newest disk.** Its time (`leftoverKeep`) starts only once a newer placement has sent a copy or a batch (`written_gen > generation`). A VPS is never listed for removal on the machine it runs on, and the agent ignores such a removal anyway.
 7. **The agent checks its store** every 30 seconds: one that was unmounted or deleted under it is opened again, instead of disks being made in a plain folder that can't clone.
+8. **Old disks take as little room as they can.**
+   - A leftover goes **a day** (`leftoverKeep`) after a newer placement has saved, not 7 days after the move. A set-aside disk goes a day after it was set aside (`setAsideKeep`).
+   - The room a machine reports for new disks keeps space for the disks of the VPSs running there to grow into, but not for old disks (leftovers, set-aside): they never grow, and what they hold is already out of the free space. So old disks are counted exactly once.
+   - When a store has less than 5 GB free (`reclaimBelowMB`, checked every minute and before a disk is made), set-aside disks are deleted before their day is up, oldest first. Leftovers are never deleted by the agent on its own: one may be the newest disk its VPS has; the control plane says when it goes.
+   - A deleted VPS's log batches are deleted at the next clean-up, as its packs are, instead of 6 hours later.
 
 ## How the "newest disk" check works, with examples
 
@@ -41,6 +46,6 @@ A disk is adopted only when its placement is exactly `written_gen`; anything uns
 ## What it costs
 
 - **With no other machine, the VPS is down until its machine is back.** It loses nothing, but it isn't running. More always-on machines are the cure.
-- **Disk space:** a machine may hold an old disk and a new one of the same VPS for a day (set aside), or a leftover for as long as it may be the newest.
+- **Disk space:** a machine may hold an old disk and a new one of the same VPS for up to a day (set aside, less when it runs short of room), and a leftover for as long as it may be the newest disk plus a day.
 - **Once moved, a VPS stays,** even on a machine that is often offline. Moving it somewhere better is a separate feature.
 - An older agent (without `vps_set_aside`) never gets back a VPS it keeps a leftover of: it would take that disk for the VPS's own. Upgrade agents to let VPSs come back.

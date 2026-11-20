@@ -45,7 +45,10 @@ const (
 	copyCheckpointEvery = 20
 	copyPackGrace       = 6 * time.Hour
 	copyPackMax         = 40 << 20 // a pack of 512 blocks that didn't compress, sealed
-	leftoverKeep        = 7 * 24 * time.Hour
+	// leftoverKeep: how long an old machine keeps a VPS's old disk once a
+	// newer placement has saved (decision 0023: until then it may be the
+	// newest, and is kept however long that takes).
+	leftoverKeep = 24 * time.Hour
 )
 
 // packNameRe is a pack's name as its machine gives it: copy number - index.
@@ -540,7 +543,7 @@ ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation,
 	if to.holds {
 		how = fmt.Sprintf("it continues on %s from its own disk there, which holds everything it saved", to.Name)
 	}
-	vpsEvent(tx, id, fmt.Sprintf("moved by %s: %s is offline, so %s. Anything %s hadn't sent yet stays on its disk there until the VPS runs and is saved on %s",
+	vpsEvent(tx, id, fmt.Sprintf("moved by %s: %s is offline, so %s. Anything %s hadn't sent yet stays on its disk there until a day after the VPS is saved on %s",
 		who, name, how, name, to.Name), now)
 	if err := bumpVersion(tx, machine); err != nil {
 		return "", err

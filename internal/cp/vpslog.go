@@ -184,11 +184,14 @@ func (s *Server) handleVPSLogBatch(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
-// logCleanup marks unused the batches the newest copy of each VPS holds,
-// and those of deleted VPSs; copiesOnce deletes them after copyPackGrace.
+// logCleanup marks unused the batches the newest copy of each VPS holds
+// (deleted after copyPackGrace, so a restore under way still finds them),
+// and deletes those of deleted VPSs at once, as their packs are: nothing can
+// restore those any more.
 func (s *Server) logCleanup(now int64) {
-	s.db.Exec(`UPDATE vps_log l SET unused_at = ? FROM vps v WHERE l.vps_id = v.id AND l.unused_at = 0 AND (v.state = 'deleted'
-  OR l.to_seq <= (SELECT COALESCE(MAX(p.log_seq), 0) FROM vps_photos p WHERE p.vps_id = v.id AND p.seq = v.copy_seq))`, now)
+	s.db.Exec(`UPDATE vps_log SET unused_at = 1 WHERE vps_id IN (SELECT id FROM vps WHERE state = 'deleted') AND unused_at <> 1`)
+	s.db.Exec(`UPDATE vps_log l SET unused_at = ? FROM vps v WHERE l.vps_id = v.id AND l.unused_at = 0
+  AND l.to_seq <= (SELECT COALESCE(MAX(p.log_seq), 0) FROM vps_photos p WHERE p.vps_id = v.id AND p.seq = v.copy_seq)`, now)
 	rows, err := s.db.Query(`SELECT id, key FROM vps_log WHERE unused_at > 0 AND unused_at < ?`, now-copyPackGrace.Milliseconds())
 	if err != nil {
 		return
