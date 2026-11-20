@@ -19,6 +19,10 @@ if [ -z "$ok" ]; then
   exit 1
 fi
 install -m 644 $U/Meshly.zip $U/ccloud-linux-amd64 $U/agent-linux-amd64 /opt/meshly/download/
+# ccloud for people's own Macs and Windows PCs, when they came along.
+for f in $U/ccloud-macos-arm64 $U/ccloud-macos-amd64 $U/ccloud-windows-amd64.exe; do
+  [ -f "$f" ] && install -m 644 "$f" /opt/meshly/download/
+done
 echo "control plane updated (old binary: controlplane.old-$TS); downloads updated"
 systemctl is-active meshly-cp
 journalctl -u meshly-cp -n 3 --no-pager -o cat

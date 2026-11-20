@@ -147,6 +147,10 @@ type HostReport struct {
 	VPSStore      bool   `json:"vps_store,omitempty"`
 	VPSRoomMB     int    `json:"vps_room_mb,omitempty"`
 	VPSStoreError string `json:"vps_store_error,omitempty"`
+	// VPSSetAside: this agent checks whose a VPS disk it finds is, and sets
+	// an older placement's disk aside before it makes the VPS again
+	// (decision 0023), so a VPS may come back to this machine.
+	VPSSetAside bool `json:"vps_set_aside,omitempty"`
 }
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -234,6 +238,17 @@ type VPSSpec struct {
 	// (past the log's ceiling, the machine sends a photo instead).
 	LogSeq    int64 `json:"log_seq,omitempty"`
 	LagBudget int   `json:"lag_budget,omitempty"`
+	// AdoptGen (decision 0023) is the placement whose machine sent the
+	// newest copy or log batch: that placement's disk holds everything the
+	// copies hold, and maybe more (what it hadn't sent yet). A machine that
+	// finds that disk here continues from it; one that finds an older
+	// placement's disk sets it aside and restores the newest copy.
+	AdoptGen int64 `json:"adopt_gen,omitempty"`
+	// Drain: its owner moves it to another machine (decision 0024). This
+	// machine stops it, sends a last copy that holds everything it saved,
+	// and reports it drained; the control plane then moves it, and nothing
+	// is lost. It isn't started again while Drain is set.
+	Drain bool `json:"drain,omitempty"`
 }
 
 // Disk modes a VPS report gives (decision 0022).
@@ -348,6 +363,10 @@ type VPSReport struct {
 	BacklogBytes int64  `json:"backlog_bytes,omitempty"`
 	UploadBps    int64  `json:"upload_bps,omitempty"`
 	Throttled    bool   `json:"throttled,omitempty"`
+	// Drained (decision 0024): its spec says Drain, it is stopped, and copy
+	// DrainedSeq holds everything it saved.
+	Drained    bool  `json:"drained,omitempty"`
+	DrainedSeq int64 `json:"drained_seq,omitempty"`
 }
 
 // The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the

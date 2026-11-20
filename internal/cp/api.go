@@ -525,6 +525,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 	if len(req.VPS) > 0 && applyVPS(tx, machineID, req.VPS, now) {
 		changed = true
 	}
+	if drainedReported(req.VPS) {
+		defer s.kickAssigner() // a planned move can finish (vpsmove.go)
+	}
 	if req.Leaving {
 		if err := markLost(tx, machineID, "lost", now); err != nil {
 			return err

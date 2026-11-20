@@ -976,11 +976,32 @@ paths:
       - { $ref: "#/components/parameters/Name" }
     post:
       tags: [vps]
-      summary: Restart it on another machine now, from its newest copy
+      summary: Move it to another machine now
       description: |
-        Only while its machine is offline, and only with a copy (copies.seq >
-        0). Changes made after that copy stay on the old machine, whose disk is
-        kept stopped for 7 days, then removed.
+        Needs a copy (copies.seq > 0) and another machine in its cloud with
+        room (409 otherwise, saying so). While its machine is offline it
+        restarts on the best such machine from its newest copy; anything the
+        old machine hadn't sent stays on its disk there until a day after the
+        VPS is saved on the new one (decision 0023). While its machine is
+        online it is a planned move that loses nothing (decision 0024): the
+        old machine stops it and sends a last copy, then it starts on the
+        machine named in `to` (or the best one) from that copy;
+        copies.moving_to says where it is going until then.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to: { type: string, description: "a machine's name, from copies.move_options (planned moves only)" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [vps]
+      summary: Cancel a planned move; it starts again where it is
       responses:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
         "404": { $ref: "#/components/responses/Error" }
@@ -1683,6 +1704,19 @@ components:
             upload_bps: { type: integer, description: how fast its machine's uploads have gone }
             throttled: { type: boolean, description: its writes are slowed to keep within lag_budget }
             lag_budget: { type: integer, description: "seconds it may fall behind before its disk is slowed (0: never)" }
+            saved_at: { type: integer, description: "when the platform last had everything it saved: its newest copy or batch (decision 0023)" }
+            held: { type: boolean, description: "its machine is offline long enough to move, but no other machine has room: it waits there, losing nothing" }
+            move_to: { type: string, description: "one VPS only, its machine offline: the machine it would restart on now" }
+            newest_on: { type: string, description: "waiting for a machine: the machine that keeps its newest disk (it continues there when that machine is back)" }
+            newest_on_status: { type: string }
+            continues: { type: boolean, description: "being placed on a machine that keeps its newest disk: it continues from it, losing nothing" }
+            moving_to: { type: string, description: "a planned move (decision 0024): the machine it is moving to" }
+            moving_since: { type: integer }
+            move_options:
+              type: array
+              description: "one VPS only, its machine online: where it could move now, best first"
+              items: { type: object, properties: { name: { type: string }, online_pct: { type: integer } } }
+            machine_online_pct: { type: integer, description: "one VPS only: how much of its life its machine has been online" }
         ssh:
           type: object
           description: one VPS only

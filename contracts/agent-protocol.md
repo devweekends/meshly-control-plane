@@ -66,12 +66,16 @@ Request (`SyncRequest`):
   `hw_cpu_milli`/`hw_mem_mb`, `kvm` (`/dev/kvm` opens: the machine could run
   a VPS as a microVM; asked once per agent start), `vps_store` (the machine
   has a VPS disk store that can clone, see VPSs below), `vps_room_mb` (what is
-  left in it), `vps_store_error` (why there is none, e.g. no `mkfs.xfs`), and
-  on Windows the whole computer's numbers. A machine without `vps_store` is
-  given no VPSs.
+  left in it), `vps_store_error` (why there is none, e.g. no `mkfs.xfs`),
+  `vps_set_aside` (the agent checks whose a VPS disk it finds is and sets an
+  older placement's aside, [decision 0023](../docs/decisions/0023-vps-stays-put-newest-disk-wins.md):
+  only then may a VPS come back to a machine that keeps an older disk of it),
+  and on Windows the whole computer's numbers. A machine without `vps_store`
+  is given no VPSs.
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
   answer's `vps` and `vps_remove`, state one of creating, running, stopped,
   failed, removed (removed: listed in `vps_remove` and gone, disk included).
+  `drained`, `drained_seq`: see `drain` in the answer's `vps`.
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -117,9 +121,20 @@ Answer (`SyncResponse`), always the full desired state:
   the platform keeps copies: `copy_every` (seconds between copies), `copy_seq`
   (its newest copy: a machine with no disk for it restores that one instead of
   starting empty) and `copy_key` (base64, 32 bytes: the key its packs are
-  sealed with).
-- `vps_remove[]`: ids of VPSs to remove for good, disk included. Each stays
-  listed until the agent reports it removed.
+  sealed with). `adopt_gen` is the placement (generation) that sent the newest
+  copy or log batch ([decision 0023](../docs/decisions/0023-vps-stays-put-newest-disk-wins.md)):
+  a disk found here that belongs to that placement (`owner.json` in its
+  folder, or `copy.json` for a disk made before it) is continued from; one of
+  any other older placement is set aside (`<id>.old-g<gen>-<unix>`, kept a
+  day) and the newest copy restored. Copies and log batches are sent only
+  from the placement's own disk. `drain` ([decision 0024](../docs/decisions/0024-vps-planned-move.md)):
+  its owner moves it to another machine. The agent stops it and keeps it
+  stopped, closes its disk, sends one last copy (starting the hub's write log
+  over if the disk had one), and reports it `drained` with that copy's number
+  as `drained_seq`; the control plane then moves it.
+- `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
+  older disk of it set aside). Each stays listed until the agent reports it
+  removed. A VPS listed in `vps` is never in it; an agent ignores one that is.
 
 Also in the answer, when the control plane builds from source:
 

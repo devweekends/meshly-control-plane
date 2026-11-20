@@ -3,6 +3,8 @@ package cp
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"testing"
 
 	"fyp/internal/proto"
@@ -163,4 +165,26 @@ func TestVPSLog(t *testing.T) {
 	if sp, _ := vpsSpecOf(d, "box"); sp.LagBudget != 30 || sp.LogSeq != 108 {
 		t.Fatalf("the machine's spec: lag budget %d, log_seq %d", sp.LagBudget, sp.LogSeq)
 	}
+
+	// Deleted: its batches go at the next clean-up, like its packs, not
+	// hours later (nothing can restore it any more).
+	carol.do("DELETE", "/api/v1/vps/box", nil, nil)
+	a.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, State: proto.VPSRemoved}}})
+	s.copiesOnce()
+	var left int
+	s.db.QueryRow(`SELECT COUNT(*) FROM vps_log WHERE vps_id = ?`, id).Scan(&left)
+	if n := batchFiles(dir); left != 0 || n != 0 {
+		t.Fatalf("after the VPS was deleted: %d batches listed, %d files", left, n)
+	}
+}
+
+func batchFiles(dir string) int {
+	n := 0
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && filepath.Ext(p) == ".batch" {
+			n++
+		}
+		return nil
+	})
+	return n
 }

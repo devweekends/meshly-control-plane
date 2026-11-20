@@ -34,15 +34,21 @@ import (
 // Every copyCheckpointEvery copies the copies are merged into a checkpoint,
 // and packs no copy needs any more are deleted after copyPackGrace (a restore
 // under way still finds them). A VPS whose machine has been offline for its
-// move_after_min restarts on another machine from its newest copy (vps.go);
-// the old machine keeps its stopped disk, with whatever it hadn't sent, for
-// leftoverKeep, then removes it.
+// move_after_min restarts on another machine from its newest copy (vps.go),
+// if one has room; otherwise it waits for its machine (decision 0023). The
+// old machine keeps its stopped disk, with whatever it hadn't sent, until a
+// newer placement has sent copies and leftoverKeep has passed; if the VPS
+// comes back to it first, it continues from that disk when the disk is still
+// the newest (written_gen), and sets it aside otherwise.
 
 const (
 	copyCheckpointEvery = 20
 	copyPackGrace       = 6 * time.Hour
 	copyPackMax         = 40 << 20 // a pack of 512 blocks that didn't compress, sealed
-	leftoverKeep        = 7 * 24 * time.Hour
+	// leftoverKeep: how long an old machine keeps a VPS's old disk once a
+	// newer placement has saved (decision 0023: until then it may be the
+	// newest, and is kept however long that takes).
+	leftoverKeep = 24 * time.Hour
 )
 
 // packNameRe is a pack's name as its machine gives it: copy number - index.
@@ -246,8 +252,9 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 	for _, p := range m.Packs {
 		tx.Exec(`UPDATE vps_packs SET committed = TRUE WHERE id = ?`, p.Pack)
 	}
-	tx.Exec(`UPDATE vps SET copy_seq = ?, copied_at = ?, copy_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM vps_packs
-  WHERE vps_id = ? AND committed AND unused_at = 0) WHERE id = ?`, c.Seq, now, v.id, v.id)
+	// written_gen: this placement sent the newest copy (decision 0023).
+	tx.Exec(`UPDATE vps SET copy_seq = ?, copied_at = ?, written_gen = ?, copy_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM vps_packs
+  WHERE vps_id = ? AND committed AND unused_at = 0) WHERE id = ?`, c.Seq, now, v.generation, v.id, v.id)
 	if v.copySeq == 0 {
 		var bytes int64
 		tx.QueryRow(`SELECT copy_bytes FROM vps WHERE id = ?`, v.id).Scan(&bytes)
@@ -407,7 +414,11 @@ ORDER BY id LIMIT 500`, now-copyPackGrace.Milliseconds(), now-copyPackGrace.Mill
 		s.db.Exec(`DELETE FROM vps_packs WHERE id = ?`, g.id)
 	}
 	s.logCleanup(now)
-	// Leftovers past their time on machines that left are forgotten.
+	// A leftover's time starts once a newer placement has sent a copy or a
+	// batch: until then it may be the newest disk there is (decision 0023).
+	s.db.Exec(`UPDATE vps_leftovers l SET remove_after = ? FROM vps v WHERE v.id = l.vps_id AND l.remove_after = 0 AND v.written_gen > l.generation`,
+		now+leftoverKeep.Milliseconds())
+	// Leftovers on machines that left are forgotten: their disks went with them.
 	s.db.Exec(`DELETE FROM vps_leftovers l WHERE remove_after < ? AND NOT EXISTS
   (SELECT 1 FROM machines m WHERE m.id = l.machine_id AND m.status <> 'removed')`, now)
 }
@@ -466,60 +477,92 @@ ON CONFLICT DO NOTHING`, id, seq, gen, full.Blocks(), full.Encode(), now, logSeq
 
 // --- moving a VPS off a machine that is gone
 
-// moveVPS restarts a VPS elsewhere from its newest copy: its old machine
-// keeps its stopped disk, with whatever it hadn't sent, for leftoverKeep. by
-// is who asked ("" = the platform, after move_after_min).
-func (s *Server) moveVPS(id, by string) error {
+// errNoRoom: no other machine can take the VPS now. It stays where it is,
+// waiting for its machine (decision 0023): moving it to nowhere would only
+// throw away its newest disk.
+var errNoRoom = errors.New("no other machine has room for it")
+
+// moveVPS restarts a VPS on another machine from its newest copy, in one
+// step: only when one has room (errNoRoom otherwise), preferring a machine
+// that keeps its newest disk (it continues from that, losing nothing). Its
+// old machine keeps its stopped disk, with whatever it hadn't sent, as a
+// leftover until a newer placement has sent copies (decision 0023). by is
+// who asked ("" = the platform, after move_after_min). It returns the
+// machine it goes to.
+func (s *Server) moveVPS(id, by string) (string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
+	v := vpsPlace{id: id}
 	var machine, name, state string
-	var gen, copySeq, copiedAt, lastSeen int64
-	if err := tx.QueryRow(`SELECT v.machine_id, v.state, v.generation, v.copy_seq, v.copied_at, COALESCE(m.name, ''), COALESCE(m.last_seen, 0)
+	var gen, copiedAt, loggedAt, lastSeen int64
+	if err := tx.QueryRow(`SELECT v.name, COALESCE(v.org_id, ''), v.cpu_milli, v.mem_mb, v.disk_mb, v.copy_seq, v.written_gen,
+  v.machine_id, v.state, v.generation, v.copied_at, v.logged_at, COALESCE(m.name, ''), COALESCE(m.last_seen, 0)
 FROM vps v LEFT JOIN machines m ON m.id = v.machine_id WHERE v.id = ? FOR UPDATE OF v`, id).
-		Scan(&machine, &state, &gen, &copySeq, &copiedAt, &name, &lastSeen); err != nil {
-		return err
+		Scan(&v.name, &v.orgID, &v.cpu, &v.mem, &v.disk, &v.copySeq, &v.writtenGen,
+			&machine, &state, &gen, &copiedAt, &loggedAt, &name, &lastSeen); err != nil {
+		return "", err
 	}
-	if machine == "" || copySeq == 0 {
-		return errors.New("it has no copy to restart from")
+	if machine == "" || v.copySeq == 0 {
+		return "", errors.New("it has no copy to restart from")
 	}
 	switch state {
 	case vpsDeleting, vpsDeleted, vpsLost, vpsWaiting:
-		return errors.New("it is " + state)
+		return "", errors.New("it is " + state)
 	}
 	now := nowMS()
-	if _, err := tx.Exec(`INSERT INTO vps_leftovers(vps_id, machine_id, generation, remove_after) VALUES(?,?,?,?)
-ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation, remove_after = EXCLUDED.remove_after`,
-		id, machine, gen, now+leftoverKeep.Milliseconds()); err != nil {
-		return err
+	fit, err := vpsTargets(tx, v, machine, now)
+	if err != nil {
+		return "", err
 	}
-	tx.Exec(`UPDATE vps SET machine_id = '', state = 'waiting', error = '', updated_at = ? WHERE id = ?`, now, id)
+	if len(fit) == 0 {
+		return "", errNoRoom
+	}
+	to := fit[0]
+	tx.Exec(`SELECT 1 FROM machines WHERE id = ? FOR UPDATE`, to.ID)
+	if _, err := tx.Exec(`INSERT INTO vps_leftovers(vps_id, machine_id, generation, remove_after) VALUES(?,?,?,0)
+ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation, remove_after = 0`, id, machine, gen); err != nil {
+		return "", err
+	}
+	tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, id, to.ID)
+	// A planned move of it (decision 0024) is overtaken: it moves now.
+	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?,
+  move_to = '', move_by = '', drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ?`, to.ID, to.holds, now, id); err != nil {
+		return "", err
+	}
 	tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, id)
 	who := "the platform"
 	if by != "" {
 		who = by
 	}
-	gap := "the newest copy"
-	if lastSeen > 0 && copiedAt > 0 {
-		gap = fmt.Sprintf("its newest copy, taken %s before %s went quiet", time.Duration(max(0, lastSeen-copiedAt))*time.Millisecond/time.Second*time.Second, name)
+	how := fmt.Sprintf("it restarts on %s from its newest copy", to.Name)
+	if saved := max(copiedAt, loggedAt); lastSeen > 0 && saved > 0 {
+		how += fmt.Sprintf(", saved %s before %s went quiet", time.Duration(max(0, lastSeen-saved))*time.Millisecond/time.Second*time.Second, name)
 	}
-	vpsEvent(tx, id, fmt.Sprintf("moved by %s: %s is offline, so it restarts on another machine from %s. What changed after that stays on %s for 7 days",
-		who, name, gap, name), now)
+	if to.holds {
+		how = fmt.Sprintf("it continues on %s from its own disk there, which holds everything it saved", to.Name)
+	}
+	vpsEvent(tx, id, fmt.Sprintf("moved by %s: %s is offline, so %s. Anything %s hadn't sent yet stays on its disk there until a day after the VPS is saved on %s",
+		who, name, how, name, to.Name), now)
 	if err := bumpVersion(tx, machine); err != nil {
-		return err
+		return "", err
+	}
+	if err := bumpVersion(tx, to.ID); err != nil {
+		return "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return "", err
 	}
-	log.Printf("vps: %s moves off %s (by %s)", id, machine, who)
-	s.kickAssigner()
-	return nil
+	log.Printf("vps: %s moves off %s to %s (by %s)", id, machine, to.ID, who)
+	s.waits.wake(to.ID)
+	return to.Name, nil
 }
 
-// handleMoveVPS: its owner moves it now, from its newest copy, off a machine
-// that is offline.
+// handleMoveVPS: its owner moves it now. Off a machine that is offline,
+// from its newest copy, when another machine has room; from one that is
+// online, as a planned move that loses nothing (vpsmove.go).
 func (s *Server) handleMoveVPS(w http.ResponseWriter, r *http.Request, u account) {
 	v, err := s.ownVPS(r.PathValue("name"), u)
 	if err != nil {
@@ -528,13 +571,18 @@ func (s *Server) handleMoveVPS(w http.ResponseWriter, r *http.Request, u account
 	}
 	switch {
 	case v.machineStatus == "online":
-		fail(w, 409, "its machine is online: it doesn't need to move")
+		s.handlePlannedMove(w, r, u, v)
 		return
 	case v.copySeq == 0:
 		fail(w, 409, "it has no copy to restart from")
 		return
 	}
-	if err := s.moveVPS(v.id, u.Email); err != nil {
+	if _, err := s.moveVPS(v.id, u.Email); err != nil {
+		if errors.Is(err, errNoRoom) {
+			fail(w, 409, fmt.Sprintf("No other machine has room for it now. It continues on %s when %s is back, from its own disk, losing nothing.",
+				v.machineName, v.machineName))
+			return
+		}
 		fail(w, 409, err.Error())
 		return
 	}

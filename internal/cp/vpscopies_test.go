@@ -163,18 +163,15 @@ func TestVPSCopies(t *testing.T) {
 	if code, _ := b.copyCall("GET", fmt.Sprintf(proto.VPSCopyPath, id)+"?generation=2", nil); code != 200 {
 		t.Fatalf("the new machine's restore: %d", code)
 	}
-	// The old machine comes back: it doesn't keep the VPS, and removes its old
-	// disk only once its week is up.
+	// The old machine comes back: it doesn't keep the VPS, and keeps its old
+	// disk while that may be the newest there is (decision 0023: the new
+	// machine has saved nothing yet), even past its time.
 	if d, _ = a.sync(proto.SyncRequest{}); len(d.VPS) != 0 || len(d.VPSRemove) != 0 {
 		t.Fatalf("the old machine, back: %+v %v", d.VPS, d.VPSRemove)
 	}
 	s.db.Exec(`UPDATE vps_leftovers SET remove_after = 1 WHERE vps_id = ?`, id)
-	if d, _ = a.sync(proto.SyncRequest{}); len(d.VPSRemove) != 1 || d.VPSRemove[0] != id {
-		t.Fatalf("its old disk's time is up: %v", d.VPSRemove)
-	}
-	a.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, State: proto.VPSRemoved}}})
 	if d, _ = a.sync(proto.SyncRequest{}); len(d.VPSRemove) != 0 {
-		t.Fatalf("removed, still listed: %v", d.VPSRemove)
+		t.Fatalf("the newest disk was removed: %v", d.VPSRemove)
 	}
 
 	// 20 copies rewrite one block: merged into a checkpoint, the 19 packs no
@@ -186,6 +183,14 @@ func TestVPSCopies(t *testing.T) {
 			Packs: []proto.VPSPackRef{{Pack: p.PackID, Blocks: []int64{7}}}}); code != 200 {
 			t.Fatalf("copy %d: %d", i, code)
 		}
+	}
+	// The new machine has saved: the old disk's time is up, and it goes.
+	if d, _ = a.sync(proto.SyncRequest{}); len(d.VPSRemove) != 1 || d.VPSRemove[0] != id {
+		t.Fatalf("its old disk's time is up: %v", d.VPSRemove)
+	}
+	a.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, State: proto.VPSRemoved}}})
+	if d, _ = a.sync(proto.SyncRequest{}); len(d.VPSRemove) != 0 {
+		t.Fatalf("removed, still listed: %v", d.VPSRemove)
 	}
 	before := packFiles(t, dir)
 	s.copiesOnce()
