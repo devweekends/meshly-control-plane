@@ -90,7 +90,7 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, `dist/download/ccloud-linux-amd64`, `dist/download/agent-linux-amd64` and `scripts/ops/update.sh`.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, and ccloud for Linux, macOS and Windows: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
 Then, on the main server:
 

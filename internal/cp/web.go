@@ -39,7 +39,11 @@ var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "a
 var downloads = map[string]string{
 	"Meshly.zip":         "the desktop app for Windows laptops",
 	"ccloud-linux-amd64": "the CLI for Linux servers",
-	"agent-linux-amd64":  "the agent the CLI installs",
+	// ccloud on people's own computers: login and ssh to their VPSs.
+	"ccloud-macos-arm64":       "the CLI for Macs with Apple chips",
+	"ccloud-macos-amd64":       "the CLI for Intel Macs",
+	"ccloud-windows-amd64.exe": "the CLI for Windows",
+	"agent-linux-amd64":        "the agent the CLI installs",
 }
 
 func (s *Server) webRoutes(mux *http.ServeMux) {
