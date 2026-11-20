@@ -79,7 +79,66 @@ nginx allows request bodies of 2 MB on the dashboard's address, and the control 
 
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 
+## Automatic deploys
+
+Off until someone with `sudo` on the main server sets them up. Then every push to `dev` that passes CI goes live within a few minutes, and nobody builds or uploads anything.
+
+How it works:
+
+1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, with their checksums and the commit, and keeps them for a day as the artifact `meshly-release` (about 30 MB).
+2. On the main server, a timer runs [`meshly-deploy`](../scripts/ops/meshly-deploy.sh) every minute. It asks GitHub for the tip of `dev` and CI's newest run on it, and deploys only when that run passed, is for the tip, and the tip isn't live yet.
+3. It checks the download against GitHub's digest and the files against their checksums. It dumps the database to `/var/backups/meshly` (the last 5 are kept), keeps the live control plane and downloads as `controlplane.prev` and `download.prev`, installs the new control plane and restarts `meshly-cp`.
+4. If the new control plane doesn't answer `/login` within 30 seconds, or systemd has to restart it in the 5 seconds after, the old one goes back and that commit is never deployed by itself again. Otherwise the new downloads go in too.
+
+GitHub holds nothing that reaches the server: the server fetches, with a read-only token. So the security group needs no change, and nobody with write access to the repository can take the server through a workflow. Whoever can push to `dev` still decides what goes live, as with a deploy by hand from `dev`.
+
+### Set it up
+
+1. **A token,** made by the repository's owner (only the owner can make a fine-grained token for this repository): GitHub > Settings > Developer settings > Fine-grained tokens. Repository access: only `meshly-atrium-mvp`. Permissions: **Actions: read** and **Contents: read**, nothing else. Deploys stop when it expires, so note the date.
+2. Upload `scripts/ops/cd-setup.sh` and `scripts/ops/meshly-deploy.sh` to `~/cc-upload` on the main server, then:
+
+   ```bash
+   cd ~/cc-upload && sudo bash cd-setup.sh
+   ```
+
+   It asks for the token without showing it, writes `/etc/meshly/deploy.env` (root only), installs `/opt/meshly/bin/meshly-deploy` with its timer, and starts **paused**. Run it again to update `meshly-deploy`; it keeps the token and what is live.
+3. Check that the newest bundle can be fetched and checked, without installing it:
+
+   ```bash
+   sudo meshly-deploy check --dry-run
+   ```
+
+4. Turn deploys on. The newest tested commit on `dev` goes live within a minute:
+
+   ```bash
+   sudo meshly-deploy resume
+   ```
+
+### Day to day
+
+| Command | What it does |
+|---|---|
+| `sudo meshly-deploy status` | What is live, what a rollback would put back, whether deploys are paused, what the last check found, the last 5 events |
+| `journalctl -u meshly-deploy` | Each deploy and each finding, said once |
+| `sudo meshly-deploy pause` / `resume` | Stop and start automatic deploys, e.g. during an incident or for a deploy by hand |
+| `sudo meshly-deploy rollback` | Put back the control plane and downloads from before the last deploy. That commit isn't deployed again; the next commit on `dev` is |
+| `sudo meshly-deploy check` | Look now instead of waiting for the timer |
+
+`status` lists the commits that failed to start or were rolled back. To let one deploy again: `sudo rm /var/lib/meshly-deploy/skip/<full commit>`.
+
+**If the earlier control plane doesn't start either,** the deploy probably changed the tables in a way it can't read (a dropped column, say). Restore the dump taken before that deploy, then start the earlier binary:
+
+```bash
+sudo meshly-deploy pause
+sudo systemctl stop meshly-cp
+sudo cat /var/backups/meshly/before-<commit>-<time>.dump | sudo -u postgres pg_restore --clean --if-exists -d cc
+sudo install -m 755 /opt/meshly/bin/controlplane.prev /opt/meshly/bin/controlplane
+sudo systemctl start meshly-cp
+```
+
 ## Update the control plane and downloads
+
+With [automatic deploys](#automatic-deploys) on, this is only for a build that isn't on `dev`. Run `sudo meshly-deploy pause` first, or the next commit on `dev` replaces it.
 
 Build in WSL from a clean `dev`. If the dashboard changed, run `npm run build` in `web/` first and commit `internal/cp/ui`.
 
@@ -192,6 +251,7 @@ The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to 
 | `piko-timeouts.sh` | Piko's request timeouts ([why](decisions/0011-piko-timeouts.md)) |
 | `builder-setup.sh` (with `origin.pem`, `agent-linux-amd64`, `join-builder.sh`) | Prepares the builder: private route to the registry, certificate trust, agent |
 | `join-builder.sh` | Joins the builder with a key from Admin > Builders. Reads the key without showing it |
+| `cd-setup.sh` (with `meshly-deploy.sh`) | [Automatic deploys](#automatic-deploys): `meshly-deploy`, its timer, and the GitHub token |
 
 The builder also needs Docker, Railpack and a `buildkit` container; `ccloud join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
 
@@ -242,7 +302,7 @@ Join with `ccloud join`, then add `-reserve-mem 200` to the agent's service: the
 | Certificates in `/etc/nginx/meshlycloud/` and `/etc/letsencrypt` | HTTPS down until replaced |
 | VictoriaMetrics and VictoriaLogs data | History only |
 
-**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change.
+**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change. Automatic deploys dump the database before each deploy, but those dumps sit on the same disk, so they don't protect against losing the server.
 
 ## Local development
 
