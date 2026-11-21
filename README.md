@@ -11,6 +11,8 @@ Consumers deploy a container image and get a public URL (`https://<app>.<apps-do
 
 People sign up and log in with an email and a password, or with **Continue with Google** or **Continue with GitHub** when the server has those set up ([0028](docs/decisions/0028-sign-in-with-google-and-github.md), [operations](docs/operations.md#sign-in-with-google)). The first time, sign-up asks only which cloud and role, with no password. If a password account already has that email, its password is asked once to join the two; after that the button signs straight in. Signing in with GitHub also connects GitHub for importing repositories. **Account** in the account menu shows the ways someone signs in: they can connect or disconnect Google and GitHub, and set or change a password, which the desktop app and the `ccloud` CLI need. The last way in can't be removed.
 
+The [privacy policy](https://meshlycloud.com/privacy) and [terms](https://meshlycloud.com/terms) are pages of the dashboard (`web/src/pages/legal.tsx`), linked from the landing page and sign-up. They say what the platform really collects, keeps and shares ([0029](docs/decisions/0029-privacy-policy-and-terms.md)), so they change in the same commit as anything that changes that.
+
 **Docs:** [`docs/README.md`](docs/README.md) has the roadmap, the decisions behind the system and what they cost, what went wrong and why, and how to run the live platform. Every change updates them in the same commit.
 
 ### How an organization works
