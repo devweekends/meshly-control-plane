@@ -8,7 +8,7 @@ Last reviewed: 2026-11-08.
 
 ## Where we are
 
-Working today: accounts, organizations and credits; machines joining from the desktop app or `ccloud`; spot, standby and active modes with failover; secrets with stand-in keys; log history and metrics; deploying an image or a public GitHub repository; one-at-a-time rollout with automatic rollback.
+Working today: accounts (email and password, Google, GitHub), organizations and credits; machines joining from the desktop app or `ccloud`; spot, standby and active modes with failover; secrets with stand-in keys; log history and metrics; deploying an image or a public GitHub repository; one-at-a-time rollout with automatic rollback.
 
 The October brief, item by item:
 
@@ -39,9 +39,9 @@ Agreed on 2026-11-09. This order comes first. The phases below stay the full lis
 | 8 | Previews for pull requests | Step 15 | One more GitHub permission, which each installation approves |
 | 9 | Custom domains, and rolling back a whole project | Steps 17 and 12 | |
 
-Private repositories stay closed to strangers until the Phase 0 fixes are done: the App can only be installed on our own account until then.
+The GitHub App was made public on 2026-11-21, so strangers can connect private repositories before the Phase 0 fixes are done.
 
-Logging in with Google or GitHub waits. "Connect GitHub" works for email accounts, so these logins aren't needed for any step above. They need email codes first: sign-up doesn't prove an email address is yours, so someone could register a Gmail address with their own password and share the account of the person who later logs in with Google.
+**Logging in with Google or GitHub: built 2026-11-21** ([0028](decisions/0028-sign-in-with-google-and-github.md)), live once the server has the Google client and the App's email permission ([operations](operations.md#sign-in-with-google)). Sign-up still doesn't prove an email address, so a provider joins an account made with a password only once that password is given; that stops someone who registered a Gmail address with their own password from sharing the account of the person who later signs in with Google. Email codes would remove that extra step and are still worth adding, with a password reset.
 
 ## Phase 0: Safe for strangers
 
@@ -201,7 +201,9 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **26. Compose import and templates.** Both produce plans. Compose translates only the allowed fields and never runs the user's file as it is: `privileged`, `network_mode: host` and host folders would break out of our limits.
 
-**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07.
+**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Until then every machine and the builder are x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0026](decisions/0026-read-images-before-deploying.md)). With Arm machines, the scheduler would place each copy by the platforms its image is built for, which the control plane already reads.
+
+**Later, for laptop owners:** Meshly starts at Windows sign-in, so a shared laptop shares again after a restart without opening the app ([0027](decisions/0027-keep-wsl-awake.md) keeps Ubuntu running only once Meshly has been opened).
 
 ## Limits we can't engineer away
 

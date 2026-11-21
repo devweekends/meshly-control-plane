@@ -76,6 +76,10 @@ Date · Status: Fixed | Open
 | [0022](decisions/0022-vps-write-log.md) | VPS write log: every saved write to the hub within seconds, photos as the fallback | Accepted |
 | [0023](decisions/0023-vps-stays-put-newest-disk-wins.md) | A VPS moves only when another machine has room, and the newest disk wins | Accepted |
 | [0024](decisions/0024-vps-planned-move.md) | Moving a VPS to another machine, losing nothing | Accepted |
+| [0025](decisions/0025-admin-user-view.md) | The platform admin can see the dashboard as a normal account does | Accepted |
+| [0026](decisions/0026-read-images-before-deploying.md) | Read an image's details before deploying it: its CPU type and its port | Accepted |
+| [0027](decisions/0027-keep-wsl-awake.md) | Keeping Ubuntu running on a shared Windows laptop | Accepted |
+| [0028](decisions/0028-sign-in-with-google-and-github.md) | Sign in with Google and GitHub | Accepted |
 
 ## Incidents
 
@@ -91,6 +95,8 @@ Date · Status: Fixed | Open
 | 2026-11-07 | [Restarting an agent moved its apps](incidents/2026-11-07-agent-restart-counted-as-leaving.md) | Open |
 | 2026-11-07 | [Chrome could not open meshlycloud.com](incidents/2026-11-07-chrome-connection-reset.md) | Open |
 | 2026-11-15 | [VPS sessions never ended: podman exec waits for stdin](incidents/2026-11-15-podman-exec-waits-for-stdin.md) | Fixed |
-| 2026-11-19 | [A VPS paused a minute after its write log started: its own lag figures stopped every sync](incidents/2026-11-19-write-log-figures-stopped-every-sync.md) | Fixed |
 | 2026-11-15 | [The worm guard passed on Windows without its checks](incidents/2026-11-15-worm-guard-skipped-on-windows.md) | Fixed |
+| 2026-11-18 | [An image app was sent to a port it doesn't listen on](incidents/2026-11-18-image-port-mismatch-502.md) | Fixed |
+| 2026-11-18 | [A Windows laptop could not be shared](incidents/2026-11-18-laptop-could-not-share.md) | Fixed |
+| 2026-11-19 | [A VPS paused a minute after its write log started: its own lag figures stopped every sync](incidents/2026-11-19-write-log-figures-stopped-every-sync.md) | Fixed |
 | 2026-11-20 | [A VPS moved to nowhere and couldn't go back](incidents/2026-11-20-vps-moved-to-nowhere.md) | Fixed |

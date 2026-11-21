@@ -232,6 +232,9 @@ func workloadCmd(kind string, args []string) error {
 	} else {
 		fmt.Printf("job %s queued (retries: %d). Check it with: fyp result %s\n", name, v.Retries, name)
 	}
+	for _, w := range v.Warnings {
+		fmt.Printf("warning: %s\n", w)
+	}
 	return nil
 }
 

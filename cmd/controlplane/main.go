@@ -34,6 +34,8 @@ func main() {
 	flag.StringVar(&c.GitHubClientSecret, "github-client-secret", envOr("GITHUB_CLIENT_SECRET", ""), "the GitHub App's client secret (env GITHUB_CLIENT_SECRET)")
 	flag.StringVar(&c.GitHubAppKey, "github-app-key", envOr("GITHUB_APP_KEY", ""), "the GitHub App's private key (.pem) in base64 (env GITHUB_APP_KEY)")
 	flag.StringVar(&c.GitHubWebhookSecret, "github-webhook-secret", envOr("GITHUB_WEBHOOK_SECRET", ""), "the GitHub App's webhook secret (env GITHUB_WEBHOOK_SECRET)")
+	flag.StringVar(&c.GoogleClientID, "google-client-id", envOr("GOOGLE_CLIENT_ID", ""), "the Google OAuth client's ID (env GOOGLE_CLIENT_ID); with the secret, people can sign in with Google")
+	flag.StringVar(&c.GoogleClientSecret, "google-client-secret", envOr("GOOGLE_CLIENT_SECRET", ""), "the Google OAuth client's secret (env GOOGLE_CLIENT_SECRET)")
 	flag.StringVar(&c.MetricsPath, "metrics-db", "metrics.db", "SQLite file for metrics when -vm-url is empty")
 	flag.StringVar(&c.PikoAdmin, "piko-admin", envOr("PIKO_ADMIN", ""), "Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002 (env PIKO_ADMIN)")
 	flag.StringVar(&c.PublicURL, "public-url", envOr("PUBLIC_URL", ""), "this control plane's public address, shown in join commands (env PUBLIC_URL)")

@@ -647,6 +647,10 @@ func (s *Server) handleGitHubConnect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if strings.HasPrefix(q.Get("state"), signinState) { // signing in with GitHub (signin.go)
+		s.githubSigninCallback(w, r)
+		return
+	}
 	u, ok := s.currentUser(r)
 	switch {
 	case !ok:

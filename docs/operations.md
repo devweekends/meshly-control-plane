@@ -64,9 +64,42 @@ If a value is wrong the rest of the platform still runs, and the log says why co
 sudo journalctl -u meshly-cp -n 50 --no-pager | grep -i "github"
 ```
 
-The private key can make tokens for every installation, so it needs the same care as `SECRETS_KEY`. The App is limited to our own account until the [Phase 0](roadmap.md#phase-0-safe-for-strangers) fixes are done.
+The private key can make tokens for every installation, so it needs the same care as `SECRETS_KEY`. The App was made public on 2026-11-21, so anyone can connect, before the [Phase 0](roadmap.md#phase-0-safe-for-strangers) fixes are done.
+
+The same App signs people in with GitHub ([0028](decisions/0028-sign-in-with-google-and-github.md)), through the same callback. For that it needs one more permission: in the App's settings, **Permissions & events > Account permissions > Email addresses: Read-only**, then **Save**. GitHub asks each person to accept it the next time they authorize. Without it, only people with a public email on their GitHub profile can sign in with GitHub; the rest see "We did not get a verified email address".
 
 nginx allows request bodies of 2 MB on the dashboard's address, and the control plane reads webhooks up to that size. Deploy on push will need more for very large pushes.
+
+## Sign in with Google
+
+This adds "Continue with Google" to the log-in and sign-up pages ([0028](decisions/0028-sign-in-with-google-and-github.md)). Without it the button is hidden and nothing else changes. It takes two values from an OAuth client in Google Cloud.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), pick or create a project for Meshly.
+2. Open **Google Auth Platform**. Under **Branding**, set the app name (Meshly), a support email and a developer contact email. Under **Audience**, choose **External**.
+3. Under **Clients**, click **Create client**:
+   - Application type: **Web application**.
+   - **Authorized redirect URIs:** `https://meshlycloud.com/api/v1/auth/google/callback`. This must match `PUBLIC_URL` plus that path exactly.
+   - **Authorized JavaScript origins:** none needed.
+4. Copy the **client ID** and **client secret**. Google may show the secret only once.
+5. Under **Audience**, click **Publish app**. While it is in **Testing**, only the test users listed there can sign in. We ask only for `openid`, `email` and `profile`, so Google needs no review. Uploading a logo starts a brand check, so leave it out unless you want that.
+
+On the main server, this asks for both without showing the secret:
+
+```bash
+sudo bash -c 'read -rp "Google client ID: " id; read -rsp "Google client secret: " sec; echo; { echo "GOOGLE_CLIENT_ID=$id"; echo "GOOGLE_CLIENT_SECRET=$sec"; } >> /etc/meshly/meshly.env'
+```
+
+```bash
+sudo systemctl restart meshly-cp
+```
+
+If only one of the two is set, the rest of the platform still runs and the log says why Google is off:
+
+```bash
+sudo journalctl -u meshly-cp -n 50 --no-pager | grep -i "google"
+```
+
+Sign-ins under way use a key made from `PIKO_SECRET`. Changing that secret only makes people who are halfway through a sign-in start again.
 
 ## Addresses
 
@@ -158,6 +191,14 @@ cd ~/cc-upload && sudo bash update.sh
 ```
 
 [`update.sh`](../scripts/ops/update.sh) keeps the old binary as `controlplane.old-<time>`, restarts the service, and puts the old one back if the new one doesn't answer within 15 seconds. It then copies the downloads and deletes `~/cc-upload`, so a leftover `~/cc-upload` means an update hasn't been applied.
+
+**Only the desktop app.** When only `cmd/meshly-desktop` or `packaging/` changed, replace just `Meshly.zip` and leave the control plane alone. Build it from a clean commit, as above. If the agent didn't change, put the live zip's `agent/meshly-agent` in it, so laptops get exactly the agent they already run. Upload it to `~` on the main server, then:
+
+```bash
+sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/Meshly.zip /opt/meshly/download/Meshly.zip && rm ~/Meshly.zip
+```
+
+The old one stays next to it as `Meshly.zip.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
 
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 

@@ -75,6 +75,9 @@ type Config struct {
 	// The GitHub App (githubapp.go): all four, or none and connecting GitHub is off.
 	GitHubClientID, GitHubClientSecret, GitHubWebhookSecret string
 	GitHubAppKey                                            string // its private key (.pem) in base64
+	// Signing in with Google (signin.go): both, or neither and the button is
+	// hidden. Signing in with GitHub uses the GitHub App above.
+	GoogleClientID, GoogleClientSecret string
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
@@ -115,13 +118,20 @@ type Server struct {
 	// digestOf asks an image's registry which digest its tag points to now
 	// (images.go); tests put a fake registry here.
 	digestOf func(ctx context.Context, image string) (string, error)
+	// imageInfoOf reads what an image at a digest is built for and the ports
+	// it declares, kept by digest (imageinspect.go); tests put a fake here.
+	imageInfoOf func(ctx context.Context, image, digest string) (imageInfo, error)
+	imageLimit  *egressLimiter // the deploy form's image look-ups, per person
 	// commitOf asks GitHub which commit a branch points to (builds.go); tests
 	// put a fake here.
 	commitOf func(ctx context.Context, owner, repo, ref string) (string, error)
 	buildKey []byte // makes builds' registry tokens
 	github   *githubClient
 	inspect  *inspector
-	app      *githubApp // connecting GitHub (githubapp.go); nil: off
+	app      *githubApp    // connecting GitHub (githubapp.go); nil: off
+	google   *googleSignIn // signing in with Google (signin.go); nil: off
+	// signinKey signs the short-lived cookies of a sign-in with Google or GitHub.
+	signinKey []byte
 	// githubLimit keeps one person from asking for their repositories non-stop.
 	githubLimit *egressLimiter
 	// defaultBranchOf and repoOf read a repository before it is built
@@ -221,11 +231,19 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		log.Printf("connecting GitHub is off: %v", err) // nothing else needs it
 	}
+	google, err := newGoogleSignIn(cfg)
+	if err != nil {
+		log.Printf("signing in with Google is off: %v", err)
+	}
 	resolver := newResolver(cfg.DomainsResolver)
+	rc := newRegistryClient(cfg.PrivateRegistries)
 	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
-		digestOf: newRegistryClient(cfg.PrivateRegistries).imageDigest, commitOf: gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
+		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get,
+		imageLimit: &egressLimiter{rate: imageLookRate, burst: imageLookBurst, buckets: map[string]*bucket{}},
+		commitOf:   gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
+		google: google, signinKey: newSigninKey(cfg.PikoSecret),
 		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}},
 		lookupTXT:   resolver.LookupTXT,
 		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },
@@ -682,6 +700,7 @@ func (s *Server) createWorkloads(specs []workloadSpec) ([]proto.WorkloadView, in
 		if views[i], err = s.workloadView(p.req.Name); err != nil {
 			return nil, 500, err
 		}
+		views[i].Warnings = p.warnings
 	}
 	return views, 200, nil
 }
@@ -693,7 +712,8 @@ type preparedWorkload struct {
 	req                       proto.WorkloadRequest
 	src                       *buildSource
 	secrets                   []secretInput
-	health                    string // its encoded health check; '' for a job
+	health                    string   // its encoded health check; '' for a job
+	warnings                  []string // what the owner should check, such as its port
 }
 
 // prepareWorkload checks a workload and asks what must be asked outside the
@@ -788,16 +808,22 @@ func (s *Server) prepareWorkload(spec workloadSpec, commits map[string]string) (
 	// Pin the build the tag points to now, so every copy (and every retry of a
 	// job) runs the same one. A registry the control plane cannot ask (private,
 	// or down) is no reason to refuse: machines then run the tag as before.
+	// What the image says about itself is read too (imageinspect.go): one with
+	// no build for our machines is refused, and a port it doesn't listen on is
+	// allowed with a warning, since its owner may know better.
 	// An app built from source has no image yet: it is pinned to the commit its
 	// branch points to now, and its first build gives it one.
 	var digest, commit string
+	var warnings []string
 	if src == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), imageCheckTimeout)
-		digest, err = s.digestOf(ctx, req.Image)
-		cancel()
-		if err != nil {
-			log.Printf("workload %s: %s not pinned to a digest (%v): machines run the tag", req.Name, req.Image, err)
-			digest = ""
+		var info *imageInfo
+		if digest, info, err = s.lookAtImage(context.Background(), "workload "+req.Name, req.Image); err != nil {
+			return none, 400, err
+		}
+		if req.Kind == proto.KindService {
+			if w := portWarning(info, req.Port); w != "" {
+				warnings = append(warnings, w)
+			}
 		}
 	} else {
 		key := src.Repo + "\x00" + src.Branch
@@ -812,7 +838,7 @@ func (s *Server) prepareWorkload(spec workloadSpec, commits map[string]string) (
 	if src != nil {
 		req.Image, state = s.registryImage(id), "building"
 	}
-	return preparedWorkload{id: id, state: state, digest: digest, commit: commit, spec: spec, req: req, src: src, secrets: secrets, health: health}, 200, nil
+	return preparedWorkload{id: id, state: state, digest: digest, commit: commit, spec: spec, req: req, src: src, secrets: secrets, health: health, warnings: warnings}, 200, nil
 }
 
 // saveWorkload writes a prepared workload in tx.

@@ -202,16 +202,8 @@ func (rc *registryClient) imageDigest(ctx context.Context, image string) (string
 		}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return "", errors.New("the registry refused: the image is private or does not exist")
-	case http.StatusNotFound:
-		return "", errors.New("no such image or tag in the registry")
-	case http.StatusTooManyRequests:
-		return "", errors.New("the registry is limiting requests: try again in a few minutes")
-	default:
-		return "", fmt.Errorf("the registry answered %s", resp.Status)
+	if err := registryStatus(resp); err != nil {
+		return "", err
 	}
 	if d := resp.Header.Get("Docker-Content-Digest"); digestRe.MatchString(d) {
 		return d, nil
@@ -230,6 +222,21 @@ func (rc *registryClient) imageDigest(ctx context.Context, image string) (string
 		return "", err
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// registryStatus says in plain words why a registry did not answer 200.
+func registryStatus(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return errors.New("the registry refused: the image is private or does not exist")
+	case http.StatusNotFound:
+		return errors.New("no such image or tag in the registry")
+	case http.StatusTooManyRequests:
+		return errors.New("the registry is limiting requests: try again in a few minutes")
+	}
+	return fmt.Errorf("the registry answered %s", resp.Status)
 }
 
 func (rc *registryClient) manifest(ctx context.Context, method, u, token string) (*http.Response, error) {

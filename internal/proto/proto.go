@@ -582,6 +582,9 @@ type WorkloadView struct {
 	State     string         `json:"state"`
 	URL       string         `json:"url,omitempty"` // services: the public address visitors use
 	Instances []InstanceView `json:"instances"`
+	// Warnings, only in the answer to creating it: what its owner should
+	// check, such as a port the image doesn't say it listens on.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type RouteView struct {

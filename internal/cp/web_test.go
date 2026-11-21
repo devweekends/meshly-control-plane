@@ -59,6 +59,9 @@ func newTestServerWith(t *testing.T, edit func(*Config)) (*Server, string) {
 	}
 	// No registry in tests: apps run their tag unless a test sets a fake one.
 	s.digestOf = func(context.Context, string) (string, error) { return "", errors.New("no registry in tests") }
+	s.imageInfoOf = func(context.Context, string, string) (imageInfo, error) {
+		return imageInfo{}, errors.New("no registry in tests")
+	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { ts.Close(); s.Close() })
 	return s, ts.URL

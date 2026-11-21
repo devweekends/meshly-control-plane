@@ -357,6 +357,13 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, u accoun
 		fail(w, http.StatusBadGateway, "could not check "+rec.image+": "+err.Error())
 		return
 	}
+	// The tag may have moved to a build our machines can't run: then the
+	// copies keep the build they have.
+	info, err := s.readImage(r.Context(), "redeploy "+rec.name, rec.image, digest)
+	if err != nil {
+		fail(w, 400, err.Error()+" Nothing was changed.")
+		return
+	}
 	changed, rolling, err := s.redeploy(rec.id, digest)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -365,5 +372,9 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, u accoun
 	if changed {
 		log.Printf("web: %s redeployed %s at %s", u.Email, rec.name, shortDigest(digest))
 	}
-	writeJSON(w, 200, map[string]any{"updated": changed, "rolling": rolling, "digest": digest})
+	out := map[string]any{"updated": changed, "rolling": rolling, "digest": digest}
+	if warn := portWarning(info, rec.port); warn != "" {
+		out["warnings"] = []string{warn}
+	}
+	writeJSON(w, 200, out)
 }
