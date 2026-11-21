@@ -71,6 +71,7 @@ Date · Status: Fixed | Open
 | [0017](decisions/0017-vps.md) | How a VPS works here | Proposed |
 | [0018](decisions/0018-import-apps-together.md) | Apps imported together are created together | Accepted |
 | [0019](decisions/0019-changing-a-running-apps-variables.md) | Changing a running app's variables | Accepted |
+| [0020](decisions/0020-admin-user-view.md) | The platform admin can see the dashboard as a normal account does | Accepted |
 | [0021](decisions/0021-read-images-before-deploying.md) | Read an image's details before deploying it: its CPU type and its port | Accepted |
 
 ## Incidents

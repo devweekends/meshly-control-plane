@@ -19,6 +19,8 @@ People sign up and log in with an email and a password, or with **Continue with 
 4. A member sees their own servers. Everyone deploys, onto all of the organization's servers, and sees their apps, logs, metrics and usage. The admin sees every server (and whose it is), every person (with their servers and apps), every app and everyone's usage; they change roles or remove a person (their apps stop and their servers leave the pool).
 5. Nobody else sees the organization: the platform admin (the first account) is the only one who can look at another cloud (`?org=`).
 
+The platform admin can also pick **Switch to user view** in their account menu. The dashboard then shows what a normal account of their kind sees: their own cloud, no Platform pages and no cloud switcher, with a bar on every page to go back. It changes only the view; the server still treats them as the admin ([0020](docs/decisions/0020-admin-user-view.md)).
+
 Words: a **deployment** (workload) is what a consumer asked for; a **copy** (instance) runs on one machine as its **primary** (serving through a Piko tunnel) or **standby** (warm, no tunnel); an app's **size** is small, medium, large or custom CPU and memory, billed in **units** of ¼ core + 256 MB (whichever resource needs more); a **capacity promise** is what a provider shares, through the statuses **promised → provisioned → usable → used → offline**; a **lease** records one copy's use of a machine and, in the community cloud, bills its units by the minute.
 
 ## What is where (matches the LLD)
