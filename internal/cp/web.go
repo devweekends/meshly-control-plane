@@ -60,6 +60,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/deployments", s.signedIn(s.handleListDeployments))
 	api("POST /api/v1/deployments", s.signedIn(s.handleCreateDeployment))
 	api("GET /api/v1/repositories/inspect", s.signedIn(s.handleInspectRepository))
+	api("GET /api/v1/images/inspect", s.signedIn(s.handleInspectImage))
 	api("POST /api/v1/imports", s.signedIn(s.handleImport))
 	// Connecting GitHub
 	api("GET /api/v1/github/connect", s.handleGitHubConnect)
@@ -260,6 +261,7 @@ type deploymentView struct {
 	Project    string             `json:"project,omitempty"`      // imported together with others: their shared label
 	Build      *buildView         `json:"build,omitempty"`        // built from source: its newest build
 	Health     *proto.HealthCheck `json:"health,omitempty"`       // how its copies are checked
+	Warnings   []string           `json:"warnings,omitempty"`     // only when it was just deployed: what to check, such as its port
 }
 
 type workloadRec struct {
@@ -512,8 +514,9 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	}
 	org := s.scopeOf(r, u).target(u)
 	spec, code, err := s.appSpec(r.Context(), &req, u, org)
+	var v proto.WorkloadView
 	if err == nil {
-		_, code, err = s.createWorkload(spec)
+		v, code, err = s.createWorkload(spec)
 	}
 	if err != nil {
 		fail(w, code, err.Error())
@@ -525,7 +528,9 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	}
 	log.Printf("web: %s deployed %s (%s, %s: %d mCPU %d MB, %s) in %q", u.Email, req.Name, what, req.Size, spec.CPUMilli, spec.MemMB, req.Mode, org)
 	rec, _ := s.ownDeployment(req.Name, u)
-	writeJSON(w, 200, s.deployment(rec, false))
+	out := s.deployment(rec, false)
+	out.Warnings = v.Warnings
+	writeJSON(w, 200, out)
 }
 
 // maxImportApps is the most apps one import can create.

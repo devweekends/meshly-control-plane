@@ -7,6 +7,8 @@ One platform, one API and one database for two clouds:
 
 Consumers deploy a container image and get a public URL (`https://<app>.<apps-domain>`). The owner of a shared machine always comes first.
 
+People sign up and log in with an email and a password, or with **Continue with Google** or **Continue with GitHub** when the server has those set up ([0023](docs/decisions/0023-sign-in-with-google-and-github.md), [operations](docs/operations.md#sign-in-with-google)). The first time, sign-up asks only which cloud and role, with no password. If a password account already has that email, its password is asked once to join the two; after that the button signs straight in. Signing in with GitHub also connects GitHub for importing repositories. **Account** in the account menu shows the ways someone signs in: they can connect or disconnect Google and GitHub, and set or change a password, which the desktop app and the `ccloud` CLI need. The last way in can't be removed.
+
 **Docs:** [`docs/README.md`](docs/README.md) has the roadmap, the decisions behind the system and what they cost, what went wrong and why, and how to run the live platform. Every change updates them in the same commit.
 
 ### How an organization works
@@ -33,6 +35,7 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Desired state, versions, wake-ups | `internal/cp/desired.go` |
 | Secrets: sealed storage, where each one goes, the `/egress` proxy for community API keys | `internal/cp/secrets.go`, `internal/cp/egress.go` |
 | Images: the digest a tag points to, asked of its registry (HEAD, anonymous token, public addresses only) | `internal/cp/images.go` |
+| Image details before a deploy: the platforms it is built for and the ports it declares (`EXPOSE`), read from its registry without its layers, kept by digest | `internal/cp/imageinspect.go` |
 | Image registry gate: a build pushes only its own app, while it runs; a machine pulls only the apps it has a copy of; the registry behind listens on 127.0.0.1 and never sees a token | `internal/cp/imagegate.go` |
 | Builds from source: GitHub repository → builder machine (Dockerfile, or Railpack) → registry → redeploy; builder role, history, rollback to a build | `internal/cp/builds.go`, `internal/agent/builder.go` |
 | Redeploy: a new build replaces the copies one at a time, at the same address, rolled back if it fails | `internal/cp/rollout.go` |
@@ -95,11 +98,22 @@ If a copy of the new build fails, or does not serve within 15 minutes, the app g
 
 Measured locally (two agents, a request every 100 ms): the switch took about 6 s, and one request failed, at the moment the old copy's tunnel closed. Piko v0.10.1 learns that a tunnel is going away from the next request it sends there, and answers that one with 502 instead of trying another copy.
 
+## Images are read before they run
+
+Every machine and the builder are x86 (`linux/amd64`). Before an image is deployed, a job's image is set, or Redeploy moves an app to a new build, the control plane reads the image's manifest and config from its registry, never its layers ([0021](docs/decisions/0021-read-images-before-deploying.md)):
+
+- **CPU type.** An image with no `linux/amd64` build is refused with a plain message, such as "This image is built only for ARM (arm64). Our machines are x86 (amd64), so it can't run here." Redeploy refuses such a build too, and the app keeps the one it runs.
+- **Port.** The deploy form asks `GET /api/v1/images/inspect?image=…` as the image is typed. When the image declares exactly one TCP port, the form fills it in, and it warns while the port typed isn't one the image declares. At deploy, another port is still used (its owner may know better), and the answer carries a warning that the app's page shows. An image app gets no `PORT` variable: its traffic goes to the port given, and if nothing answers there, no tunnel opens and visitors get 502 Bad Gateway ([2026-11-18](docs/incidents/2026-11-18-image-port-mismatch-502.md)).
+- **When the registry can't be asked** (a private image, an unknown tag, a registry that is down or answers oddly), the deploy goes ahead as before, and the control plane logs it. Images built here aren't read: the builder makes amd64 images.
+- What was read is kept by digest (500 images), since a digest never changes and Docker Hub counts each manifest read as a pull. Each person may look up 20 images at once, then one every 2 seconds.
+
 ## Import from GitHub
 
 With the [GitHub App](docs/operations.md#github-app) set up, people connect GitHub on this page, pick a repository from their list, and can deploy private ones. Their access is GitHub's answer to their own token each time ([0014](docs/decisions/0014-github-app.md)). A public repository can always be pasted by address. Each app has an **Add variable** button for anything the code didn't show, one at a time or by pasting `NAME=value` lines.
 
 `/deploy/import` reads a repository before anything is built (`GET /api/v1/repositories/inspect`) and shows the apps in it: framework, commands, port, the variables they read, what they depend on, what would go wrong, and why we think so. One app can go to the deploy form already filled in. Several can be deployed together (`POST /api/v1/imports`): all of them or none, from one commit, with each app's address in the others' variables wherever the code shows what shape it takes. The code is `internal/detect`, which only reads files. See [0013](docs/decisions/0013-detect-apps-before-building.md) and [0018](docs/decisions/0018-import-apps-together.md).
+
+It also warns when a repository pins ARM, which our x86 machines can't run: `FROM --platform=linux/arm64` or an `arm64v8/…` / `arm32v7/…` base image in a Dockerfile, a Dockerfile or shell script that downloads only an `arm64`/`aarch64` build (a file that also names x86 is picking by machine, and isn't flagged), or `platform: linux/arm64` in a compose file.
 
 ## Deploy from source
 
@@ -169,3 +183,5 @@ The live platform's services, update steps and recovery are in [`docs/operations
 - Plain variables, and a community app's secrets that it uses itself, are visible to the machine's owner (root on their machine). Database logins through a proxy (Postgres first) and a signing service are designed, not built.
 - While an app runs on someone's laptop, its owner can use the app's stand-in key through `/egress` (never see the real key); the per-copy rate limit bounds it, and the key dies when the copy stops or moves.
 - Redeploy needs a registry the control plane can ask: public images on public addresses (`-private-registries` lets a local registry in for development). Private registries, a deploy hook and automatic updates are later.
+- Machines are x86 only (`linux/amd64`). An image built only for ARM is refused rather than run on Arm machines, which are later ([roadmap](docs/roadmap.md)).
+- An image app's port can't be changed once it is deployed: a wrong one means deploying it again.

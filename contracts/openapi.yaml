@@ -203,6 +203,10 @@ paths:
         building until a builder made its image, and it then starts like any other. It listens on $PORT (PORT in env,
         else port, else 8080) and gets traffic there, and runs with NODE_ENV, RAILS_ENV, RACK_ENV and APP_ENV set to production unless
         env sets them. Its plain variables are passed to the build too; its secrets never are.
+        An image is pinned to the digest its tag points to and read as /images/inspect reads it: one with no
+        linux/amd64 build is refused with 400 and a plain message. A port that isn't one the image declares with
+        EXPOSE is deployed as asked (the owner may know better) and the answer carries warnings. Image apps get no
+        PORT variable, so traffic goes to port: if the app doesn't answer there, no tunnel opens and visitors get 502.
       parameters: [{ $ref: "#/components/parameters/Org" }]
       requestBody:
         required: true
@@ -297,6 +301,24 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
+  /api/v1/images/inspect:
+    get:
+      tags: [deploy]
+      summary: What an image says about itself, read from its registry before deploying it
+      description: >-
+        The deploy form asks this as an image is typed. Only manifests and the image's config are read, never its
+        layers; a multi-platform index is followed to its linux/amd64 build. What is read is kept by digest, so the
+        same build is read once. runs_here is false only when the image has no linux/amd64 build: such an image is
+        refused at deploy (our machines are x86). port is set when the image declares exactly one TCP port, for the
+        form to start from. A registry that can't be asked (private image, unknown tag, down) is not an error:
+        checked is false, note says why in plain words, and a deploy goes ahead as before. Images built here (our
+        own registry) are not read. 20 look-ups at once per person, then one every 2 seconds.
+      parameters:
+        - { name: image, in: query, required: true, schema: { type: string }, example: "minorsoft/roasted-api:latest" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/ImageInspect" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /api/v1/imports:
     post:
       tags: [deploy]
@@ -478,6 +500,7 @@ paths:
       description: |
         Left out: enabled true, retries 2, max_minutes 60, overlap skip,
         timezone UTC, size small. A schedule of "" means the job runs only by hand.
+        An image with no linux/amd64 build is refused with 400, here and when a job's image is changed.
       requestBody:
         required: true
         content:
@@ -616,7 +639,9 @@ paths:
         The control plane asks the registry which digest the tag points to now. A new one becomes the
         build every copy should run: a new copy starts, and an old one stops once the new one serves.
         If the new build fails, the app goes back to the one it ran (see update_error). The same build
-        changes nothing, unless the app had failed: then it runs again. Services only.
+        changes nothing, unless the app had failed: then it runs again. Services only. A build with nothing for
+        linux/amd64 is refused with 400 and the app keeps the build it runs; one that declares other ports than the
+        app's is rolled out with warnings.
       responses:
         "200":
           content:
@@ -627,6 +652,7 @@ paths:
                   updated: { type: boolean, description: the app's build changed, or a failed app runs again }
                   rolling: { type: boolean, description: copies are being replaced }
                   digest: { type: string, description: the build the tag points to now }
+                  warnings: { type: array, items: { type: string }, description: "e.g. the new build says it listens on another port" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
@@ -916,6 +942,25 @@ components:
               user: { $ref: "#/components/schemas/Account" }
               token: { type: string }
   schemas:
+    ImageInspect:
+      type: object
+      properties:
+        image: { type: string }
+        checked: { type: boolean, description: "its details were read; if not, note says why and a deploy goes ahead as before" }
+        note: { type: string }
+        digest: { type: string, description: "the build the tag points to now (sha256:…)" }
+        platforms: { type: array, items: { type: string }, description: "its builds, e.g. linux/amd64, linux/arm64/v8" }
+        runs_here: { type: boolean, description: "false only when it has no linux/amd64 build" }
+        problem: { type: string, description: "why it can't run here, in plain words" }
+        ports:
+          type: array
+          description: what the linux/amd64 build declares with EXPOSE
+          items:
+            type: object
+            properties:
+              port: { type: integer }
+              protocol: { type: string, enum: [tcp, udp] }
+        port: { type: integer, description: "its only TCP port: what the deploy form starts from" }
     Inspected:
       type: object
       properties:
@@ -1251,6 +1296,7 @@ components:
             since: { type: integer }
         update_error: { type: string, description: why the last redeploy was rolled back (shown for a day) }
         health: { $ref: "#/components/schemas/HealthCheck" }
+        warnings: { type: array, items: { type: string }, description: "only in the answer to deploying it: what to check, e.g. a port the image doesn't say it listens on" }
     Domain:
       type: object
       description: |

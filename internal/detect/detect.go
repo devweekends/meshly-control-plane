@@ -20,7 +20,7 @@ import (
 
 // RulesVersion goes up whenever the rules change, so a result saved for a
 // commit is not reused after that.
-const RulesVersion = 1
+const RulesVersion = 2 // 2: ARM-only choices (platform.go)
 
 const (
 	KindFrontend  = "frontend"
@@ -301,6 +301,7 @@ func Detect(ctx context.Context, repo Repo) (*Result, error) {
 		apps = apps[:maxApps]
 	}
 	d.scan(ctx, apps)
+	d.checkPlatforms(ctx, apps)
 	link(apps, d)
 	d.checkEnvFiles(files)
 	d.res.Apps = append(d.res.Apps, apps...)

@@ -602,6 +602,11 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 400, err.Error())
 		return
 	}
+	// An image with no build for our machines would fail on every run.
+	if _, _, err := s.lookAtImage(r.Context(), "job "+req.Name, req.Image); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	org := s.scopeOf(r, u).target(u)
 	now := time.Now()
 	_, err = s.db.Exec(`INSERT INTO jobs(id, name, image, cmd, env, cpu_milli, mem_mb, units, size, schedule, timezone, enabled,
@@ -660,6 +665,12 @@ func (s *Server) handleUpdateJob(w http.ResponseWriter, r *http.Request, u accou
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
+	}
+	if js.Image != j.image {
+		if _, _, err := s.lookAtImage(r.Context(), "job "+j.name, js.Image); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
 	}
 	_, err = s.db.Exec(`UPDATE jobs SET image = ?, cmd = ?, env = ?, cpu_milli = ?, mem_mb = ?, units = ?, size = ?, schedule = ?,
   timezone = ?, enabled = ?, retries = ?, max_minutes = ?, overlap = ?, next_run_at = ? WHERE id = ?`,

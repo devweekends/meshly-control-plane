@@ -71,6 +71,7 @@ Date · Status: Fixed | Open
 | [0017](decisions/0017-vps.md) | How a VPS works here | Proposed |
 | [0018](decisions/0018-import-apps-together.md) | Apps imported together are created together | Accepted |
 | [0019](decisions/0019-changing-a-running-apps-variables.md) | Changing a running app's variables | Accepted |
+| [0021](decisions/0021-read-images-before-deploying.md) | Read an image's details before deploying it: its CPU type and its port | Accepted |
 
 ## Incidents
 
@@ -85,3 +86,4 @@ Date · Status: Fixed | Open
 | 2026-11-07 | [A failed request every tunnel renewal](incidents/2026-11-07-tunnel-renewal-502s.md) | Fixed |
 | 2026-11-07 | [Restarting an agent moved its apps](incidents/2026-11-07-agent-restart-counted-as-leaving.md) | Open |
 | 2026-11-07 | [Chrome could not open meshlycloud.com](incidents/2026-11-07-chrome-connection-reset.md) | Open |
+| 2026-11-18 | [An image app was sent to a port it doesn't listen on](incidents/2026-11-18-image-port-mismatch-502.md) | Fixed |
