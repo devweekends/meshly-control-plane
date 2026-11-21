@@ -236,7 +236,7 @@ deploy() { # deploy SHA DIR
     install_downloads "$dir"
     printf '%s\n' "$sha" >"$STATE/live"
     history "${sha:0:7} deployed"
-    log "deployed ${sha:0:7}: $SERVICE answers"
+    note "deployed ${sha:0:7}: $SERVICE answers"
     return 0
   fi
 
@@ -411,7 +411,7 @@ pause)
   log "automatic deploys paused"
   ;;
 resume)
-  rm -f "$STATE/paused"
+  rm -f "$STATE/paused" "$STATE/last-note" # the next check says what it finds
   history resumed
   log "automatic deploys on: within a minute, the newest tested commit on $DEPLOY_BRANCH goes live"
   ;;

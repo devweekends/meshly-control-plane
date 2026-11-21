@@ -101,7 +101,7 @@ GitHub holds nothing that reaches the server: the server fetches, with a read-on
    cd ~/cc-upload && sudo bash cd-setup.sh
    ```
 
-   It asks for the token without showing it, writes `/etc/meshly/deploy.env` (root only), installs `/opt/meshly/bin/meshly-deploy` with its timer, and starts **paused**. Run it again to update `meshly-deploy`; it keeps the token and what is live.
+   It asks for the token without showing it, writes `/etc/meshly/deploy.env` (root only), installs `/opt/meshly/bin/meshly-deploy` with its timer, links it into a folder sudo searches so `sudo meshly-deploy` works (`/usr/local/sbin` on Amazon Linux 2023; sudo doesn't look in `/opt/meshly/bin`), and starts **paused**. Run it again to update `meshly-deploy`; it keeps the token and what is live.
 3. Check that the newest bundle can be fetched and checked, without installing it:
 
    ```bash

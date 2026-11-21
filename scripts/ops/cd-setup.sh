@@ -17,6 +17,18 @@ done
 [ -x /opt/meshly/bin/controlplane ] || { echo "no /opt/meshly/bin/controlplane: is this the main server?"; exit 1; }
 
 install -m 755 meshly-deploy.sh /opt/meshly/bin/meshly-deploy
+# sudo looks for commands only on its own PATH (secure_path), which is the PATH
+# this script runs with, and /opt/meshly/bin isn't on it. A link in the first of
+# these folders that is makes "sudo meshly-deploy" work.
+link=
+for d in /usr/local/sbin /usr/local/bin /usr/sbin; do
+  case ":$PATH:" in *":$d:"*) link=$d/meshly-deploy; break ;; esac
+done
+if [ -n "$link" ]; then
+  ln -sfn /opt/meshly/bin/meshly-deploy "$link"
+else
+  echo "warning: no folder on sudo's PATH for a link, so use sudo /opt/meshly/bin/meshly-deploy"
+fi
 install -d -m 700 /var/lib/meshly-deploy /var/backups/meshly
 
 ENV=/etc/meshly/deploy.env
