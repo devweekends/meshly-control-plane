@@ -14,8 +14,18 @@ set -u
 cd "$(dirname "$0")/.."
 R=$(pwd)
 W=/tmp/cc-dev
+# The machines' folders hold their VPS stores (a sparse file of up to 20 GB
+# each): on the real disk, since /tmp in WSL is memory. $W/agents points there.
+D=/var/lib/cc-dev
 SECRET=dev-secret-123
 export CGO_ENABLED=0
+
+agents_dir() {
+  mkdir -p $W $D/agents
+  [ -L $W/agents ] && return
+  [ -d $W/agents ] && cp -a $W/agents/. $D/agents/ && rm -rf $W/agents
+  ln -s $D/agents $W/agents
+}
 
 stop() {
   pkill -f "[/]tmp/cc-dev/" 2>/dev/null
@@ -40,7 +50,7 @@ agent() {
   size=$(cat "$dir/size" 2>/dev/null || echo "2000 2048")
   pkill -f "[/]tmp/cc-dev/agent .*-name $name " 2>/dev/null
   setsid $W/agent -cp http://127.0.0.1:9080 -piko-url http://127.0.0.1:9001 ${key:+-key $key} -name "$name" \
-    -cpu ${size% *} -mem ${size#* } -state-dir "$dir" -local "" >> $W/$name.log 2>&1 < /dev/null &
+    -cpu ${size% *} -mem ${size#* } -state-dir "$dir" -local "" -vps-store-gb 20 >> $W/$name.log 2>&1 < /dev/null &
   echo "agent $name started (log: $W/$name.log)"
 }
 
@@ -49,19 +59,43 @@ down)
   stop; echo stopped; exit 0 ;;
 reset)
   stop
+  # stop keeps the local machines' VPSs (their disks), as a restarted agent
+  # does; reset deletes the data that knows about them, so they go too.
+  for f in $W/agents/*/identity.json; do
+    [ -f "$f" ] || continue
+    m=$(sed -n 's/.*"machine_id": *"\([^"]*\)".*/\1/p' "$f")
+    [ -n "$m" ] || continue
+    for c in $(podman ps -aq --filter "label=fyp.vpsmachine=$m"); do
+      v=$(podman inspect -f '{{index .Config.Labels "fyp.vps"}}' "$c" 2>/dev/null)
+      # A disk served through NBD whose agent is gone waits up to 10 minutes
+      # for the next one, and so would its container's removal: let it go.
+      for b in /sys/block/nbd*/backend; do
+        [ -n "$v" ] && [ "$(cat "$b" 2>/dev/null)" = "meshly-vps:$v" ] || continue
+        n=${b#/sys/block/nbd}; n=${n%%/*}
+        [ -x $W/agent ] && $W/agent -release-nbd "$n" >/dev/null 2>&1
+      done
+      podman rm -f -v "$c" >/dev/null 2>&1
+      [ -n "$v" ] && podman network rm "fyp-vpsnet-$v" >/dev/null 2>&1
+    done
+  done
+  # Their disks and the agents' VPS stores are mounted under $W: unmount them
+  # (deepest first) before the files go.
+  for mnt in $(awk -v w="$W/" -v d="$D/" 'index($2, w) == 1 || index($2, d) == 1 {print $2}' /proc/mounts | sort -r); do
+    umount "$mnt" 2>/dev/null || umount -l "$mnt"
+  done
   podman exec cc-pg psql -U cc -d cc -qc 'DROP SCHEMA IF EXISTS dev CASCADE;' >/dev/null 2>&1
-  rm -rf $W
+  rm -rf $W $D
   echo "stopped, and the data is deleted"; exit 0 ;;
 agent)
   [ $# -ge 2 ] || { echo "usage: scripts/dev-up.sh agent NAME [KEY [CPU MEM]]" >&2; exit 1; }
-  mkdir -p $W && go build -o $W/agent ./cmd/agent || exit 1
+  agents_dir && go build -o $W/agent ./cmd/agent || exit 1
   shift; agent "$@"; exit ;;
 esac
 
 PIKO=${PIKO:-$(command -v piko || echo "$R/dist/Meshly/agent/piko")}
 [ -x "$PIKO" ] || { echo "piko v0.10.1 not found: go install github.com/andydunstall/piko@v0.10.1, or set PIKO=" >&2; exit 1; }
 stop
-mkdir -p $W/agents && cp "$PIKO" $W/piko
+agents_dir && cp "$PIKO" $W/piko
 # Apps' secrets are sealed with this key: made once, deleted by reset with the data it sealed.
 [ -s $W/secrets.key ] || head -c 32 /dev/urandom | base64 > $W/secrets.key
 go build -o $W/controlplane ./cmd/controlplane && go build -o $W/agent ./cmd/agent || exit 1
@@ -70,8 +104,10 @@ podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/
 setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.0.0.1:9001 --admin.bind-addr 127.0.0.1:9002 \
   --cluster.gossip.bind-addr 127.0.0.1:9003 --upstream.auth.hmac-secret-key $SECRET \
   --proxy.http.read-timeout 10m --proxy.http.write-timeout 1h --proxy.timeout 1h > $W/piko.log 2>&1 < /dev/null &
+# VPS copies go to a folder, or to S3 with VPS_COPIES=s3://… and its
+# VPS_COPIES_* variables set (docs/operations.md has a local test server).
 DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 VL_URL=http://127.0.0.1:9428 \
-  REGISTRY_URL=http://127.0.0.1:5000 REGISTRY_HOST=127.0.0.1:9080 PIKO_SECRET=$SECRET \
+  REGISTRY_URL=http://127.0.0.1:5000 REGISTRY_HOST=127.0.0.1:9080 PIKO_SECRET=$SECRET VPS_COPIES=${VPS_COPIES:-$W/copies} \
   PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $W/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
   -tunnel-url http://127.0.0.1:9001 -meter-every 20s -app-url 'http://{name}.apps.localhost:9100/' > $W/cp.log 2>&1 < /dev/null &
 sleep 2

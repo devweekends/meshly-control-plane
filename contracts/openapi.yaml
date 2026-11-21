@@ -24,6 +24,7 @@ tags:
   - name: accounts
   - name: deploy
   - name: jobs
+  - name: vps
   - name: provide
   - name: usage
   - name: organization
@@ -80,7 +81,7 @@ paths:
   /api/v1/auth/{provider}/start:
     get:
       tags: [accounts]
-      summary: Open in the browser to sign in with google or github (decision 0023)
+      summary: Open in the browser to sign in with google or github (decision 0028)
       security: []
       parameters:
         - { name: provider, in: path, required: true, schema: { type: string, enum: [google, github] } }
@@ -993,6 +994,225 @@ paths:
         "400": { description: No name }
         "403": { description: Not the platform admin }
 
+  /api/v1/vps:
+    get:
+      tags: [vps]
+      summary: Your VPSs; ?all=1 lets an admin see every one in the cloud
+      parameters:
+        - { $ref: "#/components/parameters/Org" }
+        - { name: all, in: query, schema: { type: string } }
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/VPS" } } } } }
+    post:
+      tags: [vps]
+      summary: Create a VPS in your cloud (decisions 0020, 0021)
+      description: |
+        It waits (status waiting) until a machine of your cloud has room (CPU,
+        memory and disk), and is placed there. With copies on (vps-options
+        copies), it moves only from a machine offline past its move_after_min,
+        or on POST move, restarting from its newest copy; without them it stays.
+        Only DELETE removes it. Left out: image ubuntu-24.04, size medium,
+        disk_gb 10. A VPS needs 512 MB, so small is refused. "new" and "keys"
+        are the dashboard's own pages and can't be names. At most 10 per person.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, description: "1-30 lowercase letters, digits and dashes; its hostname", example: my-box }
+                image: { type: string, description: an id from /api/v1/vps-options, example: ubuntu-24.04 }
+                size: { type: string, enum: [medium, large, custom] }
+                cpu_milli: { type: integer, description: custom only }
+                mem_mb: { type: integer, description: custom only }
+                disk_gb: { type: integer, enum: [10, 20, 40], description: its disk, also its quota }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/vps-options:
+    get:
+      tags: [vps]
+      summary: The systems and sizes a VPS can have
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  images: { type: array, items: { type: object, properties: { id: { type: string }, label: { type: string }, image: { type: string } } } }
+                  sizes: { type: object, additionalProperties: { type: object, properties: { units: { type: integer }, cpu_milli: { type: integer }, mem_mb: { type: integer } } } }
+                  min_mem_mb: { type: integer, example: 512 }
+                  disk_gb: { type: array, items: { type: integer }, example: [10, 20, 40] }
+                  copies: { type: boolean, description: this platform keeps copies of VPS disks }
+                  copy_every_s: { type: integer, description: seconds between copies, example: 60 }
+  /api/v1/vps/{name}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    get:
+      tags: [vps]
+      summary: One VPS, with how to reach it (ssh) and what happened to it (events, newest 30)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [vps]
+      summary: Delete it for good, disk included
+      description: |
+        Its machine erases it; until it says so the VPS is deleting, and if the
+        machine is offline that finishes when it is back. One never placed,
+        lost, or on a machine that left is deleted at once.
+      responses:
+        "200": { description: Deleting or deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/vps/{name}/power:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    post:
+      tags: [vps]
+      summary: Start, stop or reboot it
+      description: |
+        stop gives it 10 s, then stops it; its files stay and it isn't billed
+        while off. reboot needs it on. start on a VPS that failed asks its
+        machine to try again now.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [action], properties: { action: { type: string, enum: [start, stop, reboot] } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/vps/{name}/move:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    post:
+      tags: [vps]
+      summary: Move it to another machine now
+      description: |
+        Needs a copy (copies.seq > 0) and another machine in its cloud with
+        room (409 otherwise, saying so). While its machine is offline it
+        restarts on the best such machine from its newest copy; anything the
+        old machine hadn't sent stays on its disk there until a day after the
+        VPS is saved on the new one (decision 0023). While its machine is
+        online it is a planned move that loses nothing (decision 0024): the
+        old machine stops it and sends a last copy, then it starts on the
+        machine named in `to` (or the best one) from that copy;
+        copies.moving_to says where it is going until then.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to: { type: string, description: "a machine's name, from copies.move_options (planned moves only)" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [vps]
+      summary: Cancel a planned move; it starts again where it is
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/vps/{name}/settings:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    put:
+      tags: [vps]
+      summary: Change how it behaves when its machine goes offline, or its uploads fall behind
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                move_after_min: { type: integer, minimum: 0, maximum: 60, description: "minutes its machine may be offline before it moves; 0: it waits for the machine" }
+                lag_budget: { type: integer, minimum: 0, maximum: 3600, description: "seconds it may fall behind the hub before its disk's writes are slowed (decision 0022); 0: never slowed (30 and 300 are the dashboard's presets)" }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/VPS" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/vps/{name}/terminal:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: cols, in: query, schema: { type: integer, default: 80 } }
+      - { name: rows, in: query, schema: { type: integer, default: 24 } }
+    get:
+      tags: [vps]
+      summary: "WebSocket: a root shell in it, on a terminal (the dashboard's xterm.js)"
+      description: |
+        Session cookie, or the CLI's Bearer token; a browser's Origin must be
+        this server's. Each binary message is one type byte and a payload: 0
+        bytes typed or printed, 1 a resize {"cols":N,"rows":N} (to the server),
+        3 the shell's end {"code":N,"reason":"…"} (from it). Answers 409 before
+        upgrading when it can't be reached (switched off, not running, its
+        machine offline) and 502 when its machine has no tunnel open. Carried
+        over its machine's agent tunnel (contracts/agent-protocol.md). The
+        server pings every 25 s.
+      responses:
+        "101": { description: Switching to the WebSocket }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/vps/{name}/ssh:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    get:
+      tags: [vps]
+      summary: "WebSocket: an SSH connection to it, byte for byte (the ProxyCommand of ccloud ssh)"
+      description: |
+        The SSH server at the far end is its machine's agent, with the VPS's own
+        host key (host_key), letting in the owner's SSH keys; it runs sessions
+        inside the VPS. Shells, commands and sftp (when the VPS has
+        sftp-server); no port forwarding. The same checks and answers as the
+        terminal.
+      responses:
+        "101": { description: Switching to the WebSocket }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/ssh-keys:
+    get:
+      tags: [vps]
+      summary: Your SSH public keys; each logs in to all your VPSs
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/SSHKey" } } } } }
+    post:
+      tags: [vps]
+      summary: Add a public key (ed25519, ECDSA, or RSA of 2048 bits or more)
+      description: |
+        A private key, options in front of the key, or a key added already is
+        refused. name defaults to the key's comment. At most 20. The machines
+        that keep your VPSs get the new list at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [public_key], properties: { name: { type: string }, public_key: { type: string } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SSHKey" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/ssh-keys/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [vps]
+      summary: Remove a key; it stops logging in at once (open sessions stay)
+      responses:
+        "200": { description: Removed }
+        "404": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     cookie: { type: apiKey, in: cookie, name: __Host-meshly_session, description: "Over HTTPS. Over plain HTTP (local development) it is meshly_session, and each scheme reads only its own name." }
@@ -1590,3 +1810,82 @@ components:
         machines: { type: integer }
         deployments: { type: object, additionalProperties: { type: integer } }
         members: { type: integer }
+    VPS:
+      type: object
+      properties:
+        name: { type: string }
+        image: { type: string, example: docker.io/library/ubuntu:24.04 }
+        image_label: { type: string, example: Ubuntu 24.04 LTS }
+        tier: { type: string, enum: [container], description: what runs it (a microVM tier comes next) }
+        size: { type: string }
+        cpu_milli: { type: integer }
+        mem_mb: { type: integer }
+        units: { type: integer }
+        power: { type: string, enum: ["on", "off"], description: what its owner wants }
+        state: { type: string, enum: [waiting, creating, running, stopped, failed, deleting, lost], description: what it is, as its machine last said }
+        status: { type: string, enum: [waiting, creating, running, stopped, failed, deleting, lost, host_offline], description: "state, or host_offline while its machine can't be reached (it waits there, or moves at copies.move_at)" }
+        error: { type: string }
+        machine: { type: string }
+        machine_status: { type: string }
+        owner: { type: string }
+        org_name: { type: string }
+        community: { type: boolean }
+        created: { type: integer }
+        started: { type: integer, description: the first time it ran }
+        updated: { type: integer }
+        seen: { type: integer, description: its machine's last word about it }
+        credits: { type: number, description: spent on it so far }
+        reachable: { type: boolean, description: a terminal or SSH session can open now }
+        host_key: { type: string, description: "its SSH host key, an authorized_keys-style line" }
+        disk_mb: { type: integer, example: 10240 }
+        copies:
+          type: object
+          properties:
+            "on": { type: boolean, description: this platform keeps copies }
+            every_s: { type: integer, description: seconds between copies }
+            seq: { type: integer, description: its newest copy (0 or absent - none yet) }
+            copied_at: { type: integer, description: when the newest copy was last known to match its disk }
+            bytes: { type: integer, description: what its copies take in storage, sealed }
+            move_after_min: { type: integer, description: "minutes its machine may be offline before it moves; 0: it waits" }
+            move_at: { type: integer, description: "its machine is offline: when it moves, unless the machine is back" }
+            mode: { type: string, enum: [log, photos, ""], description: "log: every write goes to the hub within seconds (decision 0022); photos: only copies do" }
+            live: { type: boolean, description: "it runs, and its writes go to the hub within seconds" }
+            logged_at: { type: integer, description: when the hub last got a batch of its writes }
+            lag_ms: { type: integer, description: how long the oldest saved write the hub lacks has waited }
+            backlog_bytes: { type: integer, description: what waits to be sent }
+            upload_bps: { type: integer, description: how fast its machine's uploads have gone }
+            throttled: { type: boolean, description: its writes are slowed to keep within lag_budget }
+            lag_budget: { type: integer, description: "seconds it may fall behind before its disk is slowed (0: never)" }
+            saved_at: { type: integer, description: "when the platform last had everything it saved: its newest copy or batch (decision 0023)" }
+            held: { type: boolean, description: "its machine is offline long enough to move, but no other machine has room: it waits there, losing nothing" }
+            move_to: { type: string, description: "one VPS only, its machine offline: the machine it would restart on now" }
+            newest_on: { type: string, description: "waiting for a machine: the machine that keeps its newest disk (it continues there when that machine is back)" }
+            newest_on_status: { type: string }
+            continues: { type: boolean, description: "being placed on a machine that keeps its newest disk: it continues from it, losing nothing" }
+            moving_to: { type: string, description: "a planned move (decision 0024): the machine it is moving to" }
+            moving_since: { type: integer }
+            move_options:
+              type: array
+              description: "one VPS only, its machine online: where it could move now, best first"
+              items: { type: object, properties: { name: { type: string }, online_pct: { type: integer } } }
+            machine_online_pct: { type: integer, description: "one VPS only: how much of its life its machine has been online" }
+        ssh:
+          type: object
+          description: one VPS only
+          properties:
+            command: { type: string, example: ccloud ssh my-box }
+            config: { type: string, description: a ~/.ssh/config block for plain ssh }
+            known_host: { type: string, description: "a known_hosts line (my-box.meshly KEY)" }
+            keys: { type: integer, description: how many SSH keys its owner has }
+        events:
+          type: array
+          description: one VPS only, newest first
+          items: { type: object, properties: { at: { type: integer }, what: { type: string } } }
+    SSHKey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string, example: ssh-ed25519 }
+        fingerprint: { type: string, example: "SHA256:nt2ifJUltK3oG+8ZeBmlG3AU6mTgbZJvXHCPktzhAB0" }
+        created: { type: integer }

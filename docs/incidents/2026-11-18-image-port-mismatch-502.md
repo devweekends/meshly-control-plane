@@ -21,7 +21,7 @@ A week earlier (2026-11-11) a different gap had the same root: `docker.io/arm64v
 ## Fix
 
 - **On the day, with the user's OK:** the app's port was set to 47300 in the database and its copies were ended. The scheduler started new ones within about 15 s, the tunnel opened, and the app answered (its own 404 at `/`).
-- **In code** ([0021](../decisions/0021-read-images-before-deploying.md)): the control plane reads an image's config from its registry before deploying it. The deploy form fills in the port when the image declares exactly one, and warns while the typed port differs. A deploy with another port is still accepted, but its answer carries a warning that the app's page shows. Images with no amd64 build are refused with a plain message.
+- **In code** ([0026](../decisions/0026-read-images-before-deploying.md)): the control plane reads an image's config from its registry before deploying it. The deploy form fills in the port when the image declares exactly one, and warns while the typed port differs. A deploy with another port is still accepted, but its answer carries a warning that the app's page shows. Images with no amd64 build are refused with a plain message.
 
 ## What we learned
 

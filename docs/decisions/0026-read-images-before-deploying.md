@@ -1,4 +1,4 @@
-# 0021. Read an image's details before deploying it
+# 0026. Read an image's details before deploying it
 
 Status: Accepted · 2026-11-18
 

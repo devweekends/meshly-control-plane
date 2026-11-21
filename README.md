@@ -9,7 +9,7 @@ Consumers deploy a container image and get a public URL (`https://<app>.<apps-do
 
 ### Signing in
 
-People sign up and log in with an email and a password, or with **Continue with Google** or **Continue with GitHub** when the server has those set up ([0023](docs/decisions/0023-sign-in-with-google-and-github.md), [operations](docs/operations.md#sign-in-with-google)). The first time, sign-up asks only which cloud and role, with no password. If a password account already has that email, its password is asked once to join the two; after that the button signs straight in. Signing in with GitHub also connects GitHub for importing repositories. **Account** in the account menu shows the ways someone signs in: they can connect or disconnect Google and GitHub, and set or change a password, which the desktop app and the `ccloud` CLI need. The last way in can't be removed.
+People sign up and log in with an email and a password, or with **Continue with Google** or **Continue with GitHub** when the server has those set up ([0028](docs/decisions/0028-sign-in-with-google-and-github.md), [operations](docs/operations.md#sign-in-with-google)). The first time, sign-up asks only which cloud and role, with no password. If a password account already has that email, its password is asked once to join the two; after that the button signs straight in. Signing in with GitHub also connects GitHub for importing repositories. **Account** in the account menu shows the ways someone signs in: they can connect or disconnect Google and GitHub, and set or change a password, which the desktop app and the `ccloud` CLI need. The last way in can't be removed.
 
 **Docs:** [`docs/README.md`](docs/README.md) has the roadmap, the decisions behind the system and what they cost, what went wrong and why, and how to run the live platform. Every change updates them in the same commit.
 
@@ -21,7 +21,7 @@ People sign up and log in with an email and a password, or with **Continue with 
 4. A member sees their own servers. Everyone deploys, onto all of the organization's servers, and sees their apps, logs, metrics and usage. The admin sees every server (and whose it is), every person (with their servers and apps), every app and everyone's usage; they change roles or remove a person (their apps stop and their servers leave the pool).
 5. Nobody else sees the organization: the platform admin (the first account) is the only one who can look at another cloud (`?org=`).
 
-The platform admin can also pick **Switch to user view** in their account menu. The dashboard then shows what a normal account of their kind sees: their own cloud, no Platform pages and no cloud switcher, with a bar on every page to go back. It changes only the view; the server still treats them as the admin ([0020](docs/decisions/0020-admin-user-view.md)).
+The platform admin can also pick **Switch to user view** in their account menu. The dashboard then shows what a normal account of their kind sees: their own cloud, no Platform pages and no cloud switcher, with a bar on every page to go back. It changes only the view; the server still treats them as the admin ([0025](docs/decisions/0025-admin-user-view.md)).
 
 Words: a **deployment** (workload) is what a consumer asked for; a **copy** (instance) runs on one machine as its **primary** (serving through a Piko tunnel) or **standby** (warm, no tunnel); an app's **size** is small, medium, large or custom CPU and memory, billed in **units** of ¼ core + 256 MB (whichever resource needs more); a **capacity promise** is what a provider shares, through the statuses **promised → provisioned → usable → used → offline**; a **lease** records one copy's use of a machine and, in the community cloud, bills its units by the minute.
 
@@ -49,11 +49,22 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Metrics ingest: VictoriaMetrics, SQLite fallback | `internal/cp/metrics_vm.go`, `internal/cp/metrics.go` |
 | Logs: each copy's latest lines (Postgres, the live view), every line (VictoriaLogs, the searchable history) | `internal/cp/logs.go` |
 | Custom domains: an app's own names (`shop.example.com`), proven with a TXT record and one owner each, served over HTTPS with Let's Encrypt certificates (for verified names only) and passed to Piko with `x-piko-endpoint` | `internal/cp/domains.go`, `internal/cp/domains_serve.go` |
+| VPSs: placement, moving when a machine is gone, SSH keys, power, billing | `internal/cp/vps.go` |
+| VPS copies: accepting them in order (fencing), restore maps, checkpoints, cleanup | `internal/cp/vpscopies.go` |
+| Disk images, the XFS reflink store, photos, changed blocks, sealed packs | `internal/vpsdisk/` |
+| Where copies are kept: a folder or S3 (SigV4) | `internal/objstore/` |
+| The agents' own tunnels (WebSocket + yamux) and the VPS terminal and SSH relays | `internal/cp/tunnel.go`, `internal/tunnel/` |
+| Agent: VPS containers, their disks, terminals and the SSH server into them | `internal/agent/vps.go`, `internal/agent/sessions.go` |
+| Agent: sending copies and restoring them | `internal/agent/copies.go` |
+| Agent: VPS disks served through NBD, their write logs, sending batches | `internal/agent/diskserver.go`, `internal/agent/logship.go` |
+| The NBD server and netlink device setup | `internal/nbd/` |
+| A disk's write log, merged batches, sealing | `internal/wlog/` |
+| The hub's side of the write log | `internal/cp/vpslog.go` |
 | Database: PostgreSQL 16 | `internal/cp/store.go`, `internal/cp/db.go` |
 | Dashboard API and the embedded dashboard | `internal/cp/web.go`, built from `web/` into `internal/cp/ui` |
 | Agent: enroll, host report, owner guard, sync, reconcile, Podman (`--env-file`), tunnels (Piko's Go library), local API | `internal/agent/` |
 | Desktop app for Windows laptops (WebView2) | `cmd/meshly-desktop` |
-| CLI for Linux servers (`ccloud join` installs the agent as a systemd service) | `cmd/ccloud` |
+| CLI for Linux servers (`ccloud join` installs the agent as a systemd service), and `ccloud ssh` into a VPS from any computer | `cmd/ccloud` |
 | Admin-token CLI | `cmd/fyp` |
 
 ## Reliability modes
@@ -104,7 +115,7 @@ Measured locally (two agents, a request every 100 ms): the switch took about 6 s
 
 ## Images are read before they run
 
-Every machine and the builder are x86 (`linux/amd64`). Before an image is deployed, a job's image is set, or Redeploy moves an app to a new build, the control plane reads the image's manifest and config from its registry, never its layers ([0021](docs/decisions/0021-read-images-before-deploying.md)):
+Every machine and the builder are x86 (`linux/amd64`). Before an image is deployed, a job's image is set, or Redeploy moves an app to a new build, the control plane reads the image's manifest and config from its registry, never its layers ([0026](docs/decisions/0026-read-images-before-deploying.md)):
 
 - **CPU type.** An image with no `linux/amd64` build is refused with a plain message, such as "This image is built only for ARM (arm64). Our machines are x86 (amd64), so it can't run here." Redeploy refuses such a build too, and the app keeps the one it runs.
 - **Port.** The deploy form asks `GET /api/v1/images/inspect?image=…` as the image is typed. When the image declares exactly one TCP port, the form fills it in, and it warns while the port typed isn't one the image declares. At deploy, another port is still used (its owner may know better), and the answer carries a warning that the app's page shows. An image app gets no `PORT` variable: its traffic goes to the port given, and if nothing answers there, no tunnel opens and visitors get 502 Bad Gateway ([2026-11-18](docs/incidents/2026-11-18-image-port-mismatch-502.md)).
@@ -130,6 +141,20 @@ Deploy takes a public GitHub repository instead of an image (`source: {repo, bra
 - **Credentials:** a build's only one is its registry token (an HMAC of the build, only its hash stored), good for its own app's repository and only while it runs. Machines pull with their own machine token.
 - **Redeploy** builds the branch's newest commit and rolls it out like a new image; a failed build leaves the app on the one it runs. Any finished build can be deployed again (`POST /api/v1/deployments/{name}/builds/{build}/deploy`).
 
+## VPS
+
+A VPS is a Linux machine with root (Ubuntu 24.04 or Debian 12, medium or larger), on one of the pool's machines: the community's, or an organization's own servers for its people ([0020](docs/decisions/0020-vps-first-version.md)). The dashboard's **VPS** pages create, start, stop, reboot and delete them, and open a terminal in the page; **SSH keys** holds the public keys that log in.
+
+- **Its disk** is an ext4 image of 10, 20 or 40 GB (chosen at create; also its quota), kept in an XFS store on its machine that can clone files instantly (a `vps-store.xfs` file the agent makes when its folder isn't on XFS; needs `xfsprogs`).
+- **Copies** ([0021](docs/decisions/0021-vps-copies.md)), when the control plane has `VPS_COPIES`: every minute its machine freezes the disk for a moment, clones it, and sends the blocks that changed, sealed with the VPS's own key, to a folder or an S3 bucket. The control plane accepts a copy only from the machine that holds the VPS now, built on the newest copy. If its machine is offline for more than 5 minutes (the owner can choose to wait instead, or press **Move now**), the VPS restarts on another machine from its newest copy, losing at most about a minute of changes; the old machine's disk is kept stopped for 7 days, then removed.
+- **The write log** ([0022](docs/decisions/0022-vps-write-log.md)): where the machine has NBD (WSL2 does), the agent serves the VPS's disk itself (`/dev/nbdX`), logs every write, and every 2 seconds sends what the last completed flush covered, merged and sealed, so a move loses only the last few seconds. Photos then go every 15 minutes, and are the one fallback when the log can't go on (over its ceiling, damaged, or after a restart without a clean stop). When the machine's upload can't keep up, the VPS's disk can be slowed to stay within its lag budget (30 s, 5 minutes by default, or never). An agent restart doesn't touch running VPSs: the kernel holds their disks' I/O until the new agent takes them over. The dashboard shows *Live* or how far behind each VPS is.
+- **Without copies** a VPS stays where it starts: while its machine is offline it shows *host offline* and waits, unbilled; a machine that leaves the platform for good takes its VPSs with it (*lost*) ([0020](docs/decisions/0020-vps-first-version.md)).
+- **What runs it:** a Podman system container (`fyp-vps-<id>`) with the same CPU, memory and priority limits as apps, a network of its own, and its own user namespace where the host allows it. Its files survive stop, start, reboot and agent restarts. A microVM tier for machines with KVM comes next (the host report already says `kvm`).
+- **The way in:** each agent keeps one WebSocket to the control plane (`/agent/v1/tunnel`, yamux), and the control plane opens a stream per session: the dashboard's terminal (`/api/v1/vps/{name}/terminal`, xterm.js) and `ccloud ssh` (`/api/v1/vps/{name}/ssh`). Piko is not used for these: its tunnels are renewed every few minutes, which would cut every SSH session.
+- **SSH:** `ccloud login --server URL --email you@…` once (on Linux, macOS or Windows; the VPS page links each build), then `ccloud ssh NAME [COMMAND]`, or `ccloud ssh config NAME >> ~/.ssh/config` and plain `ssh NAME.meshly` (scp, sftp and VS Code's Remote-SSH too). ssh goes through the control plane over HTTPS as a `ProxyCommand`, so it works through Cloudflare. The SSH server is the agent, with the VPS's own host key (ccloud pins it), letting in the owner's keys; sessions run inside the VPS with `podman exec`. No port forwarding.
+- **Billing:** per minute while it runs, like a primary copy; nothing while it is stopped.
+- **Honest limits:** on a community machine its owner can look inside a running VPS (the dashboard asks people to confirm they understand). Copies are sealed in storage, not on the machine it runs on. Outgoing traffic leaves from the machine's address with no extra limits. `nproc` and `free` inside show the whole machine; the limits still apply.
+
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
 Test databases:
@@ -151,7 +176,7 @@ bash scripts/dev-up.sh down                    # stop; `reset` also deletes the 
 
 Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs, and skip those tests when they are not running. The dashboard: `cd web && npm install && npm run build` (or `npm run dev` against a running control plane).
 
-Before any npm command in `web/`, run the worm guard: `bash scripts/ci-guard.sh`. This repository was hit twice by a worm that hid code in `.vscode/`, npm scripts and build configs ([incident](docs/incidents/2026-10-21-repository-malware.md)); the guard fails on those signs, and on lock-file packages from outside the npm registry or with new install scripts.
+Before any npm command in `web/`, run the worm guard: `bash scripts/ci-guard.sh` (in WSL or Linux: it needs a real `python3`, and refuses to run without one). This repository was hit twice by a worm that hid code in `.vscode/`, npm scripts and build configs ([incident](docs/incidents/2026-10-21-repository-malware.md)); the guard fails on those signs, and on lock-file packages from outside the npm registry or with new install scripts.
 
 CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `dev` and `main`: the worm guard, then the dashboard's install (without install scripts), type check and build, which warns if the committed `internal/cp/ui` is not the build of `web/`; and `gofmt`, `go vet`, `go test -race` with Postgres, VictoriaMetrics and VictoriaLogs, and builds of the control plane, agent and CLI for Linux and the desktop app for Windows.
 
@@ -176,7 +201,7 @@ The live platform's services, update steps and recovery are in [`docs/operations
 ## Sharing a Windows laptop (Meshly.exe)
 
 - The agent runs inside WSL (Ubuntu). **Share this laptop** runs `agent/install-agent.sh` from the folder next to Meshly.exe. It installs Podman and the agent, and joins with a one-time key for the signed-in person. **Start sharing** runs the `start-agent.sh` next to Meshly.exe when it is there, and the installed one otherwise.
-- **Meshly keeps Ubuntu running while the agent runs.** Windows stops a distro a few seconds after the last `wsl.exe` command ends, even with programs running in it when systemd is on. While the agent answers on `127.0.0.1:7070`, Meshly.exe holds one hidden `wsl.exe` that only sleeps, under `flock` on `/run/meshly-awake.lock`, so there's one per distro however often Meshly is opened. It isn't tied to the window: closing Meshly doesn't stop sharing (**Pause sharing** does). It ends when Ubuntu stops. After Windows restarts, open Meshly and press **Start sharing**. See [decision 0022](docs/decisions/0022-keep-wsl-awake.md).
+- **Meshly keeps Ubuntu running while the agent runs.** Windows stops a distro a few seconds after the last `wsl.exe` command ends, even with programs running in it when systemd is on. While the agent answers on `127.0.0.1:7070`, Meshly.exe holds one hidden `wsl.exe` that only sleeps, under `flock` on `/run/meshly-awake.lock`, so there's one per distro however often Meshly is opened. It isn't tied to the window: closing Meshly doesn't stop sharing (**Pause sharing** does). It ends when Ubuntu stops. After Windows restarts, open Meshly and press **Start sharing**. See [decision 0027](docs/decisions/0027-keep-wsl-awake.md).
 - `start-agent.sh` counts only a process running `/opt/meshly/agent` as running, since a PID file can outlive Ubuntu. It refuses to start while another program holds `127.0.0.1:7070`, and names it. For an older `ccloud-agent` service, it prints the command that turns it off. `stop-agent.sh` waits until the agent has finished leaving, up to a minute, before the installer or a change of addresses starts it again. See [the incident](docs/incidents/2026-11-18-laptop-could-not-share.md).
 
 ## On purpose, for now

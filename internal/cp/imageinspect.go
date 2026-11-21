@@ -29,7 +29,7 @@ import (
 // never are. A multi-platform index is followed to its linux/amd64 build. What
 // is read at a digest never changes, so it is kept by digest: Docker Hub counts
 // manifest GETs as pulls, and the same image is read once however many people
-// deploy it (docs/decisions/0021-read-images-before-deploying.md).
+// deploy it (docs/decisions/0026-read-images-before-deploying.md).
 //
 // The answer is advice, except for one thing: an image with no linux/amd64
 // build is refused, since it cannot start anywhere. A registry that can't be

@@ -19,7 +19,7 @@ The October brief, item by item:
 | 3. Templates | Not started (step 26) |
 | 4. Update and rollback | Partly. Redeploy rolls out one copy at a time and rolls back by itself; a source app can go back to an older build; variables and secrets can be changed while it runs. The command, port and size cannot be changed after deploy (step 12) |
 | 5. Health checks | Partly. A tunnel opens only once the app accepts connections. There is no HTTP health path (step 18) |
-| 6. Terminal access | Not started (step 24) |
+| 6. Terminal access | **Built for VPSs 2026-11-15** ([0020](decisions/0020-vps-first-version.md)): a terminal in the dashboard and `ccloud ssh`, over the agent's own tunnel. Not yet into apps' containers (step 24) |
 | 7. Custom domains | Not started (step 17) |
 | 8. Cron jobs | **Built 2026-11-12**: jobs in the dashboard and API, cron schedules with a time zone, retries, a time limit, an overlap rule and an on/off switch, run history with output, billing per run-minute (step 19) |
 
@@ -41,7 +41,7 @@ Agreed on 2026-11-09. This order comes first. The phases below stay the full lis
 
 The GitHub App was made public on 2026-11-21, so strangers can connect private repositories before the Phase 0 fixes are done.
 
-**Logging in with Google or GitHub: built 2026-11-21** ([0023](decisions/0023-sign-in-with-google-and-github.md)), live once the server has the Google client and the App's email permission ([operations](operations.md#sign-in-with-google)). Sign-up still doesn't prove an email address, so a provider joins an account made with a password only once that password is given; that stops someone who registered a Gmail address with their own password from sharing the account of the person who later signs in with Google. Email codes would remove that extra step and are still worth adding, with a password reset.
+**Logging in with Google or GitHub: built 2026-11-21** ([0028](decisions/0028-sign-in-with-google-and-github.md)), live once the server has the Google client and the App's email permission ([operations](operations.md#sign-in-with-google)). Sign-up still doesn't prove an email address, so a provider joins an account made with a password only once that password is given; that stops someone who registered a Gmail address with their own password from sharing the account of the person who later signs in with Google. Email codes would remove that extra step and are still worth adding, with a password reset.
 
 ## Phase 0: Safe for strangers
 
@@ -60,7 +60,7 @@ These protect the people already on the platform. The first group was verified o
 | No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys |
 | `/v1/*` is public behind one fixed token | Close it |
 | Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
-| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08 | One isolated network per customer |
+| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |
 
 Found since:
 
@@ -188,15 +188,22 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **23. Buckets,** reached through the `/egress` proxy, so an app's uploads survive moves.
 
-**24. Terminal access,** in the browser and through `ccloud ssh`, carried over the agent's outgoing connection.
+**24. Terminal access,** in the browser and through `ccloud ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`); the same streams can carry a shell into an app's container.
 
-**25. VPS** ([0017](decisions/0017-vps.md)). A shell tier in containers, and a full tier in microVMs on machines with KVM, with snapshots.
+**25. VPS** ([0017](decisions/0017-vps.md), [0020](decisions/0020-vps-first-version.md), [0021](decisions/0021-vps-copies.md), [0022](decisions/0022-vps-write-log.md)). **First version built 2026-11-15:** a system container placed once and kept on its machine, SSH keys, start, stop, reboot, delete, billing, the dashboard's VPS pages. **Copies built 2026-11-16:** each VPS has its own ext4 disk image (10/20/40 GB, which is also its quota) in an XFS reflink store; every minute its machine sends the changed blocks, sealed, to `VPS_COPIES` (a folder or S3); the control plane applies them in order with generation fencing in Postgres; a VPS whose machine is offline past its `move_after_min` (or on **Move now**) restarts elsewhere from its newest copy. **Write log built 2026-11-19** ([0022](decisions/0022-vps-write-log.md)): VPS disks served through NBD by the agent, every write logged and sent to the hub within seconds (Fast mode), photos every 15 minutes and as the one fallback, the disk slowed when its upload falls behind its budget, lag on the dashboard. Next, in order:
+1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`ccloud join`, the desktop app's WSL image), the nginx upload rule.
+2. Measure real flush and write rates and round trips from several ISPs (the research's step 0).
+3. The hub's group commit: all VPSs' batches as one object every 1-2 s, before the fleet passes a few hundred VPSs.
+4. Safe mode (fsync waits for the hub) with a hub in Mumbai, for machines under 100 ms from it, with an install pause.
+5. The microVM tier (Cloud Hypervisor, the Ubuntu cloud image, cloud-init) on machines that report `kvm`; its write log behind vhost-user-blk.
+6. Outgoing limits (port 25, the host's own network), and an exit for flagged VPSs.
+7. Machines without NBD: idle VPSs copied less often (ext4's freeze rewrites its superblock, so every interval sends a tiny pack).
 
 **26. Compose import and templates.** Both produce plans. Compose translates only the allowed fields and never runs the user's file as it is: `privileged`, `network_mode: host` and host folders would break out of our limits.
 
-**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Until then every machine and the builder are x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0021](decisions/0021-read-images-before-deploying.md)). With Arm machines, the scheduler would place each copy by the platforms its image is built for, which the control plane already reads.
+**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Until then every machine and the builder are x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0026](decisions/0026-read-images-before-deploying.md)). With Arm machines, the scheduler would place each copy by the platforms its image is built for, which the control plane already reads.
 
-**Later, for laptop owners:** Meshly starts at Windows sign-in, so a shared laptop shares again after a restart without opening the app ([0022](decisions/0022-keep-wsl-awake.md) keeps Ubuntu running only once Meshly has been opened).
+**Later, for laptop owners:** Meshly starts at Windows sign-in, so a shared laptop shares again after a restart without opening the app ([0027](decisions/0027-keep-wsl-awake.md) keeps Ubuntu running only once Meshly has been opened).
 
 ## Limits we can't engineer away
 

@@ -21,7 +21,7 @@ import (
 	"unicode/utf8"
 )
 
-// Signing in with Google or GitHub (decision 0023).
+// Signing in with Google or GitHub (decision 0028).
 //
 //	button ─► /api/v1/auth/{provider}/start ─► the provider asks them ─► callback
 //	  ├ a Meshly account signs in with it already      ─► signed in

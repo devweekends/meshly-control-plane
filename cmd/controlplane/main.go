@@ -65,6 +65,14 @@ func main() {
 	flag.StringVar(&c.ACMEEmail, "acme-email", envOr("ACME_EMAIL", ""), "optional contact address for the ACME account (env ACME_EMAIL)")
 	flag.StringVar(&c.DomainsResolver, "domains-resolver", envOr("DOMAINS_RESOLVER", ""), "a DNS server, host:port, for the custom-domain checks (env DOMAINS_RESOLVER; empty = the system's)")
 	flag.DurationVar(&c.Drain, "drain", 10*time.Second, "when the control plane stops (SIGTERM, Ctrl-C), how long requests in flight may take to finish")
+	// VPS copies (decision 0021): where they are kept. The keys come from the
+	// environment only, never the command line.
+	flag.StringVar(&c.Copies.URL, "vps-copies", envOr("VPS_COPIES", ""), "where VPS copies are kept: an absolute folder, or s3://bucket/prefix (env VPS_COPIES; empty = no copies, a VPS can't outlive its machine)")
+	flag.StringVar(&c.Copies.Endpoint, "vps-copies-endpoint", envOr("VPS_COPIES_ENDPOINT", ""), "S3 only: the endpoint, e.g. https://s3.ap-southeast-2.amazonaws.com or R2's (env VPS_COPIES_ENDPOINT; empty = AWS's for the region)")
+	flag.StringVar(&c.Copies.Region, "vps-copies-region", envOr("VPS_COPIES_REGION", "us-east-1"), "S3 only: the region; R2 takes auto (env VPS_COPIES_REGION)")
+	flag.BoolVar(&c.Copies.PathStyle, "vps-copies-path-style", os.Getenv("VPS_COPIES_PATH_STYLE") != "", "S3 only: https://endpoint/bucket/key addresses (env VPS_COPIES_PATH_STYLE)")
+	c.Copies.AccessKey, c.Copies.SecretKey = os.Getenv("VPS_COPIES_ACCESS_KEY"), os.Getenv("VPS_COPIES_SECRET_KEY")
+	flag.DurationVar(&c.CopyEvery, "vps-copy-every", time.Minute, "how often a machine sends what changed on its VPSs' disks")
 	flag.Parse()
 	if c.PikoSecret == "" {
 		log.Fatal("-piko-secret is required")

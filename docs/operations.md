@@ -66,13 +66,13 @@ sudo journalctl -u meshly-cp -n 50 --no-pager | grep -i "github"
 
 The private key can make tokens for every installation, so it needs the same care as `SECRETS_KEY`. The App was made public on 2026-11-21, so anyone can connect, before the [Phase 0](roadmap.md#phase-0-safe-for-strangers) fixes are done.
 
-The same App signs people in with GitHub ([0023](decisions/0023-sign-in-with-google-and-github.md)), through the same callback. For that it needs one more permission: in the App's settings, **Permissions & events > Account permissions > Email addresses: Read-only**, then **Save**. GitHub asks each person to accept it the next time they authorize. Without it, only people with a public email on their GitHub profile can sign in with GitHub; the rest see "We did not get a verified email address".
+The same App signs people in with GitHub ([0028](decisions/0028-sign-in-with-google-and-github.md)), through the same callback. For that it needs one more permission: in the App's settings, **Permissions & events > Account permissions > Email addresses: Read-only**, then **Save**. GitHub asks each person to accept it the next time they authorize. Without it, only people with a public email on their GitHub profile can sign in with GitHub; the rest see "We did not get a verified email address".
 
 nginx allows request bodies of 2 MB on the dashboard's address, and the control plane reads webhooks up to that size. Deploy on push will need more for very large pushes.
 
 ## Sign in with Google
 
-This adds "Continue with Google" to the log-in and sign-up pages ([0023](decisions/0023-sign-in-with-google-and-github.md)). Without it the button is hidden and nothing else changes. It takes two values from an OAuth client in Google Cloud.
+This adds "Continue with Google" to the log-in and sign-up pages ([0028](decisions/0028-sign-in-with-google-and-github.md)). Without it the button is hidden and nothing else changes. It takes two values from an OAuth client in Google Cloud.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), pick or create a project for Meshly.
 2. Open **Google Auth Platform**. Under **Branding**, set the app name (Meshly), a support email and a developer contact email. Under **Audience**, choose **External**.
@@ -112,7 +112,66 @@ Sign-ins under way use a key made from `PIKO_SECRET`. Changing that secret only 
 
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 
+## Automatic deploys
+
+Off until someone with `sudo` on the main server sets them up. Then every push to `dev` that passes CI goes live within a few minutes, and nobody builds or uploads anything.
+
+How it works:
+
+1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, with their checksums and the commit, and keeps them for a day as the artifact `meshly-release` (about 30 MB).
+2. On the main server, a timer runs [`meshly-deploy`](../scripts/ops/meshly-deploy.sh) every minute. It asks GitHub for the tip of `dev` and CI's newest run on it, and deploys only when that run passed, is for the tip, and the tip isn't live yet.
+3. It checks the download against GitHub's digest and the files against their checksums. It dumps the database to `/var/backups/meshly` (the last 5 are kept), keeps the live control plane and downloads as `controlplane.prev` and `download.prev`, installs the new control plane and restarts `meshly-cp`.
+4. If the new control plane doesn't answer `/login` within 30 seconds, or systemd has to restart it in the 5 seconds after, the old one goes back and that commit is never deployed by itself again. Otherwise the new downloads go in too.
+
+GitHub holds nothing that reaches the server: the server fetches, with a read-only token. So the security group needs no change, and nobody with write access to the repository can take the server through a workflow. Whoever can push to `dev` still decides what goes live, as with a deploy by hand from `dev`.
+
+### Set it up
+
+1. **A token,** made by the repository's owner (only the owner can make a fine-grained token for this repository): GitHub > Settings > Developer settings > Fine-grained tokens. Repository access: only `meshly-atrium-mvp`. Permissions: **Actions: read** and **Contents: read**, nothing else. Deploys stop when it expires, so note the date.
+2. Upload `scripts/ops/cd-setup.sh` and `scripts/ops/meshly-deploy.sh` to `~/cc-upload` on the main server, then:
+
+   ```bash
+   cd ~/cc-upload && sudo bash cd-setup.sh
+   ```
+
+   It asks for the token without showing it, writes `/etc/meshly/deploy.env` (root only), installs `/opt/meshly/bin/meshly-deploy` with its timer, links it into a folder sudo searches so `sudo meshly-deploy` works (`/usr/local/sbin` on Amazon Linux 2023; sudo doesn't look in `/opt/meshly/bin`), and starts **paused**. Run it again to update `meshly-deploy`; it keeps the token and what is live.
+3. Check that the newest bundle can be fetched and checked, without installing it:
+
+   ```bash
+   sudo meshly-deploy check --dry-run
+   ```
+
+4. Turn deploys on. The newest tested commit on `dev` goes live within a minute:
+
+   ```bash
+   sudo meshly-deploy resume
+   ```
+
+### Day to day
+
+| Command | What it does |
+|---|---|
+| `sudo meshly-deploy status` | What is live, what a rollback would put back, whether deploys are paused, what the last check found, the last 5 events |
+| `journalctl -u meshly-deploy` | Each deploy and each finding, said once |
+| `sudo meshly-deploy pause` / `resume` | Stop and start automatic deploys, e.g. during an incident or for a deploy by hand |
+| `sudo meshly-deploy rollback` | Put back the control plane and downloads from before the last deploy. That commit isn't deployed again; the next commit on `dev` is |
+| `sudo meshly-deploy check` | Look now instead of waiting for the timer |
+
+`status` lists the commits that failed to start or were rolled back. To let one deploy again: `sudo rm /var/lib/meshly-deploy/skip/<full commit>`.
+
+**If the earlier control plane doesn't start either,** the deploy probably changed the tables in a way it can't read (a dropped column, say). Restore the dump taken before that deploy, then start the earlier binary:
+
+```bash
+sudo meshly-deploy pause
+sudo systemctl stop meshly-cp
+sudo cat /var/backups/meshly/before-<commit>-<time>.dump | sudo -u postgres pg_restore --clean --if-exists -d cc
+sudo install -m 755 /opt/meshly/bin/controlplane.prev /opt/meshly/bin/controlplane
+sudo systemctl start meshly-cp
+```
+
 ## Update the control plane and downloads
+
+With [automatic deploys](#automatic-deploys) on, this is only for a build that isn't on `dev`. Run `sudo meshly-deploy pause` first, or the next commit on `dev` replaces it.
 
 Build in WSL from a clean `dev`. If the dashboard changed, run `npm run build` in `web/` first and commit `internal/cp/ui`.
 
@@ -123,7 +182,7 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, `dist/download/ccloud-linux-amd64`, `dist/download/agent-linux-amd64` and `scripts/ops/update.sh`.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, and ccloud for Linux, macOS and Windows: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
 Then, on the main server:
 
@@ -143,6 +202,67 @@ The old one stays next to it as `Meshly.zip.old-<time>`. Cloudflare checks the f
 
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 
+**Before the first control plane with VPSs** (2026-11-15, [0020](decisions/0020-vps-first-version.md)): nginx must pass WebSocket upgrades to the control plane for the agents' tunnels (`/agent/v1/tunnel`) and for VPS sessions (`/api/v1/vps/{name}/terminal`, `/api/v1/vps/{name}/ssh`), with timeouts long enough for a session. In the dashboard's `server` block of `conf.d/meshlycloud.conf`, ahead of the catch-all `location /`:
+
+```nginx
+# The agents' own tunnels and VPS sessions: WebSockets to the control plane,
+# kept open as long as a session lasts (both ends ping every 20-25 s).
+location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    proxy_buffering off;
+}
+```
+
+`sudo nginx -t && sudo systemctl reload nginx`. Without it the dashboard's terminal says it can't connect and `ccloud ssh` gets a 400, but nothing else breaks. Cloudflare passes WebSockets on its Free plan. Not yet tried on the live server.
+
+**Before turning on VPS copies** (2026-11-16, [0021](decisions/0021-vps-copies.md)). Copies are off until the control plane has `VPS_COPIES`; VPSs then stay on their machines as in 0020. To turn them on:
+
+1. **A bucket** in an S3-compatible store (AWS S3 in the region nearest the providers, or Cloudflare R2, Backblaze B2, Wasabi), private, with versioning off. A key that may only `GetObject`, `PutObject` and `DeleteObject` under the prefix. Packs are sealed by the agents before they leave, so the store never sees a disk's contents.
+2. **In `meshly.env`** (typed in, never pasted into chat or a file in the repository):
+
+   ```bash
+   sudo bash -c 'read -rp "Bucket/prefix: " b; read -rp "Endpoint (empty for AWS): " e; read -rp "Region: " r; read -rp "Access key: " a; read -rsp "Secret key: " s; echo; { echo "VPS_COPIES=s3://$b"; [ -n "$e" ] && echo "VPS_COPIES_ENDPOINT=$e"; echo "VPS_COPIES_REGION=$r"; echo "VPS_COPIES_ACCESS_KEY=$a"; echo "VPS_COPIES_SECRET_KEY=$s"; } >> /etc/meshly/meshly.env'
+   ```
+
+   `VPS_COPIES_PATH_STYLE=1` for stores that need path-style URLs (MinIO, versitygw, some others); R2 takes region `auto`. `SECRETS_KEY` must be set too: it seals each VPS's copy key, and without it copies stay off. When it starts, the control plane logs `VPS copies are kept in …`, or why they are off.
+3. **nginx** must let the agents send packs and write-log batches of up to 48 MB (its default is 1 MB), in the same `server` block:
+
+   ```nginx
+   # VPS copies and write logs: sealed packs of a VPS's changed disk blocks,
+   # and batches of its writes (decisions 0021, 0022), from the agents.
+   location ~ ^/agent/v1/vps/[A-Za-z0-9-]+/(packs/|log$) {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       client_max_body_size 48m;
+       proxy_request_buffering off;
+       proxy_read_timeout 10m;
+       proxy_send_timeout 10m;
+   }
+   ```
+
+   Cloudflare's Free plan takes bodies up to 100 MB.
+4. **Providers need xfsprogs** (`apt install xfsprogs` / `dnf install xfsprogs`) for their VPS disk store; a machine without it reports `vps_store_error` and gets no VPSs. The agent makes `vps-store.xfs` (sparse, `-vps-store-gb`, default 200) in its state folder when that folder isn't on XFS.
+
+5. **The write log** ([0022](decisions/0022-vps-write-log.md)) needs nothing on the server beyond 3. On providers the agent serves VPS disks through NBD where it can (root and the `nbd` module, which it loads; WSL2's kernel has it); `-vps-write-log=false` keeps the photos-only way. Its log says `VPS disks are served through NBD` or why not.
+
+What it costs: with the write log, one PUT per batch (at most one every 2 s per VPS while it writes) and a copy every 15 minutes; photos only, about one PUT per VPS per minute (an idle VPS still sends a tiny pack, see 0021). Plus the stored bytes, about the used part of each disk. At 1,000 busy VPSs, batches as separate objects cost about $6,500 a month: before the fleet grows past a few hundred, the hub must write all VPSs' batches as one object every 1-2 s (0022).
+
+An agent restart or upgrade doesn't touch running VPSs: the kernel holds their disks' I/O for up to 10 minutes and the new agent takes the devices over. To see them: `cat /sys/block/nbd*/backend`. A machine rebooted without stopping its VPSs sends each VPS's disk as a photo before its log goes on.
+
+6. **Moving** ([0023](decisions/0023-vps-stays-put-newest-disk-wins.md)). A VPS whose machine is offline past its `move_after_min` moves only when another machine has room; otherwise it stays, and its activity says `no other machine has room: it waits for …`. A machine that keeps a VPS's older disk can take it back only with an agent from 2026-11-20 or later (`vps_set_aside` in its host report): upgrade providers' agents so VPSs can come back to them. On a provider, set-aside disks are folders `<id>.old-g<gen>-<unix>` in the store (`vps-store/`), deleted after a day, or sooner, oldest first, when the store has less than 5 GB free; `owner.json` in a VPS's folder says which placement its disk belongs to. A leftover (the disk of a VPS that moved away) goes a day after the VPS is saved on its new machine.
+
+To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
+
 **Roll back by hand:**
 
 ```bash
@@ -159,6 +279,8 @@ sudo systemctl restart ccloud-agent
 
 **This moves the machine's apps** until the [open incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md) is fixed: the restart counts as leaving the pool, and any files the app wrote are lost with the container.
 
+VPSs on the machine keep running through an agent restart (checked on the local stack: the container's uptime didn't change); open terminal and SSH sessions end, and people reconnect. A VPS is removed only when its owner deletes it. To see them: `podman ps -a --filter label=fyp.vps`.
+
 ## Set up from scratch
 
 The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to `~/cc-upload`, then run it with `sudo`. They are safe to run again.
@@ -170,6 +292,7 @@ The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to 
 | `piko-timeouts.sh` | Piko's request timeouts ([why](decisions/0011-piko-timeouts.md)) |
 | `builder-setup.sh` (with `origin.pem`, `agent-linux-amd64`, `join-builder.sh`) | Prepares the builder: private route to the registry, certificate trust, agent |
 | `join-builder.sh` | Joins the builder with a key from Admin > Builders. Reads the key without showing it |
+| `cd-setup.sh` (with `meshly-deploy.sh`) | [Automatic deploys](#automatic-deploys): `meshly-deploy`, its timer, and the GitHub token |
 
 The builder also needs Docker, Railpack and a `buildkit` container; `ccloud join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
 
@@ -220,7 +343,7 @@ Join with `ccloud join`, then add `-reserve-mem 200` to the agent's service: the
 | Certificates in `/etc/nginx/meshlycloud/` and `/etc/letsencrypt` | HTTPS down until replaced |
 | VictoriaMetrics and VictoriaLogs data | History only |
 
-**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change.
+**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change. Automatic deploys dump the database before each deploy, but those dumps sit on the same disk, so they don't protect against losing the server.
 
 ## Local development
 

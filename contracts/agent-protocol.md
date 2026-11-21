@@ -4,8 +4,9 @@ How an agent (on a provider's laptop or an organization's server) talks to the
 control plane. The Go types are in `internal/proto/proto.go`; this file is the
 contract both sides keep.
 
-The agent only ever dials out: one HTTPS long poll to the control plane, and one
-WebSocket per app to Piko's upstream port.
+The agent only ever dials out: one HTTPS long poll to the control plane, one
+WebSocket per app to Piko's upstream port, and, while the machine keeps a VPS,
+one WebSocket to the control plane for sessions into it (its own tunnel, below).
 
 ## Join: `POST /agent/v1/enroll`
 
@@ -62,7 +63,22 @@ Request (`SyncRequest`):
   the copy has been healthy for 10 minutes. A copy the agent gave up on is reported `failed`
   with `error` "unhealthy: … (after 3 restarts)".
 - `host`: free CPU and memory after the owner's reserve, busy %, totals,
-  `hw_cpu_milli`/`hw_mem_mb`, and on Windows the whole computer's numbers.
+  `hw_cpu_milli`/`hw_mem_mb`, `kvm` (`/dev/kvm` opens: the machine could run
+  a VPS as a microVM; asked once per agent start), `vps_store` (the machine
+  has a VPS disk store that can clone, see VPSs below), `vps_room_mb` (what is
+  left in it), `vps_store_error` (why there is none, e.g. no `mkfs.xfs`),
+  `vps_set_aside` (the agent checks whose a VPS disk it finds is and sets an
+  older placement's aside, [decision 0023](../docs/decisions/0023-vps-stays-put-newest-disk-wins.md):
+  only then may a VPS come back to a machine that keeps an older disk of it),
+  and on Windows the whole computer's numbers. A machine without `vps_store`
+  is given no VPSs.
+- `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
+  answer's `vps` and `vps_remove`, state one of creating, running, stopped,
+  failed, removed (removed: listed in `vps_remove` and gone, disk included).
+  `drained`, `drained_seq`: see `drain` in the answer's `vps`.
+  `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
+  report about another generation is ignored, except removed. Nothing is
+  reported until the agent has listed its VPS containers once.
 - `offer_cpu_milli`, `offer_mem_mb`: the owner's current offer.
 - `runtime_error`: set after 3 failed checks of Podman (about 9 s): the machine
   becomes unhealthy and its apps move.
@@ -97,6 +113,28 @@ Answer (`SyncResponse`), always the full desired state:
     secrets the app uses itself.
 - `piko_token`, `piko_token_exp`: a JWT (HS256, the secret shared with Piko)
   listing the endpoints this machine may serve, valid 10 minutes, fresh on every sync.
+- `vps[]`: `{id, name, image, tier, cpu_milli, mem_mb, power, restart?,
+  generation, keys?, disk_mb, copy_every?, copy_seq?, copy_key?}`, the VPSs
+  this machine keeps (see VPSs below). `power` is on or off; `restart` goes up
+  each time the owner asks for a reboot (or to try a failed one again); `keys`
+  are the owner's SSH public keys; `disk_mb` the size of its disk image. When
+  the platform keeps copies: `copy_every` (seconds between copies), `copy_seq`
+  (its newest copy: a machine with no disk for it restores that one instead of
+  starting empty) and `copy_key` (base64, 32 bytes: the key its packs are
+  sealed with). `adopt_gen` is the placement (generation) that sent the newest
+  copy or log batch ([decision 0023](../docs/decisions/0023-vps-stays-put-newest-disk-wins.md)):
+  a disk found here that belongs to that placement (`owner.json` in its
+  folder, or `copy.json` for a disk made before it) is continued from; one of
+  any other older placement is set aside (`<id>.old-g<gen>-<unix>`, kept a
+  day) and the newest copy restored. Copies and log batches are sent only
+  from the placement's own disk. `drain` ([decision 0024](../docs/decisions/0024-vps-planned-move.md)):
+  its owner moves it to another machine. The agent stops it and keeps it
+  stopped, closes its disk, sends one last copy (starting the hub's write log
+  over if the disk had one), and reports it `drained` with that copy's number
+  as `drained_seq`; the control plane then moves it.
+- `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
+  older disk of it set aside). Each stays listed until the agent reports it
+  removed. A VPS listed in `vps` is never in it; an agent ignores one that is.
 
 Also in the answer, when the control plane builds from source:
 
@@ -184,11 +222,170 @@ Fencing: with no successful sync for 60 s, the agent closes its tunnels until th
 control plane confirms its work again, so a machine that slept through a failover
 never serves a stale copy.
 
+## VPSs
+
+A VPS ([decision 0020](../docs/decisions/0020-vps-first-version.md)) is a
+Podman system container `fyp-vps-<id>`, labelled `fyp.vps=<id>`,
+`fyp.vpsmachine=<machine>` and `fyp.vpsgen=<generation>`, and never
+`fyp.machine`: the app reconciler, the owner guard and leaving (which remove
+app containers) never see it. It is made with the same limits as apps (CPU,
+memory equal to swap, `--cpu-shares 2`, `--oom-score-adj 1000`,
+`no-new-privileges`), 4096 processes, a network of its own
+(`fyp-vpsnet-<id>`, `isolate=true`) and, where the host allows,
+`--userns=auto:size=65536` (root inside is nobody outside) and `--init`. When
+the runtime refuses one of those two, the agent drops it from then on and logs
+why.
+
+Its disk ([decision 0021](../docs/decisions/0021-vps-copies.md)) is an ext4
+image of `disk_mb` (`<store>/<id>/disk.img`), mounted at
+`<state>/vps-root/<id>` and used as the container's root
+(`--rootfs <mnt>[:idmap]`); a new one is filled from the image with
+`podman export`. The store is the state folder's `vps-store/` when that folder
+is on XFS with reflink, otherwise an XFS filesystem inside a sparse file,
+`vps-store.xfs` (`-vps-store-gb`, default 200), loop-mounted there. The agent
+opens the store when it starts (builders don't), and tries again every minute
+while that fails, since only a machine whose host report has `vps_store` is
+given VPSs. Its files live as long as the disk.
+
+The agent keeps three rules:
+
+1. It removes a VPS (container, files, network, host key) only when
+   `vps_remove` lists it.
+2. A VPS the desired state no longer lists is stopped, not removed, and only
+   once the desired state has come from the control plane since the agent
+   started: one read back from `state.json`, or cleared on the way out, stops
+   nothing. An agent restart leaves VPSs running.
+3. While the owner pauses sharing, VPSs are stopped; they start again on resume.
+
+A VPS that failed to be made or started is tried again a minute later, or at
+once when its power or `restart` changes. `restart` seen for the first time is
+taken as it is, so a reboot asked while the agent was away is not repeated.
+
+Fencing: with no successful sync for 60 s the agent pauses its VPSs (`podman
+pause`), and unpauses them once a sync succeeds, so a machine cut off from the
+platform stops changing a disk that may be restarting elsewhere.
+
+### Copies (Bearer machine token, `?generation=` on every call)
+
+Every `copy_every` seconds, one VPS at a time, while the machine is reachable,
+not paused and not fenced, the agent freezes the VPS's filesystem, clones its
+image (`next.img`), thaws it, and compares the clone with the last copy it sent
+(`base.img`, recorded in `copy.json`) in 64 KiB blocks. The blocks that
+changed go in packs of up to 512: each block's bytes in order, flate, then
+AES-256-GCM with `copy_key` and the additional data `meshly-vps:<id>`, behind
+the 4-byte magic `MVP1`. Blocks that became all zeros are listed instead of
+sent.
+
+| Call | |
+|---|---|
+| `PUT /agent/v1/vps/{id}/packs/{seq}-{n}` | one sealed pack (at most 40 MiB) → `{pack_id, copy_seq}` |
+| `POST /agent/v1/vps/{id}/copies` | `{generation, seq, base, unchanged?, full?, packs: [{pack, blocks}], zeros?}` → `{copy_seq}` |
+| `GET /agent/v1/vps/{id}/copy` | the newest copy as a map: `{seq, disk_mb, block_size, packs: [{pack, blocks, pos}]}` (every block that isn't zero: which pack, where in it) |
+| `GET /agent/v1/vps/{id}/packs/{pack_id}` | one sealed pack, for a restore |
+
+A copy is accepted only from the machine holding the VPS at that generation
+(otherwise 409 `fenced`), and only when `base` is the control plane's newest
+copy and `seq` is the one after it (otherwise 409 `base`, with its `copy_seq`).
+`unchanged` says the disk still matches `base`. On `fenced` the agent stops
+copying that VPS; on `base`, or when it has no base, the next copy is `full`
+(every block that isn't zero), built on the control plane's `copy_seq`, which
+starts a new chain. When `next.img` becomes `base.img` only after the copy was
+accepted, a failure never skips a change: the next round compares with the
+same base.
+
+A machine given a VPS with `copy_seq > 0` and no disk for it restores: it reads
+the map, makes a sparse image of `disk_mb`, writes every block from its pack,
+keeps a clone as `base.img`, applies the map's write-log batches after it (see
+below), and then copies only what changed. A restore that fails is tried
+again; the VPS is not created empty.
+
+### The write log ([decision 0022](../docs/decisions/0022-vps-write-log.md))
+
+Where it can (root, the `nbd` module; `-vps-write-log`), the agent serves a
+VPS's disk itself through NBD: a device set up over generic netlink, named
+`meshly-vps:<id>` (`/sys/block/nbdX/backend`), with `dead_conn_timeout` 10
+minutes and `timeout` 90 s, mounted at `<state>/vps-root/<id>` in place of the
+loop device. Every write, trim and zeroing is appended to the VPS's log
+(`<store>/<id>/log/`, CRC32C records) before the image changes; a flush
+fsyncs the image. `disk.json` keeps the device's mode, the boot it was attached
+in, whether it stopped cleanly, and where a fresh log goes on.
+
+The spec's `log_seq` is the hub's newest record; `lag_budget` (seconds; 0 =
+never) how far behind the VPS may fall before its writes are slowed to 80% of
+the upload rate (from 70% of the budget). Reports carry `disk_mode` (`log` or
+`photos`), `lag_ms` (the oldest flushed write the hub lacks), `backlog_bytes`,
+`upload_bps` and `throttled`.
+
+| Call | |
+|---|---|
+| `POST /agent/v1/vps/{id}/log?generation=&from=&to=` | one sealed batch, records `from`..`to` → `{log_seq}` (409 `fenced`, `base`: no copy yet, `gap`: it doesn't follow the hub's `log_seq`) |
+| `GET /agent/v1/vps/{id}/log/{batch}` | one sealed batch, for a restore |
+
+At most every 2 s (sooner once 4 MiB waits), the agent sends the records a
+completed flush covered that the hub lacks: merged (each 4 KiB block once,
+its newest bytes; trims and zeroings as zero ranges, applied first),
+compressed, sealed with `copy_key` (AES-256-GCM, additional data
+`meshly-vps-log:<id>:<from>-<to>`), `MWS1` in front. The hub takes a batch only
+from the machine with the VPS's generation, only on top of a copy, and only if
+`from <= log_seq + 1`; one it has already is answered as done.
+
+Photos are taken between two of the server's writes (no freeze), after an
+fsync, and carry the newest record they hold (`log_seq` on the copy); with
+the log running they go every 15 minutes or after 1 GB of batches. When the
+log can't go on (past min(8 GiB, a tenth of the store's free room) or 6 h old,
+damaged, a restart without a clean stop, a `gap`, or a failed append) it
+starts over, no batch goes until a photo does, and that copy has `log_reset`:
+the hub sets its `log_seq` to the copy's and forgets later batches. A restore's
+map has the copy's `log_seq` and the batches after it, in order; the restored
+log goes on after the last one.
+
+The agent marks itself `PR_SET_IO_FLUSHER` and caps each device's dirty pages
+(`strict_limit`, `max_bytes` 256 MiB). Stopping, it leaves the devices; the
+next agent takes them over (`NBD_CMD_RECONFIGURE`) while the kernel holds their
+I/O. A device whose server stops on its own is taken over again; after three
+failures the VPS is killed rather than left on a disk nobody serves.
+
+## The agent's own tunnel: `GET /agent/v1/tunnel` (Bearer machine token)
+
+While the machine keeps a VPS (and isn't paused), the agent keeps a WebSocket
+to the control plane with yamux on it, and reconnects with backoff (1 s to
+1 min; 5 min after a 404 from a control plane that predates it). The control
+plane takes it only with no `Origin` header, so a browser can't open it with
+someone's cookie; a machine taken out of the pool is cut off within a minute.
+yamux pings every 20 s and gives a stuck write 30 s (its 10 s default would end
+the session during a home uplink's burst).
+
+The control plane opens a stream per session. It sends one JSON line
+`{"op": "pty"|"ssh", "vps": ID, "cols"?, "rows"?, "who"?}`; the agent answers
+one line, `{"ok": true}` or `{"ok": false, "error": …}` (it doesn't keep that
+VPS, the owner paused, or it isn't running), within 20 s. Then:
+
+- `pty`: terminal frames, each a 4-byte big-endian length (type byte
+  included), a type byte and the payload: 0 data, 1 resize `{"cols","rows"}`,
+  3 the shell's end `{"code","reason"}` (agent to control plane).
+- `ssh`: an SSH connection. The agent is the SSH server, with the VPS's own
+  ed25519 host key (made once, kept under the state folder, reported as
+  `host_key`; with copies its seed is HMAC-SHA256 of
+  `meshly-vps-ssh-host-key:<id>` keyed with `copy_key`, so every machine
+  that keeps the VPS has the same key), and lets in the keys the desired state lists for it, read again
+  at each login. Sessions: a shell or command (with or without a terminal),
+  `env` LANG and LC_* only, and the sftp subsystem when the VPS has
+  sftp-server. No port forwarding.
+
+Every session is `podman exec` into the container, marked with
+`MESHLY_SESSION`. Its program runs under a wrapper that writes its exit code
+to fd 3 (`--preserve-fds 1`) the moment it ends: `podman exec` doesn't return
+while its stdin is open, even after the program ended, and SSH clients and
+browsers keep stdin open. The agent then closes podman's stdin (no terminal)
+or hangs up its terminal and ends it (a terminal), after the last output has
+passed. When a session ends, its shell inside the container is sent SIGHUP,
+as sshd does on a dropped connection.
+
 ## Local API (127.0.0.1:7070, the desktop app and `ccloud`)
 
 | Call | |
 |---|---|
-| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here |
+| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`) |
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
 | `POST /local/pause` / `resume` | stop and start sharing |
 | `POST /local/device` | the whole computer's CPU and memory (Windows) |

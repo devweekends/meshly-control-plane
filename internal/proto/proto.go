@@ -140,6 +140,17 @@ type HostReport struct {
 	// The most this machine can offer: its cores, and its memory, before any reserve.
 	HWCPUMilli int `json:"hw_cpu_milli,omitempty"`
 	HWMemMB    int `json:"hw_mem_mb,omitempty"`
+	// KVM: /dev/kvm opens here, so this machine could run a VPS as a microVM.
+	KVM bool `json:"kvm,omitempty"`
+	// VPSStore: this machine can keep VPS disks (a store that clones files,
+	// decision 0021), with VPSRoomMB left for new ones; VPSStoreError says why not.
+	VPSStore      bool   `json:"vps_store,omitempty"`
+	VPSRoomMB     int    `json:"vps_room_mb,omitempty"`
+	VPSStoreError string `json:"vps_store_error,omitempty"`
+	// VPSSetAside: this agent checks whose a VPS disk it finds is, and sets
+	// an older placement's disk aside before it makes the VPS again
+	// (decision 0023), so a VPS may come back to this machine.
+	VPSSetAside bool `json:"vps_set_aside,omitempty"`
 }
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -169,7 +180,227 @@ type SyncRequest struct {
 	Samples []Sample `json:"samples,omitempty"`
 	// Builds (builder machines only): how each build the control plane gave is going.
 	Builds []BuildReport `json:"builds,omitempty"`
+	// VPS: how each VPS the control plane listed (in vps or vps_remove) is.
+	VPS []VPSReport `json:"vps,omitempty"`
 }
+
+// VPS power: what its owner wants.
+const (
+	VPSOn  = "on"
+	VPSOff = "off"
+)
+
+// VPS states as an agent reports them.
+const (
+	VPSCreating = "creating" // its image is downloading or its container is being made
+	VPSRunning  = "running"
+	VPSStopped  = "stopped"
+	VPSFailed   = "failed"  // it could not be made or started; Error says why
+	VPSRemoved  = "removed" // listed in vps_remove and gone from this machine, disk included
+)
+
+// VPS tiers: what runs it.
+const (
+	VPSTierContainer = "container" // a Podman system container
+)
+
+// VPSSpec is a VPS this machine keeps. Unlike an instance, it is never removed
+// because it is missing from the desired state: only vps_remove removes one.
+type VPSSpec struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"` // its hostname
+	Image    string `json:"image"`
+	Tier     string `json:"tier"`
+	CPUMilli int    `json:"cpu_milli"`
+	MemMB    int    `json:"mem_mb"`
+	Power    string `json:"power"` // on or off
+	// Restart goes up each time its owner asks for a reboot; the agent restarts
+	// it once per increase.
+	Restart int64 `json:"restart,omitempty"`
+	// Generation goes up each time it is placed on a machine. Reports carry it
+	// back, so one about an older placement is ignored.
+	Generation int64 `json:"generation"`
+	// Keys are the public keys (authorized_keys lines) that may log in over SSH.
+	Keys []string `json:"keys,omitempty"`
+	// DiskMB is its disk's size.
+	DiskMB int `json:"disk_mb"`
+	// Copies (decision 0021): every CopyEvery seconds the machine sends what
+	// changed on the disk, sealed with CopyKey (base64, 32 bytes); 0 = no
+	// copies. CopySeq is the newest copy the control plane has: a machine
+	// without the disk restores it from that copy instead of starting afresh.
+	CopyEvery int    `json:"copy_every,omitempty"`
+	CopySeq   int64  `json:"copy_seq,omitempty"`
+	CopyKey   string `json:"copy_key,omitempty"`
+	// The write log (decision 0022): LogSeq is the newest record the hub has
+	// (a machine starting the VPS's log afresh goes on after it). LagBudget
+	// is, in seconds, how far behind the hub the VPS may fall before its
+	// disk writes are slowed to what the upload carries; 0 never slows them
+	// (past the log's ceiling, the machine sends a photo instead).
+	LogSeq    int64 `json:"log_seq,omitempty"`
+	LagBudget int   `json:"lag_budget,omitempty"`
+	// AdoptGen (decision 0023) is the placement whose machine sent the
+	// newest copy or log batch: that placement's disk holds everything the
+	// copies hold, and maybe more (what it hadn't sent yet). A machine that
+	// finds that disk here continues from it; one that finds an older
+	// placement's disk sets it aside and restores the newest copy.
+	AdoptGen int64 `json:"adopt_gen,omitempty"`
+	// Drain: its owner moves it to another machine (decision 0024). This
+	// machine stops it, sends a last copy that holds everything it saved,
+	// and reports it drained; the control plane then moves it, and nothing
+	// is lost. It isn't started again while Drain is set.
+	Drain bool `json:"drain,omitempty"`
+}
+
+// Disk modes a VPS report gives (decision 0022).
+const (
+	DiskLog    = "log"    // every write is logged and sent within seconds
+	DiskPhotos = "photos" // only photos are sent (no NBD here, or catching up)
+)
+
+// VPSPackPath is where an agent uploads (PUT) and downloads (GET) a VPS's
+// packs; VPSCopiesPath where it records a copy (POST), VPSCopyPath what a
+// restore needs (GET). Each takes ?generation=.
+const (
+	VPSPackPath   = "/agent/v1/vps/%s/packs/%s"
+	VPSCopiesPath = "/agent/v1/vps/%s/copies"
+	VPSCopyPath   = "/agent/v1/vps/%s/copy"
+)
+
+// VPSCopy is a copy the agent records: what changed since copy Base, in packs
+// it has uploaded. Unchanged says nothing changed: the copy still matches.
+type VPSCopy struct {
+	Generation int64 `json:"generation"`
+	Seq        int64 `json:"seq"`
+	Base       int64 `json:"base"`
+	Unchanged  bool  `json:"unchanged,omitempty"`
+	// Full: the copy is the whole disk, not changes (the first copy, or one
+	// sent after the machine lost the copy it would build on): blocks it
+	// doesn't name are zeros.
+	Full  bool         `json:"full,omitempty"`
+	Packs []VPSPackRef `json:"packs,omitempty"`
+	Zeros []int64      `json:"zeros,omitempty"`
+	// LogSeq is the newest write-log record the photo holds (decision
+	// 0022): the disk was frozen once every record up to it was in the
+	// image. 0 without a write log.
+	LogSeq int64 `json:"log_seq,omitempty"`
+	// LogReset: the machine's log starts over after LogSeq (it couldn't go
+	// on: it overflowed, was damaged, or the computer restarted without a
+	// clean stop, or there is no log). The hub forgets any record past it.
+	// Such a copy is never sent as Unchanged.
+	LogReset bool `json:"log_reset,omitempty"`
+}
+
+// VPSLogPath is where an agent sends a batch of its write log (POST, with
+// ?generation=&from=&to=), and VPSLogBatchPath where a restore reads one
+// (GET, ?generation=).
+const (
+	VPSLogPath      = "/agent/v1/vps/%s/log"
+	VPSLogBatchPath = "/agent/v1/vps/%s/log/%d"
+)
+
+// VPSLogAnswer answers a log batch: the hub's newest record afterwards. On
+// 409 Error is "fenced", "base" (no copy to build on yet: send a photo
+// first) or "gap" (the batch doesn't follow LogSeq: go on from there, or
+// send a photo).
+type VPSLogAnswer struct {
+	LogSeq int64  `json:"log_seq"`
+	Error  string `json:"error,omitempty"`
+}
+
+// VPSLogRef is one stored batch a restore applies, in order, after the copy.
+type VPSLogRef struct {
+	ID   int64 `json:"id"`
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+// VPSPackRef is a pack and the blocks in it, in order (Pos, when set, is
+// each block's place in the pack).
+type VPSPackRef struct {
+	Pack   int64   `json:"pack"`
+	Blocks []int64 `json:"blocks"`
+	Pos    []int32 `json:"pos,omitempty"`
+}
+
+// VPSCopyMap is a VPS's newest copy, for a restore: every block's newest pack.
+type VPSCopyMap struct {
+	Seq       int64        `json:"seq"`
+	DiskMB    int          `json:"disk_mb"`
+	BlockSize int          `json:"block_size"`
+	Packs     []VPSPackRef `json:"packs"`
+	// LogSeq is the newest log record the copy holds; Log the batches to
+	// apply after it, in order (each may start before LogSeq: applying a
+	// batch's newest bytes again is harmless). The restored disk is at the
+	// last batch's To, or at LogSeq without batches.
+	LogSeq int64       `json:"log_seq,omitempty"`
+	Log    []VPSLogRef `json:"log,omitempty"`
+}
+
+// VPSCopyAnswer answers a copy: the control plane's newest copy afterwards.
+// On 409 Error is "fenced" (another machine runs the VPS now) or "base" (the
+// copy it builds on isn't the newest: send the whole disk, from CopySeq).
+type VPSCopyAnswer struct {
+	CopySeq int64  `json:"copy_seq"`
+	PackID  int64  `json:"pack_id,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// VPSReport is what the agent sees of one VPS.
+type VPSReport struct {
+	ID         string `json:"id"`
+	Generation int64  `json:"generation"`
+	State      string `json:"state"`
+	Error      string `json:"error,omitempty"`
+	// HostKey is the VPS's SSH host key (an authorized_keys-style public key),
+	// so ccloud can pin it in known_hosts.
+	HostKey string `json:"host_key,omitempty"`
+	// Its disk (decision 0022): DiskMode is DiskLog or DiskPhotos; LagMS how
+	// long the oldest saved write the hub doesn't have yet has waited;
+	// BacklogBytes what waits to be sent; UploadBps how fast it has been
+	// going; Throttled that its writes are being slowed to keep up.
+	DiskMode     string `json:"disk_mode,omitempty"`
+	LagMS        int64  `json:"lag_ms,omitempty"`
+	BacklogBytes int64  `json:"backlog_bytes,omitempty"`
+	UploadBps    int64  `json:"upload_bps,omitempty"`
+	Throttled    bool   `json:"throttled,omitempty"`
+	// Drained (decision 0024): its spec says Drain, it is stopped, and copy
+	// DrainedSeq holds everything it saved.
+	Drained    bool  `json:"drained,omitempty"`
+	DrainedSeq int64 `json:"drained_seq,omitempty"`
+}
+
+// The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the
+// control plane opens one stream per terminal or SSH session. A stream starts
+// with a TunnelOpen as one JSON line; the agent answers with one TunnelReply
+// line, then the session's bytes follow.
+const TunnelPath = "/agent/v1/tunnel"
+
+const (
+	TunnelPTY = "pty" // a terminal: framed (TermFrame*) data, resize and exit
+	TunnelSSH = "ssh" // an SSH connection to the agent's SSH server for this VPS
+)
+
+type TunnelOpen struct {
+	Op   string `json:"op"`
+	VPS  string `json:"vps"` // its id
+	Cols int    `json:"cols,omitempty"`
+	Rows int    `json:"rows,omitempty"`
+	Who  string `json:"who,omitempty"` // the person, for the agent's log
+}
+
+type TunnelReply struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// Terminal frames, on a pty stream and on the dashboard's terminal WebSocket:
+// one type byte, then the payload. On the stream each frame is preceded by its
+// length (4 bytes, big endian, type byte included).
+const (
+	TermData   byte = 0 // bytes typed, or printed
+	TermResize byte = 1 // {"cols":N,"rows":N}
+	TermExit   byte = 3 // the shell ended: {"code":N}
+)
 
 const (
 	BuildBuilding = "building"
@@ -272,6 +503,10 @@ type SyncResponse struct {
 	Registry string `json:"registry,omitempty"`
 	// Builds is what a builder machine should build now.
 	Builds []BuildSpec `json:"builds,omitempty"`
+	// VPS are the VPSs this machine keeps; VPSRemove the ones to remove for
+	// good, disk included (each stays listed until it is reported removed).
+	VPS       []VPSSpec `json:"vps,omitempty"`
+	VPSRemove []string  `json:"vps_remove,omitempty"`
 }
 
 type KeyRequest struct {

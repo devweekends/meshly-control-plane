@@ -194,6 +194,116 @@ CREATE INDEX IF NOT EXISTS domains_workload ON domains(workload_id);
 -- Certificates and the ACME account key for custom domains (autocert's cache),
 -- sealed with the secrets key when there is one.
 CREATE TABLE IF NOT EXISTS certs(key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at BIGINT NOT NULL);
+-- VPSs (vps.go): a Linux box placed once, on one machine, where it stays. Not a
+-- workload: nothing replaces it with a fresh copy. power is what its owner
+-- wants (on or off); state is what it is: waiting (for a machine), creating,
+-- running, stopped, failed, deleting (removed from its machine once it says
+-- so), deleted, or lost (its machine left the platform, taking its disk).
+-- generation goes up each time it is placed; restart_seq each time its owner
+-- asks for a reboot.
+CREATE TABLE IF NOT EXISTS vps(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, image TEXT NOT NULL, tier TEXT NOT NULL DEFAULT 'container',
+  size TEXT NOT NULL DEFAULT '', cpu_milli INTEGER NOT NULL, mem_mb INTEGER NOT NULL, units INTEGER NOT NULL,
+  created_by TEXT NOT NULL, org_id TEXT REFERENCES orgs(id),
+  machine_id TEXT NOT NULL DEFAULT '', generation BIGINT NOT NULL DEFAULT 0,
+  power TEXT NOT NULL DEFAULT 'on', state TEXT NOT NULL DEFAULT 'waiting', error TEXT NOT NULL DEFAULT '',
+  restart_seq BIGINT NOT NULL DEFAULT 0, host_key TEXT NOT NULL DEFAULT '',
+  seen_at BIGINT NOT NULL DEFAULT 0, started_at BIGINT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, deleted_at BIGINT NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS vps_name ON vps(name) WHERE state NOT IN ('deleted','lost');
+CREATE INDEX IF NOT EXISTS vps_machine ON vps(machine_id);
+-- What happened to a VPS, newest first on its page.
+CREATE TABLE IF NOT EXISTS vps_events(
+  id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, at BIGINT NOT NULL, what TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS vps_events_vps ON vps_events(vps_id, at);
+-- VPS copies (vpscopies.go, decision 0021). disk_mb is the VPS's disk;
+-- copy_key the key its packs are sealed with (sealed itself with SECRETS_KEY);
+-- copy_seq its newest copy and copied_at when that copy was last known to
+-- match the disk; move_after_min how long its machine may be offline before
+-- it restarts elsewhere from that copy (0 = wait for the machine).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS disk_mb INTEGER NOT NULL DEFAULT 10240;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copied_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_after_min INTEGER NOT NULL DEFAULT 5;
+-- A pack: changed blocks of one copy, sealed, kept in the object store under
+-- key. committed once a copy names it; unused_at once no copy needs it (it is
+-- deleted a while later, so a restore under way still finds it).
+CREATE TABLE IF NOT EXISTS vps_packs(
+  id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, key TEXT NOT NULL UNIQUE, bytes BIGINT NOT NULL,
+  generation BIGINT NOT NULL, created_at BIGINT NOT NULL, committed BOOLEAN NOT NULL DEFAULT FALSE,
+  unused_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_packs_vps ON vps_packs(vps_id);
+-- A copy: which blocks went into which pack (vpsdisk.Manifest). A full one
+-- (a checkpoint) is the whole disk at seq; the copies after it are changes.
+CREATE TABLE IF NOT EXISTS vps_photos(
+  vps_id TEXT NOT NULL, seq BIGINT NOT NULL, full_map BOOLEAN NOT NULL, generation BIGINT NOT NULL,
+  blocks INTEGER NOT NULL, manifest BYTEA NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(vps_id, seq, full_map));
+-- The write log (vpslog.go, decision 0022). log_seq is the newest write
+-- record the hub has for the VPS, with nothing missing after its newest
+-- copy, and logged_at when it came; a copy holds the log up to its log_seq.
+-- A batch is records from_seq..to_seq merged, sealed, kept under key; unused
+-- once a newer copy holds it (deleted a while later, like packs).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS logged_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps_photos ADD COLUMN IF NOT EXISTS log_seq BIGINT NOT NULL DEFAULT 0;
+-- lag_budget: seconds the VPS may fall behind the hub before its writes are
+-- slowed to what its machine's upload carries (0: never; photos instead).
+-- disk_mode, lag_ms, backlog_bytes, upload_bps, throttled: its machine's
+-- last word on how far behind it is.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS lag_budget INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS disk_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS lag_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS backlog_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS upload_bps BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS throttled BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS vps_log(
+  id BIGSERIAL PRIMARY KEY, vps_id TEXT NOT NULL, generation BIGINT NOT NULL, from_seq BIGINT NOT NULL,
+  to_seq BIGINT NOT NULL, key TEXT NOT NULL UNIQUE, bytes BIGINT NOT NULL, created_at BIGINT NOT NULL,
+  unused_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_log_vps ON vps_log(vps_id, to_seq);
+-- A VPS restarted elsewhere leaves its old disk on the old machine, stopped,
+-- with what it had not sent; it is removed there after remove_after (0: not
+-- yet; decision 0023: only once a newer placement has sent copies, so the
+-- old disk can never be the newest again).
+CREATE TABLE IF NOT EXISTS vps_leftovers(
+  vps_id TEXT NOT NULL, machine_id TEXT NOT NULL, generation BIGINT NOT NULL, remove_after BIGINT NOT NULL,
+  PRIMARY KEY(vps_id, machine_id));
+-- Decision 0023. written_gen is the placement (generation) whose machine sent
+-- the newest copy or log batch: that placement's disk holds all the copies
+-- hold, and maybe more, so a machine that keeps it continues from it instead
+-- of restoring. VPSs from before take their generation. move_held is when its
+-- machine had been offline long enough for it to move, but no other machine
+-- had room: it waits for its machine (0 otherwise).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS written_gen BIGINT NOT NULL DEFAULT -1;
+UPDATE vps SET written_gen = generation WHERE written_gen = -1;
+ALTER TABLE vps ALTER COLUMN written_gen SET DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_held BIGINT NOT NULL DEFAULT 0;
+-- adopting: its newest placement went to a machine that keeps its newest
+-- disk, and continues from it (the page says so while it is created).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS adopting BOOLEAN NOT NULL DEFAULT FALSE;
+-- A planned move (vpsmove.go, decision 0024): move_to is the machine its
+-- owner moves it to, asked by move_by at move_asked_at; drained_seq is the
+-- copy its machine says holds everything it saved, once it stopped it, for
+-- placement drained_gen.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_to TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_asked_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS drained_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS drained_gen BIGINT NOT NULL DEFAULT 0;
+-- Whether a machine can keep VPS disks (a store that clones files), the room
+-- it has for them, and why not.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_room_mb INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store_error TEXT NOT NULL DEFAULT '';
+-- vps_set_aside: its agent sets an older placement's disk aside before making
+-- a VPS again (decision 0023): a VPS may come back to it.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_set_aside BOOLEAN NOT NULL DEFAULT FALSE;
+-- A person's SSH public keys: every one of them may log in to their VPSs.
+CREATE TABLE IF NOT EXISTS ssh_keys(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
+  public_key TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at BIGINT NOT NULL, UNIQUE(user_id, fingerprint));
 -- Signing in with Google or GitHub (signin.go): each account a person signs in
 -- with, at most one of each provider per Meshly account. subject is the
 -- provider's own id for them, which never changes; label is what we show (an

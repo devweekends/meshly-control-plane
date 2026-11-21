@@ -1,4 +1,4 @@
-# 0020. The platform admin can see the dashboard as a normal account does
+# 0025. The platform admin can see the dashboard as a normal account does
 
 Status: Accepted · 2026-11-13
 

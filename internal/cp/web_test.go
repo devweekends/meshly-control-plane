@@ -181,7 +181,8 @@ func (a *agentClient) sync(req proto.SyncRequest) (proto.SyncResponse, int) {
 	a.t.Helper()
 	req.HaveVersion = a.have
 	if req.Host.MemTotalMB == 0 {
-		req.Host = proto.HostReport{MemTotalMB: 8000, MemAvailMB: 6000, FreeCPUMilli: 4000, FreeMemMB: 4000, HWCPUMilli: 8000, HWMemMB: 16000}
+		req.Host = proto.HostReport{MemTotalMB: 8000, MemAvailMB: 6000, FreeCPUMilli: 4000, FreeMemMB: 4000, HWCPUMilli: 8000, HWMemMB: 16000,
+			VPSStore: true, VPSRoomMB: 100_000}
 	}
 	body, _ := json.Marshal(req)
 	hr, _ := http.NewRequest("POST", a.base+"/agent/v1/sync", bytes.NewReader(body))

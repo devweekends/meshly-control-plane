@@ -1,0 +1,1071 @@
+package cp
+
+import (
+	"crypto/rsa"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"fyp/internal/proto"
+)
+
+// VPSs ([0020](../../docs/decisions/0020-vps-first-version.md)): a Linux box
+// with root, a disk that lasts and a way in, on one of the pool's machines.
+//
+// A VPS is not a workload. A workload's copy can be replaced by a fresh one on
+// another machine; a VPS's disk is the point of it, so it is placed once and
+// stays on that machine:
+//
+//	placeVPS      a VPS waiting for a machine gets one (the scheduler's round)
+//	desiredVPS    what each machine keeps, and what it must remove for good
+//	applyVPS      what the agent reports: creating, running, stopped, failed, removed
+//	vpsMachineGone a machine that left the platform takes its VPSs' disks with it
+//
+// While its machine is offline a VPS waits: nothing moves, nothing is deleted.
+// Its agent removes it only when vps_remove lists it (the owner deleted it).
+// People reach it through the agent's tunnel (tunnel.go): a terminal in the
+// dashboard, and `ccloud ssh`.
+
+// Where a VPS is in its life (vps.state).
+const (
+	vpsWaiting  = "waiting"  // no machine with room yet
+	vpsCreating = "creating" // placed; its machine is making it
+	vpsRunning  = "running"
+	vpsStopped  = "stopped"
+	vpsFailed   = "failed"
+	vpsDeleting = "deleting" // its owner deleted it; its machine has not removed it yet
+	vpsDeleted  = "deleted"
+	vpsLost     = "lost" // its machine left the platform, and its disk with it
+)
+
+// vpsHolds is when a VPS (alias v) holds its CPU and memory on its machine:
+// switched on, and placed and alive.
+const vpsHolds = `v.power = 'on' AND v.state IN ('creating','running','stopped')`
+
+// vpsImage is an operating system a VPS can start from.
+type vpsImage struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Image string `json:"image"`
+}
+
+var vpsImages = []vpsImage{
+	{ID: "ubuntu-24.04", Label: "Ubuntu 24.04 LTS", Image: "docker.io/library/ubuntu:24.04"},
+	{ID: "debian-12", Label: "Debian 12", Image: "docker.io/library/debian:12"},
+}
+
+func vpsImageByID(id string) (vpsImage, bool) {
+	for _, im := range vpsImages {
+		if im.ID == id {
+			return im, true
+		}
+	}
+	return vpsImage{}, false
+}
+
+func vpsImageLabel(image string) string {
+	for _, im := range vpsImages {
+		if im.Image == image {
+			return im.Label
+		}
+	}
+	return image
+}
+
+// vpsReservedNames are the dashboard's own pages under /vps/.
+var vpsReservedNames = map[string]bool{"new": true, "keys": true}
+
+// Limits.
+const (
+	vpsMinMemMB    = 512 // a package manager needs room
+	vpsMaxPerUser  = 10
+	sshKeysPerUser = 20
+	vpsEventsShown = 30
+)
+
+func vpsEvent(tx *sql.Tx, id, what string, now int64) {
+	tx.Exec(`INSERT INTO vps_events(vps_id, at, what) VALUES(?,?,?)`, id, now, what)
+}
+
+// --- placement
+
+// placeVPS moves VPSs whose machine has been offline past their
+// move_after_min (from their newest copy, vpscopies.go), but only to a
+// machine with room: with none, a VPS waits for its machine, which continues
+// from its own disk and loses nothing (decision 0023). It gives each waiting
+// VPS that is switched on a machine with room, one transaction each, and
+// stops billing VPSs that no longer run where they can be reached.
+func (s *Server) placeVPS() {
+	now := nowMS()
+	// Its machine is back: a VPS that waited for it is no longer held.
+	s.db.Exec(`UPDATE vps v SET move_held = 0 FROM machines m WHERE v.move_held > 0 AND m.id = v.machine_id AND m.status = 'online'`)
+	s.finishMoves(now) // planned moves whose machine has drained the VPS (vpsmove.go)
+	if s.copies != nil {
+		for _, id := range s.ids(`SELECT v.id FROM vps v JOIN machines m ON m.id = v.machine_id
+WHERE v.state IN ('creating','running','stopped','failed') AND v.power = 'on' AND v.copy_seq > 0 AND v.move_after_min > 0
+  AND m.status <> 'online' AND m.last_seen + v.move_after_min * 60000 < ?`, now) {
+			_, err := s.moveVPS(id, "")
+			switch {
+			case errors.Is(err, errNoRoom):
+				s.holdVPS(id, now)
+			case err != nil:
+				log.Printf("vps: moving %s: %v", id, err)
+			}
+		}
+	}
+	for _, id := range s.ids(`SELECT id FROM vps WHERE state = 'waiting' AND power = 'on' ORDER BY created_at`) {
+		if machine, ok := s.placeOneVPS(id); ok {
+			s.waits.wake(machine)
+		}
+	}
+	// A VPS whose machine went quiet can't be reached and isn't billed; its
+	// lease opens again when the machine reports it running.
+	s.db.Exec(`UPDATE leases l SET end_at = ? FROM vps v LEFT JOIN machines m ON m.id = v.machine_id
+WHERE l.instance_id = v.id AND l.end_at = 0 AND (v.state <> 'running' OR m.status IS DISTINCT FROM 'online')`, now)
+}
+
+// holdVPS records, once, that a VPS whose machine is offline stays there:
+// no other machine has room for it.
+func (s *Server) holdVPS(id string, now int64) {
+	var machine string
+	if s.db.QueryRow(`UPDATE vps v SET move_held = ? FROM machines m WHERE v.id = ? AND v.move_held = 0 AND m.id = v.machine_id RETURNING m.name`,
+		now, id).Scan(&machine) != nil {
+		return // held already
+	}
+	s.db.Exec(`INSERT INTO vps_events(vps_id, at, what) VALUES(?,?,?)`, id, now, fmt.Sprintf(
+		"%s is offline, and no other machine has room for it: it waits for %s, and continues there from its own disk, losing nothing. It moves if a machine with room comes first",
+		machine, machine))
+	log.Printf("vps: %s stays on %s, which is offline: no other machine has room", id, machine)
+}
+
+// vpsPlace is what placing a VPS needs to know about it.
+type vpsPlace struct {
+	id, name, orgID string
+	cpu, mem, disk  int
+	copySeq         int64
+	writtenGen      int64 // the placement that sent its newest copy or batch (decision 0023)
+}
+
+// vpsTarget is a machine a VPS can go to. holds: it keeps the disk of the
+// placement that sent the newest copy, so the VPS continues there from that
+// disk instead of restoring, and loses nothing.
+type vpsTarget struct {
+	machineRow
+	holds bool
+}
+
+// vpsTargets is where VPS v can go, best first: an online machine in its
+// cloud with room for its disk, CPU and memory, other than exclude (the
+// machine it leaves). A machine that keeps an older disk of it qualifies
+// only if its agent sets such a disk aside (decision 0023); the one that
+// keeps its newest disk comes first, then the one most often online (a VPS
+// stays where it lands), then the one with the most room.
+func vpsTargets(q querier, v vpsPlace, exclude string, now int64) ([]vpsTarget, error) {
+	type info struct {
+		room     int
+		setAside bool
+		oldGen   int64 // the generation of the older disk it keeps; -1: none
+	}
+	infos := map[string]info{}
+	rr, err := q.Query(`SELECT m.id, m.vps_room_mb - COALESCE((SELECT SUM(v.disk_mb) FROM vps v WHERE v.machine_id = m.id AND v.state = 'creating'), 0),
+  m.vps_set_aside, COALESCE((SELECT l.generation FROM vps_leftovers l WHERE l.vps_id = ? AND l.machine_id = m.id), -1)
+FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, exclude)
+	if err != nil {
+		return nil, err
+	}
+	for rr.Next() {
+		var id string
+		var in info
+		if err := rr.Scan(&id, &in.room, &in.setAside, &in.oldGen); err != nil {
+			rr.Close()
+			return nil, err
+		}
+		infos[id] = in
+	}
+	rr.Close()
+	rows, err := q.Query(machineQuery + ` AND m.status = 'online' AND m.role = '' ORDER BY m.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	var fit []vpsTarget
+	for _, m := range scanMachines(rows) {
+		in, ok := infos[m.ID]
+		if !ok || m.orgID != v.orgID || m.FreeCPUMilli < v.cpu || m.FreeMemMB < v.mem || m.RuntimeError != "" {
+			continue
+		}
+		if in.oldGen >= 0 && !in.setAside {
+			continue // an older agent would take that disk for the VPS's own
+		}
+		holds := in.oldGen >= 0 && v.copySeq > 0 && in.oldGen == v.writtenGen
+		// A machine that keeps the newest disk needs no room for another;
+		// what that disk may still grow into it counted already.
+		if (holds && in.room < 0) || (!holds && in.room < v.disk) {
+			continue
+		}
+		fit = append(fit, vpsTarget{m, holds})
+	}
+	sort.SliceStable(fit, func(i, j int) bool {
+		if fit[i].holds != fit[j].holds {
+			return fit[i].holds
+		}
+		ri, rj := fit[i].reliability(now), fit[j].reliability(now)
+		if ri != rj {
+			return ri > rj
+		}
+		return unitsOf(fit[i].FreeCPUMilli, fit[i].FreeMemMB) > unitsOf(fit[j].FreeCPUMilli, fit[j].FreeMemMB)
+	})
+	return fit, nil
+}
+
+// placedText is what a VPS's page says when it is placed on target.
+func placedText(t vpsTarget, copySeq int64) string {
+	switch {
+	case t.holds:
+		return ": it continues there from its own disk, which holds everything it saved"
+	case copySeq > 0:
+		return ": it restarts there from its newest copy"
+	}
+	return ""
+}
+
+func (s *Server) placeOneVPS(id string) (string, bool) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", false
+	}
+	defer tx.Rollback()
+	v := vpsPlace{id: id}
+	if err := tx.QueryRow(`SELECT name, COALESCE(org_id, ''), cpu_milli, mem_mb, disk_mb, copy_seq, written_gen FROM vps WHERE id = ? AND state = 'waiting' FOR UPDATE`, id).
+		Scan(&v.name, &v.orgID, &v.cpu, &v.mem, &v.disk, &v.copySeq, &v.writtenGen); err != nil {
+		return "", false
+	}
+	now := nowMS()
+	fit, err := vpsTargets(tx, v, "", now)
+	if err != nil || len(fit) == 0 {
+		return "", false
+	}
+	m := fit[0]
+	tx.Exec(`SELECT 1 FROM machines WHERE id = ? FOR UPDATE`, m.ID)
+	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?, updated_at = ? WHERE id = ?`,
+		m.ID, m.holds, now, id); err != nil {
+		return "", false
+	}
+	// An older disk it keeps is no longer a leftover there: its agent
+	// continues from it (the newest), or sets it aside.
+	tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, id, m.ID)
+	vpsEvent(tx, id, "placed on "+m.Name+placedText(m, v.copySeq), now)
+	if bumpVersion(tx, m.ID) != nil || tx.Commit() != nil {
+		return "", false
+	}
+	log.Printf("vps: %s placed on %s", v.name, m.ID)
+	return m.ID, true
+}
+
+// vpsMachineGone: the machine left the platform for good (removed, or joined
+// again as a new machine). A VPS with a copy restarts elsewhere from it (or,
+// switched off, waits there until it is started); one without is lost, its
+// disk gone with the machine.
+func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
+	rows, err := tx.Query(`SELECT id, state, power, copy_seq FROM vps WHERE machine_id = ? AND state NOT IN ('deleted','lost','waiting')`, machineID)
+	if err != nil {
+		return err
+	}
+	type gone struct {
+		id, state, power string
+		copySeq          int64
+	}
+	var gs []gone
+	for rows.Next() {
+		var g gone
+		rows.Scan(&g.id, &g.state, &g.power, &g.copySeq)
+		gs = append(gs, g)
+	}
+	rows.Close()
+	for _, g := range gs {
+		switch {
+		case g.state == vpsDeleting:
+			tx.Exec(`UPDATE vps SET state = 'deleted', deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, g.id)
+			vpsEvent(tx, g.id, "deleted (its machine left the platform)", now)
+		case g.copySeq > 0:
+			next := vpsWaiting
+			if g.power != proto.VPSOn {
+				next = vpsStopped
+			}
+			tx.Exec(`UPDATE vps SET machine_id = '', state = ?, error = '', move_held = 0, updated_at = ? WHERE id = ?`, next, now, g.id)
+			vpsEvent(tx, g.id, "its machine left the platform: it restarts on another machine from its newest copy", now)
+		default:
+			tx.Exec(`UPDATE vps SET state = 'lost', error = 'its machine left the platform, and its disk with it', updated_at = ? WHERE id = ?`, now, g.id)
+			vpsEvent(tx, g.id, "lost: its machine left the platform", now)
+		}
+		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, g.id)
+	}
+	return nil
+}
+
+// --- the agent's side
+
+// desiredVPS is what machineID keeps (with its owner's SSH keys) and what it
+// must remove for good.
+func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
+	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
+  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> ''
+FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var keep []proto.VPSSpec
+	var remove []string
+	owners, keys := map[string]string{}, map[string]string{}
+	for rows.Next() {
+		var sp proto.VPSSpec
+		var state, owner, key string
+		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		if sp.CopySeq == 0 {
+			sp.AdoptGen = 0 // nothing is copied: there is no newer disk than its own
+		}
+		if state == vpsDeleting {
+			remove = append(remove, sp.ID)
+			continue
+		}
+		owners[sp.ID], keys[sp.ID] = owner, key
+		keep = append(keep, sp)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for i := range keep {
+		keep[i].Keys = s.sshKeysOf(owners[keep[i].ID])
+		if s.copies != nil {
+			if k := s.copyKeyOf(keep[i].ID, keys[keep[i].ID]); k != "" {
+				keep[i].CopyKey, keep[i].CopyEvery = k, int(s.cfg.CopyEvery/time.Second)
+			}
+		}
+	}
+	// Old disks of VPSs that moved away: removed once their time is up, or at
+	// once when the VPS was deleted. Never while one may be the newest disk
+	// (decision 0023: no newer placement has sent a copy), and never on the
+	// machine the VPS runs on now.
+	remove = append(remove, s.ids(`SELECT l.vps_id FROM vps_leftovers l JOIN vps v ON v.id = l.vps_id
+WHERE l.machine_id = ? AND (v.state = 'deleted'
+  OR (v.machine_id <> l.machine_id AND l.remove_after > 0 AND l.remove_after < ? AND v.written_gen > l.generation))`, machineID, nowMS())...)
+	return keep, remove, nil
+}
+
+// sshKeysOf is a person's public keys, as authorized_keys lines.
+func (s *Server) sshKeysOf(userID string) []string {
+	rows, err := s.db.Query(`SELECT public_key FROM ssh_keys WHERE user_id = ? ORDER BY created_at`, userID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var k string
+		rows.Scan(&k)
+		out = append(out, k)
+	}
+	return out
+}
+
+// applyVPS records what the agent says about its VPSs, inside the sync's
+// transaction. A report about another machine's VPS, or an older placement, is
+// ignored. It says whether the machine's desired state changed.
+func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) bool {
+	changed := false
+	for _, rep := range reps {
+		// An old disk left here when its VPS moved away, now removed.
+		if rep.State == proto.VPSRemoved {
+			if res, err := tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, rep.ID, machineID); err == nil {
+				if n, _ := res.RowsAffected(); n > 0 {
+					changed = true
+					continue
+				}
+			}
+		}
+		var state, hostKey string
+		var started, generation int64
+		err := tx.QueryRow(`SELECT state, host_key, started_at, generation FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
+			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation)
+		if err != nil || state == vpsDeleted || state == vpsLost || state == vpsWaiting {
+			continue
+		}
+		// A report about an older placement says nothing about this one. A
+		// removal is the exception: the agent no longer has the container that
+		// carried the generation, and a deleted VPS is gone wherever it was.
+		if rep.Generation != generation && !(state == vpsDeleting && rep.State == proto.VPSRemoved) {
+			continue
+		}
+		tx.Exec(`UPDATE vps SET seen_at = ?, disk_mode = ?, lag_ms = ?, backlog_bytes = ?, upload_bps = ?, throttled = ? WHERE id = ?`,
+			now, rep.DiskMode, rep.LagMS, rep.BacklogBytes, rep.UploadBps, rep.Throttled, rep.ID)
+		if rep.Drained && rep.DrainedSeq > 0 { // a planned move's last copy (vpsmove.go)
+			tx.Exec(`UPDATE vps SET drained_seq = ?, drained_gen = ? WHERE id = ? AND move_to <> ''`, rep.DrainedSeq, generation, rep.ID)
+		}
+		if rep.HostKey != "" && rep.HostKey != hostKey {
+			tx.Exec(`UPDATE vps SET host_key = ? WHERE id = ?`, rep.HostKey, rep.ID)
+		}
+		if state == vpsDeleting {
+			if rep.State == proto.VPSRemoved {
+				tx.Exec(`UPDATE vps SET state = 'deleted', deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, rep.ID)
+				tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, rep.ID)
+				vpsEvent(tx, rep.ID, "deleted: its disk is gone", now)
+				changed = true // vps_remove no longer lists it
+			}
+			continue
+		}
+		next := state
+		switch rep.State {
+		case proto.VPSCreating:
+			next = vpsCreating
+		case proto.VPSRunning:
+			next = vpsRunning
+		case proto.VPSStopped:
+			next = vpsStopped
+		case proto.VPSFailed:
+			next = vpsFailed
+		}
+		if next != state {
+			tx.Exec(`UPDATE vps SET state = ?, error = ?, updated_at = ? WHERE id = ?`, next, rep.Error, now, rep.ID)
+			what := next
+			if rep.Error != "" {
+				what += ": " + rep.Error
+			}
+			vpsEvent(tx, rep.ID, what, now)
+		}
+		if next == vpsRunning {
+			if started == 0 {
+				tx.Exec(`UPDATE vps SET started_at = ? WHERE id = ?`, now, rep.ID)
+			}
+			openVPSLease(tx, rep.ID, now)
+		} else {
+			tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, rep.ID)
+		}
+	}
+	return changed
+}
+
+// openVPSLease starts billing a running VPS, as a primary copy is billed.
+func openVPSLease(tx *sql.Tx, id string, now int64) {
+	tx.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
+SELECT ?, v.id, v.id, v.machine_id, v.created_by, m.owner_id, v.org_id, v.units, 'vps', ?, ?
+FROM vps v JOIN machines m ON m.id = v.machine_id
+WHERE v.id = ? AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.instance_id = v.id AND l.end_at = 0)`, newID("l"), now, now, id)
+}
+
+// --- views
+
+type vpsRow struct {
+	id, name, image, tier, size, power, state, errText, machineID, machineName, machineStatus, hostKey string
+	createdBy, ownerEmail, orgID, orgName                                                              string
+	cpu, mem, units, diskMB, moveAfterMin                                                              int
+	generation, restart, seen, started, created, updated                                               int64
+	copySeq, copiedAt, copyBytes, machineSeen                                                          int64
+	// the write log (decision 0022)
+	diskMode                          string
+	lagBudget                         int
+	loggedAt, lagMS, backlog, uploadB int64
+	throttled                         bool
+	// decision 0023
+	writtenGen, moveHeld int64
+	adopting             bool
+	// a planned move (decision 0024)
+	moveToName string
+	moveAsked  int64
+}
+
+const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.error, v.machine_id, COALESCE(m.name, ''), COALESCE(m.status, ''),
+  v.host_key, v.created_by, COALESCE(u.email, ''), COALESCE(v.org_id, ''), COALESCE(o.name, ''), v.cpu_milli, v.mem_mb, v.units,
+  v.disk_mb, v.move_after_min, v.generation, v.restart_seq, v.seen_at, v.started_at, v.created_at, v.updated_at,
+  v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
+  v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
+  v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at`
+
+const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
+
+func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
+	var v vpsRow
+	err := sc.Scan(&v.id, &v.name, &v.image, &v.tier, &v.size, &v.power, &v.state, &v.errText, &v.machineID, &v.machineName, &v.machineStatus,
+		&v.hostKey, &v.createdBy, &v.ownerEmail, &v.orgID, &v.orgName, &v.cpu, &v.mem, &v.units,
+		&v.diskMB, &v.moveAfterMin, &v.generation, &v.restart, &v.seen, &v.started, &v.created, &v.updated,
+		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
+		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
+		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked)
+	return v, err
+}
+
+// status is what the page shows: its state, or host_offline while its machine
+// can't be reached (it waits there; nothing moves).
+func (v vpsRow) status() string {
+	switch v.state {
+	case vpsCreating, vpsRunning, vpsStopped, vpsFailed:
+		if v.machineStatus != "online" {
+			return "host_offline"
+		}
+	}
+	return v.state
+}
+
+// reachable: a terminal or SSH session can be opened.
+func (v vpsRow) reachable() bool {
+	return v.state == vpsRunning && v.machineStatus == "online" && v.power == proto.VPSOn
+}
+
+type vpsView struct {
+	Name          string     `json:"name"`
+	Image         string     `json:"image"`
+	ImageLabel    string     `json:"image_label"`
+	Tier          string     `json:"tier"`
+	Size          string     `json:"size"`
+	CPUMilli      int        `json:"cpu_milli"`
+	MemMB         int        `json:"mem_mb"`
+	Units         int        `json:"units"`
+	Power         string     `json:"power"`
+	State         string     `json:"state"`
+	Status        string     `json:"status"`
+	Error         string     `json:"error,omitempty"`
+	Machine       string     `json:"machine,omitempty"`
+	MachineStatus string     `json:"machine_status,omitempty"`
+	Owner         string     `json:"owner,omitempty"`
+	OrgName       string     `json:"org_name,omitempty"`
+	Community     bool       `json:"community"`
+	Created       int64      `json:"created"`
+	Started       int64      `json:"started,omitempty"`
+	Updated       int64      `json:"updated"`
+	Seen          int64      `json:"seen,omitempty"`
+	Credits       float64    `json:"credits"`
+	Reachable     bool       `json:"reachable"`
+	HostKey       string     `json:"host_key,omitempty"`
+	DiskMB        int        `json:"disk_mb"`
+	Copies        copiesInfo `json:"copies"`
+	SSH           *sshInfo   `json:"ssh,omitempty"`
+	Events        []vpsEntry `json:"events,omitempty"`
+}
+
+// copiesInfo is what the page says about a VPS's copies.
+type copiesInfo struct {
+	On           bool  `json:"on"`                  // this platform keeps copies
+	EverySeconds int   `json:"every_s,omitempty"`   // how often its machine sends them
+	Seq          int64 `json:"seq,omitempty"`       // how many it has made
+	CopiedAt     int64 `json:"copied_at,omitempty"` // when the newest was last known to match its disk
+	Bytes        int64 `json:"bytes,omitempty"`     // kept, sealed
+	MoveAfterMin int   `json:"move_after_min"`      // how long its machine may be offline before it moves (0 = it waits)
+	MoveAt       int64 `json:"move_at,omitempty"`   // its machine is offline: when it moves, unless the machine is back
+	// The write log (decision 0022): Live says every write goes to the hub
+	// within seconds (Mode "log"); "photos" that only copies do. LoggedAt is
+	// when the hub last got a batch; LagMS how long the oldest saved write it
+	// doesn't have has waited; BacklogBytes what waits; UploadBps how fast it
+	// goes; Throttled that writes are slowed to keep within LagBudget seconds
+	// (0: never slowed).
+	Mode         string `json:"mode,omitempty"`
+	Live         bool   `json:"live,omitempty"`
+	LoggedAt     int64  `json:"logged_at,omitempty"`
+	LagMS        int64  `json:"lag_ms,omitempty"`
+	BacklogBytes int64  `json:"backlog_bytes,omitempty"`
+	UploadBps    int64  `json:"upload_bps,omitempty"`
+	Throttled    bool   `json:"throttled,omitempty"`
+	LagBudget    int    `json:"lag_budget"`
+	// What the page tells its owner while it waits or moves (decision
+	// 0023). SavedAt: when the platform last had all it saved (a copy or a
+	// batch). Held: its machine is offline long enough for it to move, but
+	// no other machine has room, so it waits there. MoveTo: the machine it
+	// would restart on now (its page only). NewestOn: the machine that keeps
+	// its newest disk while it waits for a machine (a leftover), and that
+	// machine's status. Continues: it is being placed on a machine that
+	// keeps its newest disk, and continues from it.
+	SavedAt        int64  `json:"saved_at,omitempty"`
+	Held           bool   `json:"held,omitempty"`
+	MoveTo         string `json:"move_to,omitempty"`
+	NewestOn       string `json:"newest_on,omitempty"`
+	NewestOnStatus string `json:"newest_on_status,omitempty"`
+	Continues      bool   `json:"continues,omitempty"`
+	// A planned move (decision 0024): MovingTo is the machine it is moving
+	// to, asked at MovingSince. MoveOptions (its page only, its machine
+	// online) are where it could move now, best first; MachineOnlinePct how
+	// much of its life its machine has been online.
+	MovingTo         string       `json:"moving_to,omitempty"`
+	MovingSince      int64        `json:"moving_since,omitempty"`
+	MoveOptions      []moveOption `json:"move_options,omitempty"`
+	MachineOnlinePct int          `json:"machine_online_pct,omitempty"`
+}
+
+type sshInfo struct {
+	Command   string `json:"command"`    // ccloud ssh NAME
+	Config    string `json:"config"`     // a ~/.ssh/config block for plain ssh
+	KnownHost string `json:"known_host"` // its host key, as a known_hosts line
+	Keys      int    `json:"keys"`       // how many keys the owner has
+}
+
+type vpsEntry struct {
+	At   int64  `json:"at"`
+	What string `json:"what"`
+}
+
+func vpsHostAlias(name string) string { return name + ".meshly" }
+
+// vpsMoveTarget is the machine a VPS would restart on if it moved now, or
+// "" when no other machine has room.
+func (s *Server) vpsMoveTarget(v vpsRow) string {
+	fit, err := vpsTargets(s.db, vpsPlace{id: v.id, name: v.name, orgID: v.orgID, cpu: v.cpu, mem: v.mem, disk: v.diskMB,
+		copySeq: v.copySeq, writtenGen: v.writtenGen}, v.machineID, nowMS())
+	if err != nil || len(fit) == 0 {
+		return ""
+	}
+	return fit[0].Name
+}
+
+func (s *Server) vpsView(v vpsRow, details bool) vpsView {
+	out := vpsView{Name: v.name, Image: v.image, ImageLabel: vpsImageLabel(v.image), Tier: v.tier, Size: v.size, CPUMilli: v.cpu, MemMB: v.mem,
+		Units: v.units, Power: v.power, State: v.state, Status: v.status(), Error: v.errText, Machine: v.machineName,
+		MachineStatus: v.machineStatus, Owner: v.ownerEmail, OrgName: v.orgName, Community: v.orgID == "", Created: v.created,
+		Started: v.started, Updated: v.updated, Seen: v.seen, Reachable: v.reachable(), HostKey: v.hostKey, DiskMB: v.diskMB,
+		Copies: copiesInfo{On: s.copies != nil, Seq: v.copySeq, CopiedAt: v.copiedAt, Bytes: v.copyBytes, MoveAfterMin: v.moveAfterMin}}
+	if out.Copies.On {
+		out.Copies.EverySeconds = int(s.cfg.CopyEvery / time.Second)
+		c := &out.Copies
+		c.Mode, c.LoggedAt, c.LagMS, c.BacklogBytes, c.UploadBps, c.Throttled, c.LagBudget =
+			v.diskMode, v.loggedAt, v.lagMS, v.backlog, v.uploadB, v.throttled, v.lagBudget
+		c.Live = v.diskMode == proto.DiskLog && v.status() == vpsRunning
+		if v.status() == "host_offline" && v.copySeq > 0 && v.moveAfterMin > 0 && v.power == proto.VPSOn && v.machineSeen > 0 {
+			out.Copies.MoveAt = v.machineSeen + int64(v.moveAfterMin)*time.Minute.Milliseconds()
+		}
+		c.SavedAt, c.Held, c.Continues = max(v.copiedAt, v.loggedAt), v.moveHeld > 0, v.state == vpsCreating && v.adopting
+		c.MovingTo, c.MovingSince = v.moveToName, v.moveAsked
+		if c.MovingTo == "" {
+			c.MovingSince = 0
+		}
+		if details && v.copySeq > 0 && v.machineStatus == "online" && c.MovingTo == "" && (v.state == vpsRunning || v.state == vpsStopped) {
+			c.MoveOptions, c.MachineOnlinePct = s.moveOptions(v), s.machineOnlinePct(v.machineID)
+		}
+		if details && v.copySeq > 0 {
+			if v.status() == "host_offline" && v.power == proto.VPSOn {
+				c.MoveTo = s.vpsMoveTarget(v)
+			}
+			if v.state == vpsWaiting {
+				s.db.QueryRow(`SELECT m.name, m.status FROM vps_leftovers l JOIN machines m ON m.id = l.machine_id
+WHERE l.vps_id = ? AND l.generation = ? AND m.status <> 'removed'`, v.id, v.writtenGen).Scan(&c.NewestOn, &c.NewestOnStatus)
+			}
+		}
+	}
+	var mc int64
+	s.db.QueryRow(`SELECT COALESCE(SUM(-x.delta_mc), 0) FROM credit_ledger x JOIN leases l ON l.id = x.lease_id
+WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
+	out.Credits = float64(mc) / 1000
+	if !details {
+		return out
+	}
+	alias := vpsHostAlias(v.name)
+	info := &sshInfo{Command: "ccloud ssh " + v.name,
+		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand ccloud ssh --stdio %s\n", alias, alias, v.name)}
+	if v.hostKey != "" {
+		info.KnownHost = alias + " " + v.hostKey
+	}
+	s.db.QueryRow(`SELECT COUNT(*) FROM ssh_keys WHERE user_id = ?`, v.createdBy).Scan(&info.Keys)
+	out.SSH = info
+	rows, err := s.db.Query(`SELECT at, what FROM vps_events WHERE vps_id = ? ORDER BY at DESC, id DESC LIMIT ?`, v.id, vpsEventsShown)
+	if err == nil {
+		for rows.Next() {
+			var e vpsEntry
+			rows.Scan(&e.At, &e.What)
+			out.Events = append(out.Events, e)
+		}
+		rows.Close()
+	}
+	return out
+}
+
+// --- API
+
+// ownVPS loads a VPS its owner, or an admin of its cloud, may see and use.
+func (s *Server) ownVPS(name string, u account) (vpsRow, error) {
+	v, err := scanVPS(s.db.QueryRow(`SELECT `+vpsCols+vpsFrom+` WHERE v.name = ? AND v.state NOT IN ('deleted')
+ORDER BY (v.state = 'lost'), v.created_at DESC LIMIT 1`, name))
+	if err != nil || (v.createdBy != u.ID && !u.manages(v.orgID)) {
+		return v, errors.New("no such VPS")
+	}
+	return v, nil
+}
+
+// handleListVPS: the person's own VPSs; ?all=1 lets an admin see every one in the scope.
+func (s *Server) handleListVPS(w http.ResponseWriter, r *http.Request, u account) {
+	where, args := ` AND v.created_by = ?`, []any{u.ID}
+	if (u.IsAdmin || u.runsOrg()) && r.URL.Query().Get("all") != "" {
+		cond, a := s.scopeOf(r, u).cond("v.org_id")
+		where, args = ` AND `+cond, a
+	}
+	rows, err := s.db.Query(`SELECT `+vpsCols+vpsFrom+` WHERE v.state <> 'deleted'`+where+` ORDER BY v.created_at DESC`, args...)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	var vs []vpsRow
+	for rows.Next() {
+		if v, err := scanVPS(rows); err == nil {
+			vs = append(vs, v)
+		}
+	}
+	rows.Close()
+	out := []vpsView{}
+	for _, v := range vs {
+		out = append(out, s.vpsView(v, false))
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleGetVPS(w http.ResponseWriter, r *http.Request, u account) {
+	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	writeJSON(w, 200, s.vpsView(v, true))
+}
+
+// handleVPSOptions: the systems and sizes a VPS can have.
+func (s *Server) handleVPSOptions(w http.ResponseWriter, r *http.Request, u account) {
+	writeJSON(w, 200, map[string]any{"images": vpsImages, "sizes": sizesView(), "custom_size": customLimits(), "min_mem_mb": vpsMinMemMB,
+		"disk_gb": []int{10, 20, 40}, "copies": s.copies != nil, "copy_every_s": int(s.cfg.CopyEvery / time.Second)})
+}
+
+type vpsRequest struct {
+	Name     string `json:"name"`
+	Image    string `json:"image"` // an id from vpsImages
+	Size     string `json:"size"`
+	CPUMilli int    `json:"cpu_milli"` // custom size only
+	MemMB    int    `json:"mem_mb"`
+	DiskGB   int    `json:"disk_gb"` // 10 (default), 20 or 40
+}
+
+func (req *vpsRequest) check() (im vpsImage, cpu, mem, units int, err error) {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Size == "" {
+		req.Size = "medium"
+	}
+	if req.Image == "" {
+		req.Image = vpsImages[0].ID
+	}
+	im, ok := vpsImageByID(req.Image)
+	cpu, mem = req.CPUMilli, req.MemMB
+	if n, ok := appSizes[req.Size]; ok {
+		cpu, mem = n*unitCPU, n*unitMem
+	}
+	switch {
+	case !appNameRe.MatchString(req.Name):
+		err = errors.New("a name is 1 to 30 lowercase letters, digits and dashes, starting with a letter")
+	case vpsReservedNames[req.Name]:
+		err = errors.New(req.Name + " is a page of the dashboard: pick another name")
+	case !ok:
+		err = errors.New("pick one of the systems offered")
+	case appSizes[req.Size] == 0 && req.Size != "custom":
+		err = errors.New("size must be small, medium, large or custom")
+	case cpu < customMinCPU || cpu > customMaxCPU || mem > customMaxMem:
+		err = fmt.Errorf("a custom size is %g to %d cores and up to %d GB", float64(customMinCPU)/1000, customMaxCPU/1000, customMaxMem/1024)
+	case mem < vpsMinMemMB:
+		err = fmt.Errorf("a VPS needs at least %d MB of memory: pick medium or larger", vpsMinMemMB)
+	case req.DiskGB != 0 && !vpsDiskSizes[req.DiskGB]:
+		err = errors.New("a disk is 10, 20 or 40 GB")
+	}
+	if req.DiskGB == 0 {
+		req.DiskGB = 10
+	}
+	units = max(1, (cpu+unitCPU-1)/unitCPU, (mem+unitMem-1)/unitMem)
+	return
+}
+
+// vpsDiskSizes are the disks a VPS can have, in GB. A disk is sparse: it
+// takes the room on its machine (and in the copies) of what is on it.
+var vpsDiskSizes = map[int]bool{10: true, 20: true, 40: true}
+
+func (s *Server) handleCreateVPS(w http.ResponseWriter, r *http.Request, u account) {
+	var req vpsRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	im, cpu, mem, units, err := req.check()
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer tx.Rollback()
+	var taken, mine int
+	tx.QueryRow(`SELECT COUNT(*) FROM vps WHERE name = ? AND state NOT IN ('deleted','lost')`, req.Name).Scan(&taken)
+	tx.QueryRow(`SELECT COUNT(*) FROM vps WHERE created_by = ? AND state NOT IN ('deleted','lost')`, u.ID).Scan(&mine)
+	switch {
+	case taken > 0:
+		fail(w, 409, "a VPS called "+req.Name+" exists: pick another name")
+		return
+	case mine >= vpsMaxPerUser:
+		fail(w, 409, fmt.Sprintf("you have %d VPSs, the most one person may have", mine))
+		return
+	}
+	id, now := newID("v"), nowMS()
+	if _, err := tx.Exec(`INSERT INTO vps(id, name, image, tier, size, cpu_milli, mem_mb, units, disk_mb, copy_key, created_by, org_id, created_at, updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, im.Image, proto.VPSTierContainer, req.Size, cpu, mem, units, req.DiskGB*1024, s.newCopyKey(id),
+		u.ID, nullStr(u.OrgID), now, now); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	vpsEvent(tx, id, "created by "+u.Email, now)
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	log.Printf("vps: %s created by %s (%s, %d mCPU, %d MB, org %q)", req.Name, u.Email, im.Image, cpu, mem, u.OrgID)
+	s.kickAssigner()
+	v, err := s.ownVPS(req.Name, u)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, s.vpsView(v, true))
+}
+
+// handleVPSPower: {"action": "start" | "stop" | "reboot"}.
+func (s *Server) handleVPSPower(w http.ResponseWriter, r *http.Request, u account) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	switch v.state {
+	case vpsDeleting, vpsLost:
+		fail(w, 409, "this VPS is "+v.state)
+		return
+	}
+	var q, what string
+	switch req.Action {
+	case "start":
+		// Starting one that failed asks its machine to try again now, not at
+		// its next retry. One with no machine (its machine left the platform
+		// while it was off) waits for one, and restarts there from its copy.
+		q, what = `UPDATE vps SET power = 'on', restart_seq = restart_seq + CASE WHEN state = 'failed' THEN 1 ELSE 0 END,
+  state = CASE WHEN machine_id = '' AND state = 'stopped' THEN 'waiting' ELSE state END, updated_at = ? WHERE id = ?`,
+			"start asked by "+u.Email
+	case "stop":
+		q, what = `UPDATE vps SET power = 'off', updated_at = ? WHERE id = ?`, "stop asked by "+u.Email
+	case "reboot":
+		if v.power != proto.VPSOn || v.state == vpsWaiting {
+			fail(w, 409, "only a VPS that is on can be rebooted")
+			return
+		}
+		q, what = `UPDATE vps SET restart_seq = restart_seq + 1, updated_at = ? WHERE id = ?`, "reboot asked by "+u.Email
+	default:
+		fail(w, 400, "action must be start, stop or reboot")
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer tx.Rollback()
+	now := nowMS()
+	tx.Exec(q, now, v.id)
+	if req.Action == "start" && v.state == vpsFailed {
+		tx.Exec(`UPDATE vps SET error = '' WHERE id = ?`, v.id) // its machine tries again
+	}
+	vpsEvent(tx, v.id, what, now)
+	if v.machineID != "" {
+		if err := bumpVersion(tx, v.machineID); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	if v.machineID != "" {
+		s.waits.wake(v.machineID)
+	}
+	s.kickAssigner() // a stopped VPS frees room; a started one may be placed
+	v, _ = s.ownVPS(v.name, u)
+	writeJSON(w, 200, s.vpsView(v, true))
+}
+
+// handleDeleteVPS removes a VPS for good: its machine removes it, disk
+// included, then it is deleted. One never placed is deleted at once.
+func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u account) {
+	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer tx.Rollback()
+	now := nowMS()
+	if v.machineID == "" || v.state == vpsWaiting || v.state == vpsLost || v.machineStatus == "removed" || v.machineStatus == "" {
+		tx.Exec(`UPDATE vps SET state = 'deleted', power = 'off', deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, v.id)
+		vpsEvent(tx, v.id, "deleted by "+u.Email, now)
+	} else {
+		tx.Exec(`UPDATE vps SET state = 'deleting', power = 'off', move_to = '', updated_at = ? WHERE id = ?`, now, v.id)
+		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, v.id)
+		vpsEvent(tx, v.id, "deleted by "+u.Email+": waiting for "+v.machineName+" to remove it", now)
+		if err := bumpVersion(tx, v.machineID); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	if v.machineID != "" {
+		s.waits.wake(v.machineID)
+	}
+	s.kickAssigner()
+	log.Printf("vps: %s deleted by %s", v.name, u.Email)
+	writeJSON(w, 200, map[string]string{"deleted": v.name})
+}
+
+// --- SSH keys
+
+type sshKeyView struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"`
+	Created     int64  `json:"created"`
+}
+
+func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request, u account) {
+	rows, err := s.db.Query(`SELECT id, name, public_key, fingerprint, created_at FROM ssh_keys WHERE user_id = ? ORDER BY created_at`, u.ID)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []sshKeyView{}
+	for rows.Next() {
+		var k sshKeyView
+		var pub string
+		rows.Scan(&k.ID, &k.Name, &pub, &k.Fingerprint, &k.Created)
+		k.Type, _, _ = strings.Cut(pub, " ")
+		out = append(out, k)
+	}
+	writeJSON(w, 200, out)
+}
+
+// parseSSHKey checks a pasted public key and returns it as one clean
+// authorized_keys line (type and key, without the comment) and its fingerprint.
+func parseSSHKey(text string) (line, fingerprint, comment string, err error) {
+	text = strings.TrimSpace(text)
+	if strings.Contains(text, "PRIVATE KEY") {
+		return "", "", "", errors.New("that is a private key: paste the public one (the .pub file), and keep the private key to yourself")
+	}
+	if strings.Count(text, "\n") > 0 {
+		return "", "", "", errors.New("paste one public key, on one line")
+	}
+	key, comment, options, _, err := ssh.ParseAuthorizedKey([]byte(text))
+	if err != nil {
+		return "", "", "", errors.New("that is not an SSH public key: it starts with ssh-ed25519, ecdsa-sha2-… or ssh-rsa")
+	}
+	if len(options) > 0 {
+		return "", "", "", errors.New("paste the key without options in front of it")
+	}
+	switch key.Type() {
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256:
+	case ssh.KeyAlgoRSA:
+		ck, ok := key.(ssh.CryptoPublicKey)
+		if pk, isRSA := ck.CryptoPublicKey().(*rsa.PublicKey); !ok || !isRSA || pk.N.BitLen() < 2048 {
+			return "", "", "", errors.New("an RSA key must have at least 2048 bits; ed25519 is better")
+		}
+	default:
+		return "", "", "", errors.New("that kind of key is not accepted (" + key.Type() + "): use ed25519")
+	}
+	line = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	return line, ssh.FingerprintSHA256(key), comment, nil
+}
+
+func (s *Server) handleAddSSHKey(w http.ResponseWriter, r *http.Request, u account) {
+	var req struct {
+		Name      string `json:"name"`
+		PublicKey string `json:"public_key"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	line, fp, comment, err := parseSSHKey(req.PublicKey)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = strings.TrimSpace(comment)
+	}
+	if name == "" {
+		name = "key"
+	}
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM ssh_keys WHERE user_id = ?`, u.ID).Scan(&n)
+	if n >= sshKeysPerUser {
+		fail(w, 409, fmt.Sprintf("you have %d keys, the most one person may have", n))
+		return
+	}
+	id := newID("k")
+	if _, err := s.db.Exec(`INSERT INTO ssh_keys(id, user_id, name, public_key, fingerprint, created_at) VALUES(?,?,?,?,?,?)`,
+		id, u.ID, name, line, fp, nowMS()); err != nil {
+		if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "unique") {
+			fail(w, 409, "you added this key already")
+			return
+		}
+		fail(w, 500, err.Error())
+		return
+	}
+	s.keysChanged(u.ID)
+	t, _, _ := strings.Cut(line, " ")
+	writeJSON(w, 200, sshKeyView{ID: id, Name: name, Type: t, Fingerprint: fp, Created: nowMS()})
+}
+
+func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request, u account) {
+	res, err := s.db.Exec(`DELETE FROM ssh_keys WHERE id = ? AND user_id = ?`, r.PathValue("id"), u.ID)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		fail(w, 404, "no such key")
+		return
+	}
+	s.keysChanged(u.ID)
+	writeJSON(w, 200, map[string]string{"deleted": r.PathValue("id")})
+}
+
+// keysChanged tells the machines that keep a person's VPSs: their SSH servers
+// take the new list at once.
+func (s *Server) keysChanged(userID string) {
+	machines := s.ids(`SELECT DISTINCT machine_id FROM vps WHERE created_by = ? AND machine_id <> '' AND state NOT IN ('deleted','lost','waiting')`, userID)
+	for _, m := range machines {
+		s.db.Exec(`UPDATE machines SET version = version + 1 WHERE id = ?`, m)
+		s.waits.wake(m)
+	}
+}

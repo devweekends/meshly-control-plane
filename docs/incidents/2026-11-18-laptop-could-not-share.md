@@ -1,6 +1,6 @@
 # A Windows laptop could not be shared
 
-2026-11-18 · Status: Fixed. The new Meshly.zip has been in the downloads since 2026-11-18 11:51 UTC
+2026-11-18 · Status: Fixed. The new Meshly.zip went into the downloads by hand on 2026-11-18 11:51 UTC. The fix wasn't on GitHub's `dev` yet, so the first automatic deploys (2026-11-21) put back a Meshly.zip without it, until the fix reached `dev` later that day
 
 ## What happened
 
@@ -33,7 +33,7 @@ A smaller fault found on the way: the PID file lives on disk, so after Ubuntu re
 
 ## Fix
 
-- Meshly.exe keeps Ubuntu running while its agent answers. It holds one `wsl.exe` that only sleeps, under `flock`, so there is one per distro however often Meshly is opened. It survives the window closing and ends when Ubuntu stops. [Decision 0022](../decisions/0022-keep-wsl-awake.md) has the options.
+- Meshly.exe keeps Ubuntu running while its agent answers. It holds one `wsl.exe` that only sleeps, under `flock`, so there is one per distro however often Meshly is opened. It survives the window closing and ends when Ubuntu stops. [Decision 0027](../decisions/0027-keep-wsl-awake.md) has the options.
 - `stop-agent.sh` (new) stops the agent and waits until it has gone, up to a minute, then kills it. The installer and `update-agent.sh` use it.
 - `start-agent.sh` counts only a process running `/opt/meshly/agent` as running, so a stale PID file can't fool it. If another program holds `127.0.0.1:7070`, it refuses and names that program. For `ccloud-agent`, it prints the command that turns it off. If the holder is the agent itself, it rewrites the PID file.
 - **Start sharing** runs the start script that came with Meshly.exe, so laptops installed by an older Meshly get the fixed script without joining again.

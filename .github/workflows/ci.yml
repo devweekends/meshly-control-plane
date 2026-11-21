@@ -2,6 +2,10 @@
 # tests (with PostgreSQL, VictoriaMetrics and VictoriaLogs) and builds.
 # Runs on pull requests and on pushes to dev and main. Actions are pinned to
 # commits, not tags, so a moved tag can't change what runs here.
+#
+# On a push, once everything passes, it also builds the release bundle that
+# the live server installs by itself (scripts/ops/meshly-deploy.sh). GitHub
+# holds no key to the server: the server fetches the bundle.
 name: CI
 
 on:
@@ -99,3 +103,53 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/$c
           done
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/meshly-desktop
+          # ccloud ssh runs on people's own computers, to reach their VPSs.
+          for p in windows/amd64 darwin/arm64 darwin/amd64; do
+            CGO_ENABLED=0 GOOS=${p%/*} GOARCH=${p#*/} go build -o /dev/null ./cmd/ccloud
+          done
+
+  # What the live server installs: the same files as a deploy by hand
+  # (docs/operations.md), with their checksums and the commit they came from.
+  # Only for pushes, and only once the jobs above pass, so a bundle always
+  # comes from a tested commit. The server looks for it by this job's
+  # artifact name, "meshly-release".
+  release:
+    name: Release bundle
+    needs: [dashboard, go]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # The dashboard is the committed internal/cp/ui, as in a deploy by hand:
+      # no npm here.
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          bash scripts/package-provider.sh https://meshlycloud.com https://tunnel.meshlycloud.com
+          mkdir -p dist/server
+          GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
+      - name: Bundle
+        run: |
+          mkdir release
+          cp dist/server/controlplane dist/Meshly.zip dist/download/* release/
+          echo "$GITHUB_SHA" > release/COMMIT
+          cd release
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      # About 30 MB, kept 1 day: the server takes a bundle within minutes, and
+      # a rollback uses the copy the server keeps. Longer would fill the
+      # owner's Actions storage.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meshly-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
