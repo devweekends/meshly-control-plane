@@ -73,6 +73,8 @@ Date · Status: Fixed | Open
 | [0019](decisions/0019-changing-a-running-apps-variables.md) | Changing a running app's variables | Accepted |
 | [0020](decisions/0020-admin-user-view.md) | The platform admin can see the dashboard as a normal account does | Accepted |
 | [0021](decisions/0021-read-images-before-deploying.md) | Read an image's details before deploying it: its CPU type and its port | Accepted |
+| [0022](decisions/0022-keep-wsl-awake.md) | Keeping Ubuntu running on a shared Windows laptop | Accepted |
+| [0023](decisions/0023-sign-in-with-google-and-github.md) | Sign in with Google and GitHub | Accepted |
 
 ## Incidents
 

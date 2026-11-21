@@ -7,6 +7,8 @@ One platform, one API and one database for two clouds:
 
 Consumers deploy a container image and get a public URL (`https://<app>.<apps-domain>`). The owner of a shared machine always comes first.
 
+### Signing in
+
 People sign up and log in with an email and a password, or with **Continue with Google** or **Continue with GitHub** when the server has those set up ([0023](docs/decisions/0023-sign-in-with-google-and-github.md), [operations](docs/operations.md#sign-in-with-google)). The first time, sign-up asks only which cloud and role, with no password. If a password account already has that email, its password is asked once to join the two; after that the button signs straight in. Signing in with GitHub also connects GitHub for importing repositories. **Account** in the account menu shows the ways someone signs in: they can connect or disconnect Google and GitHub, and set or change a password, which the desktop app and the `ccloud` CLI need. The last way in can't be removed.
 
 **Docs:** [`docs/README.md`](docs/README.md) has the roadmap, the decisions behind the system and what they cost, what went wrong and why, and how to run the live platform. Every change updates them in the same commit.

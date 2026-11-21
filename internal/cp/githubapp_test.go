@@ -53,6 +53,9 @@ type fakeHub struct {
 	accounts   int // installations people have; 0 means they have to install it
 	expiring   bool
 	serial     int
+	// emails are each login's email addresses (signing in with GitHub); a login
+	// missing here gets 403, as when the App lacks the "Email addresses" permission.
+	emails map[string][]map[string]any
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -65,6 +68,17 @@ func newFakeHub(t *testing.T) *fakeHub {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /login/oauth/access_token", h.exchange)
 	mux.HandleFunc("GET /user", h.user)
+	mux.HandleFunc("GET /user/emails", func(w http.ResponseWriter, r *http.Request) {
+		login := h.login(r)
+		h.mu.Lock()
+		list, ok := h.emails[login]
+		h.mu.Unlock()
+		if login == "" || !ok {
+			w.WriteHeader(403)
+			return
+		}
+		json.NewEncoder(w).Encode(list)
+	})
 	mux.HandleFunc("GET /user/installations", h.installations)
 	mux.HandleFunc("GET /user/installations/{id}/repositories", h.repositories)
 	mux.HandleFunc("GET /app", h.appInfo)

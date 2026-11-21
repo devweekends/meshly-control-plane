@@ -52,8 +52,18 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/auth/signup", jsonWrites(s.handleSignup))
 	api("POST /api/v1/auth/login", jsonWrites(s.handleLogin))
 	api("POST /api/v1/auth/logout", jsonWrites(s.handleLogout))
+	// Signing in with Google or GitHub (signin.go). GitHub comes back through
+	// the GitHub App's callback, /api/v1/github/callback.
+	api("GET /api/v1/auth/providers", s.handleProviders)
+	api("GET /api/v1/auth/{provider}/start", s.handleSigninStart)
+	api("GET /api/v1/auth/google/callback", s.handleGoogleCallback)
+	api("GET /api/v1/auth/pending", s.handlePending)
+	api("DELETE /api/v1/auth/pending", jsonWrites(s.handleCancelPending))
 	api("GET /api/v1/me", s.signedIn(s.handleMe))
 	api("PUT /api/v1/me/role", s.signedIn(s.handleSetRole))
+	api("GET /api/v1/me/sign-in", s.signedIn(s.handleMySignins))
+	api("DELETE /api/v1/me/sign-in/{provider}", s.signedIn(s.handleUnlink))
+	api("PUT /api/v1/me/password", s.signedIn(s.handleSetPassword))
 	api("GET /api/v1/credits", s.signedIn(s.handleCredits))
 	// Consumers: deploy
 	api("GET /api/v1/pool", s.signedIn(s.handlePool))

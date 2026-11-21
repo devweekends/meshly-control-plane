@@ -26,8 +26,10 @@ import (
 // account belongs to one cloud.
 //
 // The platform admin (is_admin) runs everything; the first person to sign up
-// is it. A password is kept only as a salted
-// PBKDF2-SHA256 hash. Logging in creates a random session token: the web app
+// is it. People sign in with a password, kept only as a salted PBKDF2-SHA256
+// hash, or with Google or GitHub (signin.go); an account made with Google or
+// GitHub has no password until its owner sets one under Account, which the
+// desktop app and the CLI need. Logging in creates a random session token: the web app
 // keeps it in an HttpOnly cookie, the desktop app and the CLI in their settings
 // files (sent as a Bearer token), and the database keeps only its hash.
 
@@ -160,10 +162,21 @@ type sessionReply struct {
 	Token string  `json:"token,omitempty"`
 }
 
+// handleSignup makes an account with a password, or, with no password and a
+// pending sign-in (signin.go), with the Google or GitHub account that vouched
+// for its email.
 func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	var c credentials
 	if !readJSON(w, r, &c) {
 		return
+	}
+	pending, viaProvider := s.pendingOf(r)
+	viaProvider = viaProvider && c.Password == ""
+	if viaProvider {
+		c.Email = pending.Email
+		if strings.TrimSpace(c.Name) == "" {
+			c.Name = pending.Name
+		}
 	}
 	c.Email, c.Name = normEmail(c.Email), strings.TrimSpace(c.Name)
 	switch {
@@ -173,8 +186,11 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	case !plainText(c.Name, 60):
 		fail(w, 400, "enter your name (up to 60 characters)")
 		return
-	case len(c.Password) < 8 || len(c.Password) > 200:
+	case !viaProvider && (len(c.Password) < 8 || len(c.Password) > 200):
 		fail(w, 400, "use a password of 8 to 200 characters")
+		return
+	case viaProvider && s.signinOwner(pending.Provider, pending.Subject) != "":
+		fail(w, 409, "this account already signs in to Meshly: log in instead")
 		return
 	}
 	if c.Role == "" {
@@ -208,21 +224,28 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "org.mode must be community, create or invite")
 		return
 	}
-	hash, err := hashPassword(c.Password)
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
+	hash := "" // an account made with Google or GitHub has no password until its owner sets one
+	if !viaProvider {
+		var err error
+		if hash, err = hashPassword(c.Password); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
 	}
 	// The first person to sign up runs this platform: they become its admin.
 	id, now := newID("u"), nowMS()
-	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, role, org_id, org_role, created_at, is_admin)
-VALUES(?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Name, hash, c.Role, nullStr(orgID), orgRole, now); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, role, org_id, org_role, created_at, email_verified, is_admin)
+VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Name, hash, c.Role, nullStr(orgID), orgRole, now, viaProvider); err != nil {
 		if isUnique(err) {
 			fail(w, 409, "an account with this email already exists: log in instead")
 			return
 		}
 		fail(w, 500, err.Error())
 		return
+	}
+	if viaProvider {
+		s.addSignin(id, pending.identity())
+		dropCookie(w, r, pendingCookie, securePendingCookie)
 	}
 	if orgID == "" {
 		s.db.Exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, at) VALUES(?,?,'welcome credits',?)`, id, welcomeMC, now)
@@ -244,20 +267,58 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var hash string
 	u, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+`, u.pass_hash FROM users u LEFT JOIN orgs o ON o.id = u.org_id
 WHERE u.email = ?`, normEmail(c.Email)), &hash)
+	if err == nil && hash == "" {
+		// Made with Google or GitHub, and no password set yet.
+		if clientOf(r) == "web" {
+			fail(w, 401, "this account signs in with "+s.signinNames(u.ID)+": use that button")
+		} else {
+			fail(w, 401, "this account has no password yet: set one on the website, under Account, then log in here")
+		}
+		return
+	}
 	if err != nil || !passwordMatches(hash, c.Password) {
 		fail(w, 401, "wrong email or password")
 		return
+	}
+	// The password step of a Google or GitHub sign-in (signin.go): with the
+	// account's password given, the provider that vouched for its email joins it.
+	if p, ok := s.pendingOf(r); ok && p.Email == u.Email {
+		if s.addSignin(u.ID, p.identity()) {
+			log.Printf("accounts: %s can sign in with %s (%s)", u.Email, p.Provider, p.Label)
+		}
+		dropCookie(w, r, pendingCookie, securePendingCookie)
 	}
 	s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMS())
 	s.replySession(w, r, u)
 }
 
+// signinNames names the providers an account signs in with, such as "Google".
+func (s *Server) signinNames(userID string) string {
+	var names []string
+	for _, p := range s.signinsOf(userID).Providers {
+		if p.Linked {
+			names = append(names, map[string]string{providerGoogle: "Google", providerGitHub: "GitHub"}[p.Provider])
+		}
+	}
+	if len(names) == 0 {
+		return "Google or GitHub"
+	}
+	return strings.Join(names, " or ")
+}
+
+// newSession records a session and returns its token, which only the person holds.
+func (s *Server) newSession(userID, client string) string {
+	token := newSecret()
+	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, client, expires_at) VALUES(?,?,?,?)`,
+		hashToken(token), userID, client, time.Now().Add(sessionTTL).UnixMilli())
+	return token
+}
+
 // replySession starts a session: a cookie for the web app, the token itself
 // for the desktop app.
 func (s *Server) replySession(w http.ResponseWriter, r *http.Request, u account) {
-	token, client := newSecret(), clientOf(r)
-	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, client, expires_at) VALUES(?,?,?,?)`,
-		hashToken(token), u.ID, client, time.Now().Add(sessionTTL).UnixMilli())
+	client := clientOf(r)
+	token := s.newSession(u.ID, client)
 	reply := sessionReply{User: u}
 	if client != "web" {
 		reply.Token = token

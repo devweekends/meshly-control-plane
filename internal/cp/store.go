@@ -194,6 +194,17 @@ CREATE INDEX IF NOT EXISTS domains_workload ON domains(workload_id);
 -- Certificates and the ACME account key for custom domains (autocert's cache),
 -- sealed with the secrets key when there is one.
 CREATE TABLE IF NOT EXISTS certs(key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at BIGINT NOT NULL);
+-- Signing in with Google or GitHub (signin.go): each account a person signs in
+-- with, at most one of each provider per Meshly account. subject is the
+-- provider's own id for them, which never changes; label is what we show (an
+-- email for Google, a login for GitHub). email_verified: a provider vouched for
+-- the account's email, so another provider vouching for it may join the same
+-- account. Accounts made with a password alone have never proved their email.
+CREATE TABLE IF NOT EXISTS sign_ins(
+  provider TEXT NOT NULL, subject TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, PRIMARY KEY (provider, subject));
+CREATE UNIQUE INDEX IF NOT EXISTS sign_ins_user ON sign_ins(user_id, provider);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

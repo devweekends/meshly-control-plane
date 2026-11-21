@@ -56,6 +56,10 @@ paths:
               type: object
               required: [email, password]
               properties: { email: { type: string }, password: { type: string } }
+      description: >-
+        With a pending sign-in for this account's email (the password step, /login?link=…), the right password also
+        joins that Google or GitHub account to it. An account made with Google or GitHub that has no password yet
+        answers 401 saying so.
       responses:
         "200": { $ref: "#/components/responses/Session" }
         "401": { $ref: "#/components/responses/Error" }
@@ -63,6 +67,61 @@ paths:
     post:
       tags: [accounts]
       responses: { "200": { description: Logged out } }
+  /api/v1/auth/providers:
+    get:
+      tags: [accounts]
+      summary: Which sign-in buttons this server offers
+      security: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object, properties: { google: { type: boolean }, github: { type: boolean } } }
+  /api/v1/auth/{provider}/start:
+    get:
+      tags: [accounts]
+      summary: Open in the browser to sign in with google or github (decision 0023)
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [google, github] } }
+        - { name: link, in: query, schema: { type: string }, description: "any value: add it to the signed-in account (Account page)" }
+        - { name: invite, in: query, schema: { type: string }, description: "an organization's invite code, kept for the sign-up that may follow" }
+      responses:
+        "302": { description: "To the provider, with a short-lived flow cookie; or back with ?signin=off, or to /login when linking signed out" }
+  /api/v1/auth/google/callback:
+    get:
+      tags: [accounts]
+      summary: Where Google sends people back. GitHub comes back through /api/v1/github/callback
+      security: []
+      description: >-
+        Needs the flow cookie of the browser that started the sign-in, once. Ends on "/" signed in; on
+        /signup?with=google (no account has the email: choose a cloud); on /login?link=google (a password account
+        has it: its password once); or with ?signin=denied, expired, failed, email, unverified, off, another, taken
+        (on /login, or /account when linking), or linked (on /account).
+      responses:
+        "302": { description: See above }
+  /api/v1/auth/pending:
+    get:
+      tags: [accounts]
+      summary: Whom a provider vouched for, while sign-up or the password step finishes (10 minutes)
+      security: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  provider: { type: string, enum: [google, github] }
+                  email: { type: string }
+                  name: { type: string }
+                  label: { type: string, description: "their GitHub login, or their Google address" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [accounts]
+      summary: Forget it ("Not now", "Change")
+      security: []
+      responses: { "200": { description: Forgotten } }
   /api/v1/me:
     get:
       tags: [accounts]
@@ -82,6 +141,37 @@ paths:
             schema: { $ref: "#/components/schemas/RoleChange" }
       responses:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+  /api/v1/me/sign-in:
+    get:
+      tags: [accounts]
+      summary: The ways this account signs in (Account page)
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SigninMethods" } } } }
+  /api/v1/me/sign-in/{provider}:
+    delete:
+      tags: [accounts]
+      summary: Stop a provider signing in to this account. Its GitHub connection for imports stays
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [google, github] } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SigninMethods" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "It is the only way in: set a password or connect another first" }
+  /api/v1/me/password:
+    put:
+      tags: [accounts]
+      summary: Set a first password, or change it (current needed); a change ends the account's other sessions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties: { current: { type: string }, password: { type: string, minLength: 8, maxLength: 200 } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SigninMethods" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { description: The current password is not right }
   /api/v1/orgs:
     get:
       tags: [admin]
@@ -231,6 +321,7 @@ paths:
         Needs the state /github/connect made for the signed-in person. Ends on the import page with ?github=connected,
         denied, expired, failed or off, or on GitHub to install the App if they have no installation. A request with no
         state starts /github/connect again, since the code it carries could be anyone's. installation_id is ignored.
+        A state starting with "in." is a sign-in with GitHub instead, and ends as /api/v1/auth/google/callback does.
       responses:
         "302": { description: See above }
   /api/v1/github/webhook:
@@ -1034,7 +1125,9 @@ components:
         file: { type: string }
     SignupRequest:
       type: object
-      required: [email, name, password]
+      description: >-
+        email, name and password; or, with a pending Google or GitHub sign-in (its cookie), no email and no password:
+        the email is the one the provider vouched for, and name defaults to the provider's.
       properties:
         email: { type: string }
         name: { type: string, maxLength: 60 }
@@ -1046,6 +1139,19 @@ components:
             mode: { type: string, enum: [community, create, invite], default: community, description: "create: you become the new organization's admin; invite: you join as a server maintainer or a member, whichever link it is" }
             name: { type: string, description: "create: its name" }
             invite: { type: string, description: "invite: the code from the invite link" }
+    SigninMethods:
+      type: object
+      properties:
+        password: { type: boolean, description: the account has a password }
+        providers:
+          type: array
+          items:
+            type: object
+            properties:
+              provider: { type: string, enum: [google, github] }
+              enabled: { type: boolean, description: this server offers it }
+              linked: { type: boolean }
+              label: { type: string, description: "the Google address or GitHub login it signs in with" }
     RoleChange:
       type: object
       properties:
