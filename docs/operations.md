@@ -82,6 +82,7 @@ This adds "Continue with Google" to the log-in and sign-up pages ([0028](decisio
    - **Authorized JavaScript origins:** none needed.
 4. Copy the **client ID** and **client secret**. Google may show the secret only once.
 5. Under **Audience**, click **Publish app**. While it is in **Testing**, only the test users listed there can sign in. We ask only for `openid`, `email` and `profile`, so Google needs no review. Uploading a logo starts a brand check, so leave it out unless you want that.
+6. **Show "Meshly" on Google's screen.** Until Google verifies the branding, its sign-in screen names the domain ("Sign in to meshlycloud.com") instead of the app. Under **Branding**, set the app home page `https://meshlycloud.com`, the privacy policy `https://meshlycloud.com/privacy`, the terms `https://meshlycloud.com/terms` and the authorized domain `meshlycloud.com`. Prove the domain is ours in Google Search Console, with the same Google account: it gives a TXT record for Cloudflare's DNS. Then submit it in **Verification Center**. `support@meshlycloud.com`, the contact on both pages, must receive mail first ([0029](decisions/0029-privacy-policy-and-terms.md)).
 
 On the main server, this asks for both without showing the secret:
 
