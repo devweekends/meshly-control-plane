@@ -248,6 +248,9 @@ type copyView struct {
 	HealthError string `json:"health_error,omitempty"`
 	Restarts    int    `json:"restarts,omitempty"`
 	Current     bool   `json:"current,omitempty"` // it runs the app's target build and variables
+	// Listening: the ports its app listens on inside the container, as its
+	// machine last saw them; absent while not known (decision 0032).
+	Listening *[]proto.ListenPort `json:"listening,omitempty"`
 }
 
 // rolloutView is a redeploy under way: copies on the new build that serve
@@ -344,16 +347,22 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 		v.Health = &hc
 	}
 	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output, i.config_rev,
-  i.health, i.health_error, i.restarts
+  i.health, i.health_error, i.restarts, i.listening
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
 	var lastLogs, lastErr string
 	if err == nil {
 		for rows.Next() {
 			var c copyView
-			var out string
+			var out, listen string
 			var rev int64
 			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out, &rev,
-				&c.Health, &c.HealthError, &c.Restarts)
+				&c.Health, &c.HealthError, &c.Restarts, &listen)
+			if listen != "" {
+				var ports []proto.ListenPort
+				if json.Unmarshal([]byte(listen), &ports) == nil {
+					c.Listening = &ports
+				}
+			}
 			c.Current = c.Digest == rec.digest && rev == rec.configRev
 			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
 				lastLogs = out

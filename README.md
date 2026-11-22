@@ -95,6 +95,7 @@ An app's page ([0031](docs/decisions/0031-what-an-apps-page-shows.md)):
 - **Logs** shows the running copies first, the serving one first of all, with a list to pick any copy, a filter, and **Download**; the history searches and downloads the same way.
 - **Overview** lists the current copies first, with the old ones folded away, and counts as serving only the copies meant to serve (a standby waits).
 - A failed health check names the app's own port, and an image that lists other ports than the one given has to be picked from, or the port kept on purpose.
+- **The ports the app really listens on**, read by its machine once it runs ([0032](docs/decisions/0032-see-the-ports-an-app-listens-on.md)). When the app's port isn't among them, the page says so and offers each as a button: a click moves the app to that port one copy at a time (`PUT …/config` with `port`), and a copy that fails puts the old port back. An app bound to 127.0.0.1 inside its container is pointed out too, since nothing from outside reaches it.
 
 ## Secrets
 

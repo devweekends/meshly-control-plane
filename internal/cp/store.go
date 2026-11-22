@@ -141,6 +141,9 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS health TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS health TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS health_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
+-- listening: the ports a running copy's app listens on, as its agent reads them
+-- (JSON; '' while not known, decision 0032).
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS listening TEXT NOT NULL DEFAULT '';
 -- Organizations (orgs.go): each person who brings servers has their own
 -- server key (users.server_key), and the servers that join with it are theirs.
 -- maintainer_code is the invite link for those people, invite_code the one for

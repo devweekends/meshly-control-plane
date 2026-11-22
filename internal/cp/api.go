@@ -480,6 +480,11 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			if rep.Health != "" { // agents before health checks send none: keep ''
 				tx.Exec(`UPDATE instances SET health = ?, health_error = ?, restarts = ? WHERE id = ?`, rep.Health, rep.HealthError, rep.Restarts, rep.ID)
 			}
+			if rep.Listening != nil { // what its app listens on (decision 0032); written only when it changed
+				if b, err := json.Marshal(rep.Listening); err == nil {
+					tx.Exec(`UPDATE instances SET listening = ? WHERE id = ? AND listening != ?`, string(b), rep.ID, string(b))
+				}
+			}
 			if rep.Tunnel && role == proto.RolePrimary {
 				// A copy that took over is now reachable: the failover is complete.
 				tx.Exec(`UPDATE failovers SET serving_at = ? WHERE to_instance = ? AND serving_at = 0`, now, rep.ID)

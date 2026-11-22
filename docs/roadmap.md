@@ -48,6 +48,8 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 - A standby removed because the owner needed memory is placed on the same machine again (12 times in 4 days for one app): the scheduler skips a machine where a copy failed, not one where it was removed.
 - Request numbers for HTTP/2 without TLS, and for apps on machines whose agent is older than 2026-11-22.
 
+**The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
+
 ## Phase 0: Safe for strangers
 
 These protect the people already on the platform. The first group was verified on 2026-11-03 against the real control plane and a real browser. A re-read of the code on 2026-11-08 found the cookie, header, rate-limit, `/v1/*`, reserved-name and network items still open; the others were not re-checked.

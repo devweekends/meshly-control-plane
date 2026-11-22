@@ -45,7 +45,7 @@ Request (`SyncRequest`):
 
 - `have_version`: the desired-state version the agent runs.
 - `instances[]`: `{id, state, exit_code?, output?, error?, tunnel, lines?, health?,
-  health_error?, restarts?}`, with
+  health_error?, restarts?, listening}`, with
   state one of starting, running, exited, failed, evicted; `tunnel` says its Piko
   tunnel is connected; `output` is the last 200 lines (16 KB) of a copy that
   ended (agents built before `lines` also sent it for running services every 30 s).
@@ -62,6 +62,13 @@ Request (`SyncRequest`):
   (kept after it recovers); restarts for failing them. Both are forgotten once
   the copy has been healthy for 10 minutes. A copy the agent gave up on is reported `failed`
   with `error` "unhealthy: … (after 3 restarts)".
+- `listening` (running services): `[{port, loopback?}]`, the TCP ports the app
+  listens on inside its container, read by the agent from `/proc/<pid>/net/tcp`
+  and `tcp6` of the container's main process (nothing runs inside it);
+  `loopback` when every socket on that port is on 127.0.0.1 or ::1. `null` when
+  not known (a job, no process id, an agent from before 2026-11-23), `[]` when it
+  listens on nothing. The control plane keeps the last one it got
+  ([0032](../docs/decisions/0032-see-the-ports-an-app-listens-on.md)).
 - `host`: free CPU and memory after the owner's reserve, busy %, totals,
   `hw_cpu_milli`/`hw_mem_mb`, `kvm` (`/dev/kvm` opens: the machine could run
   a VPS as a microVM; asked once per agent start), `vps_store` (the machine
