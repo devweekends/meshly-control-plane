@@ -1391,7 +1391,12 @@ components:
         is_admin: { type: boolean, description: the platform admin }
     Credits:
       type: object
-      properties: { balance: { type: number }, earned: { type: number }, spent: { type: number } }
+      properties:
+        balance: { type: number }
+        earned: { type: number }
+        spent: { type: number }
+        spend_per_hour: { type: number, description: "what this person's running apps cost an hour right now (community cloud only)" }
+        earn_per_hour: { type: number, description: "what this person's machines earn an hour right now" }
     Me:
       type: object
       properties:
@@ -1470,6 +1475,10 @@ components:
         mem_free_mb: { type: integer }
         fits: { type: object, additionalProperties: { type: integer } }
         sizes: { type: object, additionalProperties: { $ref: "#/components/schemas/Size" } }
+        free:
+          type: array
+          description: what each machine has free, without saying whose it is; the deploy form checks a custom size against it
+          items: { type: object, properties: { cpu_milli: { type: integer }, mem_mb: { type: integer } } }
     DeploymentRequest:
       type: object
       required: [name]

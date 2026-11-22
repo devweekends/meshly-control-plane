@@ -2,6 +2,7 @@ package cp
 
 import (
 	"database/sql"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -128,20 +129,35 @@ func wholeMinutes(start, end int64) int64 {
 	return start + (end-start+minute-1)/minute*minute
 }
 
-// credits is a person's balance and what they earned and spent, in credits.
+// credits is a person's balance and what they earned and spent, in credits,
+// and what their open leases cost and earn an hour right now: the dashboard
+// says from these how long a balance lasts (decision 0030).
 type credits struct {
-	Balance float64 `json:"balance"`
-	Earned  float64 `json:"earned"`
-	Spent   float64 `json:"spent"`
+	Balance      float64 `json:"balance"`
+	Earned       float64 `json:"earned"`
+	Spent        float64 `json:"spent"`
+	SpendPerHour float64 `json:"spend_per_hour"`
+	EarnPerHour  float64 `json:"earn_per_hour"`
 }
 
 func (s *Server) creditsOf(userID string) credits {
-	var bal, earned, spent int64
+	var bal, earned, spent, spendMin, earnMin int64
 	s.db.QueryRow(`SELECT COALESCE(SUM(delta_mc), 0),
   COALESCE(SUM(delta_mc) FILTER (WHERE lease_id != '' AND delta_mc > 0), 0),
   COALESCE(SUM(-delta_mc) FILTER (WHERE lease_id != '' AND delta_mc < 0), 0)
 FROM credit_ledger WHERE user_id = ?`, userID).Scan(&bal, &earned, &spent)
-	return credits{Balance: float64(bal) / 1000, Earned: float64(earned) / 1000, Spent: float64(spent) / 1000}
+	// The rates the meter bills (rateMC), for the open leases: an app copy's
+	// or a VPS's. Inside an organization (org_id set) nobody pays.
+	rate := fmt.Sprintf(`units * CASE WHEN role = 'standby' THEN %d ELSE %d END`, rateStandbyMC, ratePrimaryMC)
+	if err := s.db.QueryRow(`SELECT
+  COALESCE(SUM(`+rate+`) FILTER (WHERE consumer_id = ?), 0),
+  COALESCE(SUM(`+rate+`) FILTER (WHERE provider_id = ?), 0)
+FROM leases WHERE end_at = 0 AND org_id IS NULL AND (consumer_id = ? OR provider_id = ?)`,
+		userID, userID, userID, userID).Scan(&spendMin, &earnMin); err != nil {
+		log.Printf("credits: rates for %s: %v", userID, err)
+	}
+	return credits{Balance: float64(bal) / 1000, Earned: float64(earned) / 1000, Spent: float64(spent) / 1000,
+		SpendPerHour: float64(spendMin*60) / 1000, EarnPerHour: float64(earnMin*60) / 1000}
 }
 
 type ledgerEntry struct {

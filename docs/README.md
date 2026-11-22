@@ -81,6 +81,7 @@ Date · Status: Fixed | Open
 | [0027](decisions/0027-keep-wsl-awake.md) | Keeping Ubuntu running on a shared Windows laptop | Accepted |
 | [0028](decisions/0028-sign-in-with-google-and-github.md) | Sign in with Google and GitHub | Accepted |
 | [0029](decisions/0029-privacy-policy-and-terms.md) | A privacy policy and terms in plain words, saying what really happens | Accepted |
+| [0030](decisions/0030-plain-words-and-prices.md) | The dashboard says what things cost and whether they can start, in plain words | Accepted |
 
 ## Incidents
 
