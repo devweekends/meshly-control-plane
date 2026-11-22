@@ -322,6 +322,14 @@ type poolView struct {
 	MemFree  int            `json:"mem_free_mb"`
 	Fits     map[string]int `json:"fits"` // how many of each size could start now
 	Sizes    map[string]any `json:"sizes"`
+	// Free is what each machine has free, without saying whose it is: the
+	// deploy form checks a custom size against it before it is created.
+	Free []freeView `json:"free"`
+}
+
+type freeView struct {
+	CPUMilli int `json:"cpu_milli"`
+	MemMB    int `json:"mem_mb"`
 }
 
 func sizesView() map[string]any {
@@ -346,10 +354,11 @@ func (s *Server) handlePool(w http.ResponseWriter, r *http.Request, u account) {
 		fail(w, 500, err.Error())
 		return
 	}
-	v := poolView{Machines: len(ms), Fits: map[string]int{}, Sizes: sizesView()}
+	v := poolView{Machines: len(ms), Fits: map[string]int{}, Sizes: sizesView(), Free: []freeView{}}
 	for _, m := range ms {
 		v.MemTotal += m.MemMB
 		v.MemFree += m.FreeMemMB
+		v.Free = append(v.Free, freeView{CPUMilli: m.FreeCPUMilli, MemMB: m.FreeMemMB})
 		for name, units := range appSizes {
 			v.Fits[name] += min(m.FreeCPUMilli/(units*unitCPU), m.FreeMemMB/(units*unitMem))
 		}

@@ -77,6 +77,16 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 
 Every failover is recorded (from, to, how, seconds back to serving) and shown in the dashboard.
 
+## What the deploy form and the dashboard tell you
+
+The dashboard says what an app costs and whether it can start before it is created, in plain words ([0030](docs/decisions/0030-plain-words-and-prices.md)):
+
+- **Prices on every choice.** Each size and reliability card in **New deployment** shows its credits an hour, and the cost says how it is made up ("60 an hour to serve, 15 for the warm standby") and how long the balance lasts with it.
+- **Room, before creating.** The form reads `GET /api/v1/pool`, which lists what each machine has free without saying whose it is (`free`). Every copy needs a machine of its own, so it says when nothing has room ("It won't start yet"), and when a standby or some active copies will wait for more machines. The app can still be created: it starts when there is room.
+- **How long credits last.** `/api/v1/me` and `/api/v1/credits` carry `spend_per_hour` and `earn_per_hour`, the rates of the person's open leases right now. The Credits page shows them and how long the balance lasts at that rate, net of what their machines earn. With under 2 hours left, or once it is used up, a bar on every page says so and offers **Share a machine**. Nothing stops an app at zero yet ([roadmap](docs/roadmap.md)).
+- **One way in.** **New deployment** starts both an image and a GitHub repository (its **GitHub repository** choice opens the import page).
+- An address that leads nowhere shows **Page not found** instead of the home page.
+
 ## Secrets
 
 An app's secrets are stored encrypted (AES-256-GCM under `SECRETS_KEY`) and never shown again; the dashboard shows each one's name and where it is. Where a secret goes depends on the cloud:
@@ -124,7 +134,7 @@ Every machine and the builder are x86 (`linux/amd64`). Before an image is deploy
 
 ## Import from GitHub
 
-With the [GitHub App](docs/operations.md#github-app) set up, people connect GitHub on this page, pick a repository from their list, and can deploy private ones. Their access is GitHub's answer to their own token each time ([0014](docs/decisions/0014-github-app.md)). A public repository can always be pasted by address. Each app has an **Add variable** button for anything the code didn't show, one at a time or by pasting `NAME=value` lines.
+It starts from **New deployment → GitHub repository**. With the [GitHub App](docs/operations.md#github-app) set up, people connect GitHub on this page, pick a repository from their list, and can deploy private ones. Their access is GitHub's answer to their own token each time ([0014](docs/decisions/0014-github-app.md)). A public repository can always be pasted by address. Each app has an **Add variable** button for anything the code didn't show, one at a time or by pasting `NAME=value` lines.
 
 `/deploy/import` reads a repository before anything is built (`GET /api/v1/repositories/inspect`) and shows the apps in it: framework, commands, port, the variables they read, what they depend on, what would go wrong, and why we think so. One app can go to the deploy form already filled in. Several can be deployed together (`POST /api/v1/imports`): all of them or none, from one commit, with each app's address in the others' variables wherever the code shows what shape it takes. The code is `internal/detect`, which only reads files. See [0013](docs/decisions/0013-detect-apps-before-building.md) and [0018](docs/decisions/0018-import-apps-together.md).
 

@@ -312,7 +312,8 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 
 	// Each consumer sees and uses only their own cloud, whatever ?org= says.
 	var pool poolView
-	if dave.do("GET", "/api/v1/pool?org=community", nil, &pool); pool.Machines != 1 || pool.MemTotal != 2048 || pool.Fits["large"] != 2 {
+	if dave.do("GET", "/api/v1/pool?org=community", nil, &pool); pool.Machines != 1 || pool.MemTotal != 2048 || pool.Fits["large"] != 2 ||
+		len(pool.Free) != 1 || pool.Free[0].MemMB != 2048 {
 		t.Fatalf("dave's pool: %+v", pool)
 	}
 	if bob.do("GET", "/api/v1/pool?org="+cu.OrgID, nil, &pool); pool.Machines != 1 {
@@ -393,13 +394,17 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 	if cr.Credits.Earned < 1.99 || cr.Credits.Earned > 2.1 { // a medium app is 2 units
 		t.Fatalf("bob earned %+v", cr.Credits)
 	}
+	// What the open lease earns and costs an hour, for how long a balance lasts.
+	if cr.Credits.EarnPerHour != 120 || cr.Credits.SpendPerHour != 0 {
+		t.Fatalf("bob's rates: %+v", cr.Credits)
+	}
 	alice.do("GET", "/api/v1/credits", nil, &cr)
-	if cr.Credits.Spent < 1.99 || cr.Credits.Balance > 498.01 {
+	if cr.Credits.Spent < 1.99 || cr.Credits.Balance > 498.01 || cr.Credits.SpendPerHour != 120 || cr.Credits.EarnPerHour != 0 {
 		t.Fatalf("alice spent %+v", cr.Credits)
 	}
 	// Inside an organization nobody pays; the usage is still recorded.
 	dave.do("GET", "/api/v1/credits", nil, &cr)
-	if cr.Credits.Spent != 0 || cr.Credits.Balance != 0 {
+	if cr.Credits.Spent != 0 || cr.Credits.Balance != 0 || cr.Credits.SpendPerHour != 0 {
 		t.Fatalf("dave paid credits: %+v", cr.Credits)
 	}
 	var usage []usageView

@@ -80,6 +80,7 @@ Date · Status: Fixed | Open
 | [0026](decisions/0026-read-images-before-deploying.md) | Read an image's details before deploying it: its CPU type and its port | Accepted |
 | [0027](decisions/0027-keep-wsl-awake.md) | Keeping Ubuntu running on a shared Windows laptop | Accepted |
 | [0028](decisions/0028-sign-in-with-google-and-github.md) | Sign in with Google and GitHub | Accepted |
+| [0030](decisions/0030-plain-words-and-prices.md) | The dashboard says what things cost and whether they can start, in plain words | Accepted |
 
 ## Incidents
 
