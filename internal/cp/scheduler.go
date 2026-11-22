@@ -223,7 +223,7 @@ FROM instances WHERE workload_id = ? AND state IN `+active, w.id).Scan(&primarie
 		return false
 	}
 	if role == proto.RolePrimary {
-		tx.Exec(`UPDATE failovers SET to_instance = ?, to_machine = ?, how = 'new copy' WHERE workload_id = ? AND to_instance = ''`, id, c.ID, w.id)
+		tx.Exec(`UPDATE failovers SET to_instance = ?, to_machine = ?, how = 'new copy' WHERE workload_id = ? AND `+awaitingCopy, id, c.ID, w.id, w.id)
 	}
 	if bumpVersion(tx, c.ID) != nil || tx.Commit() != nil {
 		return false
@@ -335,6 +335,13 @@ VALUES(?,?,?,?,?,?) ON CONFLICT (from_instance) DO NOTHING`, w.id, inst, machine
 	return err == nil
 }
 
+// awaitingCopy: a failover still waiting for the copy that takes over, with
+// no such copy yet, or one that ended before it served. It then follows the
+// next copy: tied to the dead one, it waited for ever while the app served
+// again (decision 0031). Its argument is the workload's id.
+const awaitingCopy = `serving_at = 0 AND (to_instance = '' OR to_instance IN
+  (SELECT id FROM instances WHERE workload_id = ? AND state NOT IN ` + active + `))`
+
 // promoteStandby turns w's warm standby into its primary. It returns the
 // standby's machine: once committed, waking it makes the agent open the tunnel.
 func (s *Server) promoteStandby(tx *sql.Tx, w workloadRow, now int64) (string, bool) {
@@ -346,7 +353,7 @@ ORDER BY (state = 'running') DESC, created_at LIMIT 1`, w.id).Scan(&id, &machine
 		return "", false
 	}
 	makePrimary(tx, id, started, now)
-	tx.Exec(`UPDATE failovers SET to_instance = ?, to_machine = ?, how = 'standby promoted' WHERE workload_id = ? AND to_instance = ''`, id, machine, w.id)
+	tx.Exec(`UPDATE failovers SET to_instance = ?, to_machine = ?, how = 'standby promoted' WHERE workload_id = ? AND `+awaitingCopy, id, machine, w.id, w.id)
 	if bumpVersion(tx, machine) != nil {
 		return "", false
 	}

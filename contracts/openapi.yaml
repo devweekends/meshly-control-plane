@@ -750,9 +750,16 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
   /api/v1/deployments/{name}/metrics:
-    parameters: [{ $ref: "#/components/parameters/Name" }, { $ref: "#/components/parameters/Minutes" }]
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { $ref: "#/components/parameters/Minutes" }
+      - name: instance
+        in: query
+        description: One copy's numbers instead of all copies together (404 for a copy that isn't this app's)
+        schema: { type: string }
     get:
       tags: [deploy]
+      summary: CPU and memory, and visitors' requests (decision 0031), in steps over the window
       responses:
         "200":
           content:
@@ -761,6 +768,7 @@ paths:
                 type: object
                 properties:
                   usage: { type: array, items: { $ref: "#/components/schemas/Point" } }
+                  traffic: { type: array, items: { $ref: "#/components/schemas/TrafficPoint" }, description: "a point for every step; the step still under way is left out" }
                   cpu_milli: { type: integer }
                   mem_mb: { type: integer }
   /api/v1/deployments/{name}/logs:
@@ -795,6 +803,10 @@ paths:
       - name: q
         in: query
         description: Keep the lines that contain this text, in any case (at most 200 characters; matched as text, not a pattern)
+        schema: { type: string }
+      - name: instance
+        in: query
+        description: One copy's lines only (a copy's id; anything else is 400)
         schema: { type: string }
       - name: limit
         in: query
@@ -925,7 +937,7 @@ paths:
                 properties:
                   clouds: { type: array, items: { $ref: "#/components/schemas/CloudSummary" } }
                   capacity: { type: array, items: { $ref: "#/components/schemas/Capacity" } }
-                  failovers: { type: integer, description: failovers still waiting for room }
+                  failovers: { type: integer, description: "apps waiting for room after losing a machine, each once; not those that failed or were deleted since" }
   /api/v1/admin/trends:
     get:
       tags: [admin]
@@ -1806,8 +1818,18 @@ components:
         reason: { type: string }
         down_at: { type: integer, description: when the copy really stopped (a lost machine's last sync) }
         detected_at: { type: integer }
-        serving_at: { type: integer, description: when another copy served again (0 = not yet) }
+        serving_at: { type: integer, description: "when the app served again (0 = not yet): when its new copy did, or, if that copy ended first, when the copy serving now started" }
         seconds: { type: number }
+        app_state: { type: string, description: "the app now: active, building, failed, removed (its name is given without the ~ suffix) or expired" }
+    TrafficPoint:
+      type: object
+      properties:
+        t: { type: integer }
+        requests: { type: number, description: a minute }
+        errors: { type: number, description: "a minute: 5xx answers, and connections the app refused (visitors got 502)" }
+        client_errors: { type: number, description: "a minute: 4xx answers" }
+        ms_avg: { type: number, description: "the average time from a request reaching the copy's machine to the first line of its answer; absent with no answers" }
+        ms_p95: { type: number, description: "95 in 100 answers within this; VictoriaMetrics only" }
     CloudSummary:
       type: object
       properties:

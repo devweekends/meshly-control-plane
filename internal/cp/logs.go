@@ -169,11 +169,16 @@ type logLineView struct {
 }
 
 // search returns an app's newest lines in the window, at most limit of them,
-// oldest first. text, when set, keeps the lines that contain it, in any case.
-func (l *logStore) search(app, text string, window time.Duration, limit int) ([]logLineView, error) {
-	// Everything the person typed goes inside one quoted, escaped regular
-	// expression: it can only narrow this app's lines, never widen them.
-	q := "{app=" + strconv.Quote(app) + "}"
+// oldest first. text, when set, keeps the lines that contain it, in any case;
+// instance, when set, only that copy's lines.
+func (l *logStore) search(app, instance, text string, window time.Duration, limit int) ([]logLineView, error) {
+	// Everything the person typed goes inside quoted, escaped values: it can
+	// only narrow this app's lines, never widen them.
+	q := "{app=" + strconv.Quote(app)
+	if instance != "" {
+		q += ",instance=" + strconv.Quote(instance)
+	}
+	q += "}"
 	if text != "" {
 		q += " ~" + strconv.Quote("(?i)"+regexp.QuoteMeta(text))
 	}

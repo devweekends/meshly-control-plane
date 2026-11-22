@@ -162,6 +162,39 @@ type Sample struct {
 	CPUMilli   int     `json:"cpu_milli"` // CPU in use, 1000 = one core
 	MemMB      int     `json:"mem_mb"`    // memory in use
 	MemTotalMB int     `json:"mem_total_mb,omitempty"`
+	// Traffic: what visitors asked this copy since the last reading, when it
+	// serves a tunnel and they asked anything (agent/traffic.go).
+	Traffic *Traffic `json:"traffic,omitempty"`
+}
+
+// Traffic is what visitors asked an app's copy over one reading (5 s): HTTP
+// requests, answers by class, and the time from each request to the first
+// line of its answer, measured on the copy's machine (decision 0031).
+type Traffic struct {
+	Requests     int     `json:"requests"`      // answered, plus connections the app refused
+	Errors       int     `json:"errors"`        // 5xx answers, and refused connections (visitors got 502)
+	ClientErrors int     `json:"client_errors"` // 4xx answers
+	MsSum        float64 `json:"ms_sum"`        // the answers' times added up
+	Timed        int     `json:"timed"`         // answers in MsSum
+	Buckets      []int   `json:"buckets"`       // answers within each of TrafficBucketsMs (so cumulative)
+}
+
+// TrafficBucketsMs are the bounds of Traffic.Buckets, in milliseconds.
+var TrafficBucketsMs = []float64{10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000}
+
+// Add puts o's counts into t.
+func (t *Traffic) Add(o Traffic) {
+	t.Requests += o.Requests
+	t.Errors += o.Errors
+	t.ClientErrors += o.ClientErrors
+	t.MsSum += o.MsSum
+	t.Timed += o.Timed
+	if len(t.Buckets) < len(o.Buckets) {
+		t.Buckets = append(t.Buckets, make([]int, len(o.Buckets)-len(t.Buckets))...)
+	}
+	for i, n := range o.Buckets {
+		t.Buckets[i] += n
+	}
 }
 
 // SyncRequest is sent by the agent on every long-poll. Each one is also a heartbeat.

@@ -43,17 +43,10 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 **Logging in with Google or GitHub: built 2026-11-21** ([0028](decisions/0028-sign-in-with-google-and-github.md)), live once the server has the Google client and the App's email permission ([operations](operations.md#sign-in-with-google)). Sign-up still doesn't prove an email address, so a provider joins an account made with a password only once that password is given; that stops someone who registered a Gmail address with their own password from sharing the account of the person who later signs in with Google. Email codes would remove that extra step and are still worth adding, with a password reset. Live since 2026-11-21. Google names the domain rather than "Meshly" on its screen until it verifies the branding: the privacy policy and terms it needs are written ([0029](decisions/0029-privacy-policy-and-terms.md)); a `support@meshlycloud.com` mailbox, the domain check and Google's review are still to do ([operations](operations.md#sign-in-with-google)).
 
-**The dashboard in plain words: built 2026-11-22** ([0030](decisions/0030-plain-words-and-prices.md)): prices on every choice in the deploy form, a warning before creating an app that can't start yet, how long credits last and a bar when they run low, one way into GitHub, and a page-not-found. Found in the same review, still to do, most harmful first:
+**The dashboard in plain words: built 2026-11-22** ([0030](decisions/0030-plain-words-and-prices.md)): prices on every choice in the deploy form, a warning before creating an app that can't start yet, how long credits last and a bar when they run low, one way into GitHub, and a page-not-found. Found in the same review: **built 2026-11-22** ([0031](decisions/0031-what-an-apps-page-shows.md)): request numbers on an app's Metrics tab, live logs with the serving copy first, a copy picker, a filter and a download, the app's own port in health-check errors, runtime errors said once, current copies first and "serving" counting only the copies meant to serve, a port picker that won't go on with an unlisted port unless told to, and on the admin pages: apps waiting for room counted once and only while they can come back, failovers that follow the next copy, durations in minutes, a searchable table of clouds, and "No name" for unnamed machines. Still to do:
 
-1. An app's live logs show the 5 newest copies (`handleDeploymentLogs`), so an app whose standby was replaced often hides the copy that serves visitors. Show running copies first.
-2. A failed health check names the machine's internal port ("port 44497 refuses connections"), not the app's (`internal/agent/health.go`).
-3. A machine whose container runtime fails shows its error twice over ("the container runtime is not working: the container runtime is not working: …").
-4. An app's Copies table lists every old copy with the current ones (17 rows for one app on 2026-11-22): current first, history folded.
-5. "Serving visitors: 1 of 2" counts a standby, which never serves.
-6. The port picker: an image that declares several ports (`rabbitmq:management` declares 8) keeps port 80 with only a warning. Offer them as choices.
-7. Metrics show only CPU and memory, for all copies together: add requests, errors and response times. Logs have no search, download or choice of copy.
-8. Admin: "49 failovers are waiting for room" counts deleted and failed apps that will never come back; "4751.6 s" should read "1 h 19 min"; the overview has a card per organization (a table at scale); a machine with no name shows its ID twice.
-9. A standby removed because the owner needed memory is placed on the same machine again (12 times in 4 days for one app): the scheduler skips a machine where a copy failed, not one where it was removed.
+- A standby removed because the owner needed memory is placed on the same machine again (12 times in 4 days for one app): the scheduler skips a machine where a copy failed, not one where it was removed.
+- Request numbers for HTTP/2 without TLS, and for apps on machines whose agent is older than 2026-11-22.
 
 ## Phase 0: Safe for strangers
 
