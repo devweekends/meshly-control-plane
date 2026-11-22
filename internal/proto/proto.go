@@ -396,7 +396,7 @@ type VPSReport struct {
 	State      string `json:"state"`
 	Error      string `json:"error,omitempty"`
 	// HostKey is the VPS's SSH host key (an authorized_keys-style public key),
-	// so ccloud can pin it in known_hosts.
+	// so meshly can pin it in known_hosts.
 	HostKey string `json:"host_key,omitempty"`
 	// Its disk (decision 0022): DiskMode is DiskLog or DiskPhotos; LagMS how
 	// long the oldest saved write the hub doesn't have yet has waited;

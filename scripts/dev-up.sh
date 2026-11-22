@@ -32,7 +32,7 @@ stop() {
   pkill -f "[p]iko server --proxy.bind-addr 127.0.0.1:9100" 2>/dev/null # one started from elsewhere
   sleep 1
   # Only the local machines' containers: a real agent on this computer (the
-  # desktop app's, or one ccloud installed) runs its own fyp- containers here too.
+  # desktop app's, or one meshly (or ccloud) installed) runs its own fyp- containers here too.
   for f in $W/agents/*/identity.json; do
     [ -f "$f" ] || continue
     m=$(sed -n 's/.*"machine_id": *"\([^"]*\)".*/\1/p' "$f")

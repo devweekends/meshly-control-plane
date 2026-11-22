@@ -210,7 +210,7 @@ func (s *Server) newJoinKey(c capacityView, ownerID string) (joinInfo, error) {
 	if err != nil {
 		return joinInfo{}, err
 	}
-	join := "sudo ccloud join "
+	join := "sudo meshly join "
 	if c.Role == machineBuilder {
 		join += "--builder " // Docker and Railpack instead of Podman
 	}
@@ -219,7 +219,7 @@ func (s *Server) newJoinKey(c capacityView, ownerID string) (joinInfo, error) {
 }
 
 // handleJoinConfig tells an agent being installed where to connect (public:
-// it holds no secrets). The CLI asks for it during `ccloud join`.
+// it holds no secrets). The CLI asks for it during `meshly join`.
 func (s *Server) handleJoinConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"server": s.publicURL(), "tunnel_url": s.cfg.TunnelURL})
 }

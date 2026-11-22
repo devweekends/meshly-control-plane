@@ -183,7 +183,7 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, and ccloud for Linux, macOS and Windows: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`. A ccloud file the server doesn't have simply isn't offered on the VPS page.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
 Then, on the main server:
 
@@ -222,7 +222,7 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
 }
 ```
 
-`sudo nginx -t && sudo systemctl reload nginx`. Without it the dashboard's terminal says it can't connect and `ccloud ssh` gets a 400, but nothing else breaks. Cloudflare passes WebSockets on its Free plan. Not yet tried on the live server.
+`sudo nginx -t && sudo systemctl reload nginx`. Without it the dashboard's terminal says it can't connect and `meshly ssh` gets a 400, but nothing else breaks. Cloudflare passes WebSockets on its Free plan. Not yet tried on the live server.
 
 **Before turning on VPS copies** (2026-11-16, [0021](decisions/0021-vps-copies.md)). Copies are off until the control plane has `VPS_COPIES`; VPSs then stay on their machines as in 0020. To turn them on:
 
@@ -273,6 +273,8 @@ sudo systemctl restart meshly-cp
 
 ## Update an agent
 
+On a server that joined with `ccloud` (all of ours, before 2026-11-23). One that joined with `meshly join` uses `/usr/local/bin/meshly-agent` and `meshly-agent` instead:
+
 ```bash
 sudo install -m 755 agent-linux-amd64 /usr/local/bin/ccloud-agent
 sudo systemctl restart ccloud-agent
@@ -295,7 +297,7 @@ The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to 
 | `join-builder.sh` | Joins the builder with a key from Admin > Builders. Reads the key without showing it |
 | `cd-setup.sh` (with `meshly-deploy.sh`) | [Automatic deploys](#automatic-deploys): `meshly-deploy`, its timer, and the GitHub token |
 
-The builder also needs Docker, Railpack and a `buildkit` container; `ccloud join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
+The builder also needs Docker, Railpack and a `buildkit` container; `meshly join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
 
 ## The builder
 
@@ -332,7 +334,7 @@ sudo systemctl stop oracle-cloud-agent
 sudo systemd-run --unit=podman-install -p MemoryMax=650M -p MemorySwapMax=2G -p Nice=10 -p IOSchedulingClass=idle dnf install -y --disablerepo="*" --enablerepo=ol9_baseos_latest,ol9_appstream --setopt=install_weak_deps=False podman
 ```
 
-Join with `ccloud join`, then add `-reserve-mem 200` to the agent's service: the default 512 MB reserve leaves nothing for apps on 1 GB. Oracle's agent (about 200 MB) and PCP (about 100 MB) are disabled on `meshly-amd-2` to make room; `meshly-amd-1` still runs them.
+Join with `meshly join`, then add `-reserve-mem 200` to the agent's service: the default 512 MB reserve leaves nothing for apps on 1 GB. Oracle's agent (about 200 MB) and PCP (about 100 MB) are disabled on `meshly-amd-2` to make room; `meshly-amd-1` still runs them.
 
 ## What must survive
 
@@ -349,3 +351,13 @@ Join with `ccloud join`, then add `-reserve-mem 200` to the agent's service: the
 ## Local development
 
 See the README's "Run it locally". `scripts/dev-up.sh` must only ever remove the local machines' containers ([incident](incidents/2026-11-01-dev-script-removed-real-containers.md)). Never commit `dist/`.
+
+## Renaming the CLI's files
+
+The CLI is `meshly` since 2026-11-23 ([0033](decisions/0033-the-cli-is-called-meshly.md)). Its release files are still called `ccloud-linux-amd64` and so on, because the `meshly-deploy` installed on the main server (`/opt/meshly/bin/meshly-deploy`) refuses a bundle with any other name. The control plane hands each file out under both names, so `meshly-linux-amd64` already works. To finish the rename:
+
+1. Install the new `scripts/ops/meshly-deploy.sh` on the main server, which takes either name: `sudo install -m 755 meshly-deploy.sh /opt/meshly/bin/meshly-deploy`, then `sudo meshly-deploy check --dry-run`.
+2. Then, in a later change, let `scripts/package-provider.sh` write `meshly-*` instead of `ccloud-*`.
+3. Once that is live, remove the old `ccloud-*` files from `/opt/meshly/download`: a request for an old name then finds the new file. (While both are there, each name gets its own file, so an old one would be handed out stale.)
+
+Servers that joined before the rename keep their agent as `ccloud-agent` (`/etc/ccloud`, `/var/lib/ccloud-agent`), and `meshly status`, `limits`, `pause`, `leave` and `logs` manage it there. Moving one to the new names means `meshly leave` and joining again, which makes it a new machine. Not worth it for the servers we run now.

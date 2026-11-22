@@ -26,7 +26,7 @@ import (
 // stream down it for each session:
 //
 //	/api/v1/vps/{name}/terminal   the dashboard's terminal (xterm.js): pty stream
-//	/api/v1/vps/{name}/ssh        `ccloud ssh`'s ProxyCommand: ssh stream, raw bytes
+//	/api/v1/vps/{name}/ssh        `meshly ssh`'s ProxyCommand: ssh stream, raw bytes
 //
 // A session lasts as long as the agent's connection: there is no token on it
 // that expires (a Piko tunnel is renewed every few minutes, which would cut
@@ -306,7 +306,7 @@ func (s *Server) handleVPSTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleVPSSSH: `ccloud ssh`'s ProxyCommand. The WebSocket carries an SSH
+// handleVPSSSH: `meshly ssh`'s ProxyCommand. The WebSocket carries an SSH
 // connection, byte for byte, to the agent's SSH server for this VPS; the SSH
 // client and that server authenticate each other end to end.
 func (s *Server) handleVPSSSH(w http.ResponseWriter, r *http.Request) {

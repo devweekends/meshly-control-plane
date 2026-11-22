@@ -84,6 +84,7 @@ Date · Status: Fixed | Open
 | [0030](decisions/0030-plain-words-and-prices.md) | The dashboard says what things cost and whether they can start, in plain words | Accepted |
 | [0031](decisions/0031-what-an-apps-page-shows.md) | What an app's page and the admin pages show: requests, logs, copies and failovers | Accepted |
 | [0032](decisions/0032-see-the-ports-an-app-listens-on.md) | See the ports an app really listens on, and move it to one | Accepted |
+| [0033](decisions/0033-the-cli-is-called-meshly.md) | The CLI is called meshly | Accepted |
 
 ## Incidents
 

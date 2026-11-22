@@ -39,12 +39,25 @@ var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "a
 // downloads are the files the control plane hands out from DownloadDir.
 var downloads = map[string]string{
 	"Meshly.zip":         "the desktop app for Windows laptops",
-	"ccloud-linux-amd64": "the CLI for Linux servers",
-	// ccloud on people's own computers: login and ssh to their VPSs.
-	"ccloud-macos-arm64":       "the CLI for Macs with Apple chips",
-	"ccloud-macos-amd64":       "the CLI for Intel Macs",
-	"ccloud-windows-amd64.exe": "the CLI for Windows",
+	"meshly-linux-amd64": "the CLI for Linux servers",
+	// meshly on people's own computers: login and ssh to their VPSs.
+	"meshly-macos-arm64":       "the CLI for Macs with Apple chips",
+	"meshly-macos-amd64":       "the CLI for Intel Macs",
+	"meshly-windows-amd64.exe": "the CLI for Windows",
 	"agent-linux-amd64":        "the agent the CLI installs",
+}
+
+// The CLI was called ccloud until 2026-11-23 (decision 0033). A release may
+// still carry its files under the old names, and old links still ask for
+// them: each name finds the file under either.
+func otherCLIName(name string) string {
+	switch {
+	case strings.HasPrefix(name, "meshly-"):
+		return "ccloud-" + strings.TrimPrefix(name, "meshly-")
+	case strings.HasPrefix(name, "ccloud-"):
+		return "meshly-" + strings.TrimPrefix(name, "ccloud-")
+	}
+	return ""
 }
 
 func (s *Server) webRoutes(mux *http.ServeMux) {
@@ -206,14 +219,19 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
 
 // downloadPath is a file this control plane hands out, if it has it.
 func (s *Server) downloadPath(name string) string {
-	if s.cfg.DownloadDir == "" || downloads[name] == "" {
+	if s.cfg.DownloadDir == "" || (downloads[name] == "" && downloads[otherCLIName(name)] == "") {
 		return ""
 	}
-	p := filepath.Join(s.cfg.DownloadDir, name)
-	if st, err := os.Stat(p); err != nil || st.IsDir() {
-		return ""
+	for _, n := range []string{name, otherCLIName(name)} {
+		if n == "" {
+			continue
+		}
+		p := filepath.Join(s.cfg.DownloadDir, n)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
 	}
-	return p
+	return ""
 }
 
 // handleDownload hands out the desktop app, the CLI and the agent: built with

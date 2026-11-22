@@ -11,7 +11,7 @@ one WebSocket to the control plane for sessions into it (its own tunnel, below).
 ## Join: `POST /agent/v1/enroll`
 
 Once per machine, with the one-time key from a capacity promise (dashboard,
-desktop app or `ccloud join`).
+desktop app or `meshly join`).
 
 ```json
 {"key": "ek_…", "name": "lab-server-1", "cpu_milli": 2000, "mem_mb": 2048,
@@ -396,7 +396,7 @@ or hangs up its terminal and ends it (a terminal), after the last output has
 passed. When a session ends, its shell inside the container is sent SIGHUP,
 as sshd does on a dropped connection.
 
-## Local API (127.0.0.1:7070, the desktop app and `ccloud`)
+## Local API (127.0.0.1:7070, the desktop app and `meshly`)
 
 | Call | |
 |---|---|

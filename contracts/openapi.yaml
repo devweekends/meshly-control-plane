@@ -990,7 +990,7 @@ paths:
       summary: Add a builder (the platform admin only)
       description: >-
         A community promise owned by the admin, with a one-time join key (an hour). The machine that joins with it
-        (`sudo ccloud join --builder --key …`) is a builder from the start, and stays one when it joins again with a
+        (`sudo meshly join --builder --key …`) is a builder from the start, and stays one when it joins again with a
         key from `POST /api/v1/capacity/{id}/key`. `DELETE /api/v1/capacity/{id}` removes it.
       requestBody:
         content:
@@ -1185,7 +1185,7 @@ paths:
       - { $ref: "#/components/parameters/Name" }
     get:
       tags: [vps]
-      summary: "WebSocket: an SSH connection to it, byte for byte (the ProxyCommand of ccloud ssh)"
+      summary: "WebSocket: an SSH connection to it, byte for byte (the ProxyCommand of meshly ssh)"
       description: |
         The SSH server at the far end is its machine's agent, with the VPS's own
         host key (host_key), letting in the owner's SSH keys; it runs sessions
@@ -1457,7 +1457,7 @@ components:
         org_name: { type: string }
         server_key: { type: string, description: "any number of your servers join with it until you replace it" }
         download: { type: string, description: the command that installs the CLI on a server }
-        join_command: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key sk_…" }
+        join_command: { type: string, example: "sudo meshly join --server https://meshly.vendorzone.tech --key sk_…" }
     Member:
       allOf:
         - $ref: "#/components/schemas/Account"
@@ -1775,7 +1775,7 @@ components:
         expires_at: { type: integer }
         server: { type: string }
         tunnel_url: { type: string }
-        cli: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key ek_…" }
+        cli: { type: string, example: "sudo meshly join --server https://meshly.vendorzone.tech --key ek_…" }
     Builder:
       allOf:
         - $ref: "#/components/schemas/Capacity"
@@ -1911,7 +1911,7 @@ components:
           type: object
           description: one VPS only
           properties:
-            command: { type: string, example: ccloud ssh my-box }
+            command: { type: string, example: meshly ssh my-box }
             config: { type: string, description: a ~/.ssh/config block for plain ssh }
             known_host: { type: string, description: "a known_hosts line (my-box.meshly KEY)" }
             keys: { type: integer, description: how many SSH keys its owner has }
