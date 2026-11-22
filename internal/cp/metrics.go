@@ -23,6 +23,7 @@ type metricsBackend interface {
 	add(machine string, ss []proto.Sample)
 	machineSeries(machine, instance string, window time.Duration) ([]point, error)
 	instancesSeries(ids []string, window time.Duration) ([]point, error)
+	trafficSeries(ids []string, window time.Duration) ([]trafficPoint, error) // traffic.go
 	// addPlatform and trend are for platform-wide numbers (VictoriaMetrics only).
 	addPlatform(ps []platformSample)
 	trend(query, byLabel string, window time.Duration) (map[string][]tsPoint, error)
@@ -76,6 +77,15 @@ CREATE INDEX IF NOT EXISTS samples_instance ON samples(instance, at);`); err != 
 		db.Close()
 		return nil, fmt.Errorf("metrics schema: %w", err)
 	}
+	// Request numbers (traffic.go), added later: a store from before gets them
+	// here, and SQLite says "duplicate column" once they are there.
+	for _, col := range []string{"req INTEGER NOT NULL DEFAULT 0", "err5 INTEGER NOT NULL DEFAULT 0",
+		"err4 INTEGER NOT NULL DEFAULT 0", "ms_sum REAL NOT NULL DEFAULT 0", "timed INTEGER NOT NULL DEFAULT 0"} {
+		if _, err := db.Exec(`ALTER TABLE samples ADD COLUMN ` + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("metrics schema: %w", err)
+		}
+	}
 	m := &metricsStore{db: db, in: make(chan metricsBatch, 512), done: make(chan struct{})}
 	go m.writeLoop()
 	return m, nil
@@ -120,13 +130,19 @@ func (m *metricsStore) write(b metricsBatch) error {
 		return err
 	}
 	defer tx.Rollback()
-	st, err := tx.Prepare(`INSERT OR IGNORE INTO samples(machine_id, instance, at, cpu_pct, cpu_milli, mem_mb, mem_total_mb) VALUES(?,?,?,?,?,?,?)`)
+	st, err := tx.Prepare(`INSERT OR IGNORE INTO samples(machine_id, instance, at, cpu_pct, cpu_milli, mem_mb, mem_total_mb,
+  req, err5, err4, ms_sum, timed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	for _, s := range b.samples {
-		if _, err := st.Exec(b.machine, s.Instance, s.At, s.CPUPct, s.CPUMilli, s.MemMB, s.MemTotalMB); err != nil {
+		var t proto.Traffic
+		if s.Traffic != nil {
+			t = *s.Traffic
+		}
+		if _, err := st.Exec(b.machine, s.Instance, s.At, s.CPUPct, s.CPUMilli, s.MemMB, s.MemTotalMB,
+			t.Requests, t.Errors, t.ClientErrors, t.MsSum, t.Timed); err != nil {
 			return err
 		}
 	}

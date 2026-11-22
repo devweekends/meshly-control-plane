@@ -89,6 +89,13 @@ The dashboard says what an app costs and whether it can start before it is creat
 - **One way in.** **New deployment** starts both an image and a GitHub repository (its **GitHub repository** choice opens the import page).
 - An address that leads nowhere shows **Page not found** instead of the home page.
 
+An app's page ([0031](docs/decisions/0031-what-an-apps-page-shows.md)):
+
+- **Metrics** shows visitors' requests a minute with the failed ones (5xx, or the app didn't answer), the time to answer (average, and 95 in 100 where VictoriaMetrics keeps the numbers), and CPU and memory, for all copies or one. The agent counts requests by reading each tunnel stream on the side as HTTP/1, changing nothing in it; apps that don't speak HTTP have no request numbers.
+- **Logs** shows the running copies first, the serving one first of all, with a list to pick any copy, a filter, and **Download**; the history searches and downloads the same way.
+- **Overview** lists the current copies first, with the old ones folded away, and counts as serving only the copies meant to serve (a standby waits).
+- A failed health check names the app's own port, and an image that lists other ports than the one given has to be picked from, or the port kept on purpose.
+
 ## Secrets
 
 An app's secrets are stored encrypted (AES-256-GCM under `SECRETS_KEY`) and never shown again; the dashboard shows each one's name and where it is. Where a secret goes depends on the cloud:
@@ -130,7 +137,7 @@ Measured locally (two agents, a request every 100 ms): the switch took about 6 s
 Every machine and the builder are x86 (`linux/amd64`). Before an image is deployed, a job's image is set, or Redeploy moves an app to a new build, the control plane reads the image's manifest and config from its registry, never its layers ([0026](docs/decisions/0026-read-images-before-deploying.md)):
 
 - **CPU type.** An image with no `linux/amd64` build is refused with a plain message, such as "This image is built only for ARM (arm64). Our machines are x86 (amd64), so it can't run here." Redeploy refuses such a build too, and the app keeps the one it runs.
-- **Port.** The deploy form asks `GET /api/v1/images/inspect?image=…` as the image is typed. When the image declares exactly one TCP port, the form fills it in, and it warns while the port typed isn't one the image declares. At deploy, another port is still used (its owner may know better), and the answer carries a warning that the app's page shows. An image app gets no `PORT` variable: its traffic goes to the port given, and if nothing answers there, no tunnel opens and visitors get 502 Bad Gateway ([2026-11-18](docs/incidents/2026-11-18-image-port-mismatch-502.md)).
+- **Port.** The deploy form asks `GET /api/v1/images/inspect?image=…` as the image is typed. When the image declares exactly one TCP port, the form fills it in. While the port typed isn't one the image declares, the form offers each of the image's ports as a button (named when well known, such as "15672 · web UI") and goes on only once one is picked or "Keep port 80" is ticked ([0031](docs/decisions/0031-what-an-apps-page-shows.md)). At deploy, another port is still used (its owner may know better), and the answer carries a warning that the app's page shows. An image app gets no `PORT` variable: its traffic goes to the port given, and if nothing answers there, no tunnel opens and visitors get 502 Bad Gateway ([2026-11-18](docs/incidents/2026-11-18-image-port-mismatch-502.md)).
 - **When the registry can't be asked** (a private image, an unknown tag, a registry that is down or answers oddly), the deploy goes ahead as before, and the control plane logs it. Images built here aren't read: the builder makes amd64 images.
 - What was read is kept by digest (500 images), since a digest never changes and Docker Hub counts each manifest read as a pull. Each person may look up 20 images at once, then one every 2 seconds.
 

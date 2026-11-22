@@ -26,6 +26,7 @@ import (
 //	cc_cpu_milli{machine,instance}     CPU in use, 1000 = one core
 //	cc_mem_mb{machine,instance}        memory in use
 //	cc_mem_total_mb{machine,instance}  the device's memory (instance="device")
+//	cc_http_…{machine,instance}        visitors' requests to a copy (traffic.go)
 //
 // where instance is "device" (the whole machine), "apps" (all the platform's
 // containers on it) or an instance id. And, every minute, from the control plane:
@@ -74,6 +75,7 @@ func (v *vmStore) add(machine string, ss []proto.Sample) {
 		if s.MemTotalMB > 0 {
 			fmt.Fprintf(&b, "cc_mem_total_mb%s %d %d\n", labels, s.MemTotalMB, s.At)
 		}
+		writeTraffic(&b, machine, s)
 	}
 	v.queue(b.Bytes())
 }

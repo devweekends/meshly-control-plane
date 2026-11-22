@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -725,12 +726,26 @@ func (s *Server) handleDeploymentMetrics(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ids := s.ids(`SELECT id FROM instances WHERE workload_id = ? AND started_at > 0`, rec.id)
+	// ?instance= narrows the graphs to one copy.
+	if one := r.URL.Query().Get("instance"); one != "" {
+		if !slices.Contains(ids, one) {
+			fail(w, 404, "no such copy of this app")
+			return
+		}
+		ids = []string{one}
+	}
 	pts, err := s.metrics.instancesSeries(ids, window(r))
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"usage": pts, "cpu_milli": rec.cpu, "mem_mb": rec.mem})
+	// Request numbers (traffic.go); without them the CPU and memory still show.
+	traffic, err := s.metrics.trafficSeries(ids, window(r))
+	if err != nil {
+		log.Printf("metrics: requests to %s: %v", rec.id, err)
+		traffic = []trafficPoint{}
+	}
+	writeJSON(w, 200, map[string]any{"usage": pts, "traffic": traffic, "cpu_milli": rec.cpu, "mem_mb": rec.mem})
 }
 
 // followFor is how long logs stream after the dashboard last asked.
@@ -757,9 +772,12 @@ func (s *Server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request, u 
 			}
 		}
 	}
+	// The copies that run come first (the serving ones first of all), then the
+	// newest that stopped. Newest first alone hid the serving copy of an app
+	// whose standby had been replaced five times since it started.
 	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, ''), i.state, i.output, i.updated_at FROM instances i
 LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? AND (i.state IN `+active+` OR i.output != '')
-ORDER BY i.created_at DESC LIMIT 5`, rec.id)
+ORDER BY (i.state IN `+active+`) DESC, (i.role = 'primary') DESC, i.created_at DESC LIMIT 10`, rec.id)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -782,9 +800,12 @@ ORDER BY i.created_at DESC LIMIT 5`, rec.id)
 	writeJSON(w, 200, out)
 }
 
+// copyID is the shape of a copy's id (newID("i")).
+var copyID = regexp.MustCompile(`^i-[0-9a-f]{4,32}$`)
+
 // handleDeploymentLogHistory searches an app's past lines in VictoriaLogs:
 // ?minutes= the window (30 by default), ?q= text to look for (any case),
-// ?limit= the most lines (the newest are kept).
+// ?instance= one copy's lines, ?limit= the most lines (the newest are kept).
 func (s *Server) handleDeploymentLogHistory(w http.ResponseWriter, r *http.Request, u account) {
 	rec, err := s.ownDeployment(r.PathValue("name"), u)
 	if err != nil {
@@ -805,7 +826,12 @@ func (s *Server) handleDeploymentLogHistory(w http.ResponseWriter, r *http.Reque
 		fail(w, 400, "search for at most 200 characters")
 		return
 	}
-	lines, err := s.logs.search(rec.id, q, window(r), limit)
+	instance := r.URL.Query().Get("instance")
+	if instance != "" && !copyID.MatchString(instance) {
+		fail(w, 400, "instance: a copy's id, such as i-1a2b3c4d")
+		return
+	}
+	lines, err := s.logs.search(rec.id, instance, q, window(r), limit)
 	if err != nil {
 		log.Printf("logs: %v", err)
 		fail(w, 502, "the log history is unavailable right now")
@@ -845,11 +871,18 @@ type failoverView struct {
 	DetectedAt  int64   `json:"detected_at"`
 	ServingAt   int64   `json:"serving_at,omitempty"` // 0 while not yet serving again
 	Seconds     float64 `json:"seconds,omitempty"`    // down to serving again
+	// AppState is the app's state now: a failover of an app that failed or
+	// was deleted since will never be back, and the dashboard says so.
+	AppState string `json:"app_state"`
 }
+
+// comingBack: a failover still open is waiting for room only while its app
+// may still run (not failed, deleted or past its lease).
+const comingBack = ` AND f.serving_at = 0 AND w.state IN ('active','building')`
 
 func (s *Server) failoversOf(where string, args ...any) []failoverView {
 	rows, err := s.db.Query(`SELECT w.name, COALESCE(fm.name, f.from_machine), COALESCE(tm.name, f.to_machine), f.how, f.reason,
-  f.down_at, f.detected_at, f.serving_at
+  f.down_at, f.detected_at, f.serving_at, w.state
 FROM failovers f JOIN workloads w ON w.id = f.workload_id
 LEFT JOIN machines fm ON fm.id = f.from_machine LEFT JOIN machines tm ON tm.id = f.to_machine
 WHERE TRUE`+where+` ORDER BY f.detected_at DESC LIMIT 100`, args...)
@@ -860,7 +893,10 @@ WHERE TRUE`+where+` ORDER BY f.detected_at DESC LIMIT 100`, args...)
 	defer rows.Close()
 	for rows.Next() {
 		var f failoverView
-		rows.Scan(&f.App, &f.FromMachine, &f.ToMachine, &f.How, &f.Reason, &f.DownAt, &f.DetectedAt, &f.ServingAt)
+		rows.Scan(&f.App, &f.FromMachine, &f.ToMachine, &f.How, &f.Reason, &f.DownAt, &f.DetectedAt, &f.ServingAt, &f.AppState)
+		if i := strings.IndexByte(f.App, '~'); i > 0 { // a deleted app's name was freed
+			f.App = f.App[:i]
+		}
 		if f.ServingAt > 0 {
 			f.Seconds = float64(f.ServingAt-f.DownAt) / 1000
 		}
@@ -963,9 +999,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, u accoun
 			out = append(out, *c)
 		}
 	}
+	// The apps waiting for room after a failover, each once, and only those that
+	// can still come back: counting every failover of deleted and failed apps
+	// made the warning say 49 when 4 apps existed (decision 0031).
 	cond, args := sc.cond("w.org_id")
-	waiting := s.failoversOf(` AND f.serving_at = 0 AND `+cond, args...)
-	writeJSON(w, 200, map[string]any{"clouds": out, "capacity": caps, "failovers": len(waiting)})
+	var waiting int
+	s.db.QueryRow(`SELECT COUNT(DISTINCT f.workload_id) FROM failovers f JOIN workloads w ON w.id = f.workload_id WHERE TRUE`+comingBack+` AND `+cond, args...).Scan(&waiting)
+	writeJSON(w, 200, map[string]any{"clouds": out, "capacity": caps, "failovers": waiting})
 }
 
 // handleTrends graphs the platform over time (VictoriaMetrics): memory shared

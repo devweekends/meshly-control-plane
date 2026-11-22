@@ -483,6 +483,16 @@ WHERE i.id = ? AND i.machine_id = ?`, rep.ID, machineID).Scan(&state, &wid, &kin
 			if rep.Tunnel && role == proto.RolePrimary {
 				// A copy that took over is now reachable: the failover is complete.
 				tx.Exec(`UPDATE failovers SET serving_at = ? WHERE to_instance = ? AND serving_at = 0`, now, rep.ID)
+				// So is one whose new copy ended before it served: the app serves
+				// again through this copy, since it started (decision 0031). Not
+				// "now": one left open for days would read as days of downtime.
+				var started int64
+				tx.QueryRow(`SELECT started_at FROM instances WHERE id = ?`, rep.ID).Scan(&started)
+				if started == 0 {
+					started = now
+				}
+				tx.Exec(`UPDATE failovers SET serving_at = GREATEST(down_at, ?) WHERE workload_id = ? AND serving_at = 0
+  AND to_instance IN (SELECT id FROM instances WHERE workload_id = ? AND state NOT IN `+active+`)`, started, wid, wid)
 			}
 			if rep.Output != "" {
 				tx.Exec(`UPDATE instances SET output = ? WHERE id = ?`, tail, rep.ID)

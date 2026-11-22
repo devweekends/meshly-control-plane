@@ -80,6 +80,25 @@ type capacityView struct {
 	Earned       float64 `json:"earned"` // credits its leases earned
 }
 
+// runtimeProblem says what is wrong with a machine whose container runtime
+// fails. Agents already start their report with the same words (reconciler.go),
+// which this used to add a second time; trailing colons from podman's own
+// messages go too.
+func runtimeProblem(report string) string {
+	if d := runtimeDetail(report); d != "" {
+		return runtimeLead + ": " + d
+	}
+	return runtimeLead
+}
+
+const runtimeLead = "the container runtime is not working"
+
+// runtimeDetail is the report without those words: what podman said.
+func runtimeDetail(report string) string {
+	report = strings.TrimPrefix(strings.TrimSpace(report), runtimeLead+":")
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(report), ":"))
+}
+
 // capacityStatus works out a promise's status from its machine.
 func capacityStatus(machineID string, m *machineRow) (string, string) {
 	switch {
@@ -90,7 +109,7 @@ func capacityStatus(machineID string, m *machineRow) (string, string) {
 	case m.Status == "offline":
 		return capOffline, "no sync from the machine"
 	case m.Status == "unhealthy":
-		return capProvisioned, "the container runtime is not working: " + m.RuntimeError
+		return capProvisioned, runtimeProblem(m.RuntimeError)
 	case m.syncedAt == 0:
 		return capProvisioned, "joined; waiting for its first sync"
 	case m.usedUnits > 0:
@@ -145,7 +164,7 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 		if (v.Status == capUsable || v.Status == capUsed) && v.Role != machineBuilder {
 			v.FreeCPU, v.FreeMem = m.FreeCPUMilli, m.FreeMemMB
 		}
-		v.LastSeen, v.PoolMS, v.RuntimeError = m.LastSeen, m.poolTime(now), m.RuntimeError
+		v.LastSeen, v.PoolMS, v.RuntimeError = m.LastSeen, m.poolTime(now), runtimeDetail(m.RuntimeError)
 		v.BusyPct = m.Host.CPUBusyPct
 		if m.Host.Device != nil {
 			v.BusyPct = m.Host.Device.CPUBusyPct

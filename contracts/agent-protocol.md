@@ -84,6 +84,14 @@ Request (`SyncRequest`):
   becomes unhealthy and its apps move.
 - `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
 - `samples[]`: metrics every 5 s: device, the platform's share (`*`), each container.
+  A copy that serves a tunnel adds `traffic` when visitors asked it anything since
+  the last reading: `{requests, errors, client_errors, ms_sum, timed, buckets}`,
+  where `errors` are 5xx answers plus connections the app refused, `ms_sum` adds up
+  the time from each request to its answer's first line, and `buckets[i]` counts
+  answers within `TrafficBucketsMs[i]` (10, 25, 50, 100, 250, 500, 1000, 2500,
+  5000, 10000 ms). The agent reads both directions of each tunnel stream on the
+  side, as HTTP/1, and changes nothing in them; a stream that isn't HTTP isn't
+  counted ([0031](../docs/decisions/0031-what-an-apps-page-shows.md)).
 - `builds[]` (builder machines): `{id, state, digest?, size_mb?, error?, lines?}`,
   state one of building, done, failed; `lines` as for copies, the build's output
   since the last answered sync (the agent stamps each line later than the one

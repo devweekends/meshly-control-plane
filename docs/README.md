@@ -82,6 +82,7 @@ Date · Status: Fixed | Open
 | [0028](decisions/0028-sign-in-with-google-and-github.md) | Sign in with Google and GitHub | Accepted |
 | [0029](decisions/0029-privacy-policy-and-terms.md) | A privacy policy and terms in plain words, saying what really happens | Accepted |
 | [0030](decisions/0030-plain-words-and-prices.md) | The dashboard says what things cost and whether they can start, in plain words | Accepted |
+| [0031](decisions/0031-what-an-apps-page-shows.md) | What an app's page and the admin pages show: requests, logs, copies and failovers | Accepted |
 
 ## Incidents
 

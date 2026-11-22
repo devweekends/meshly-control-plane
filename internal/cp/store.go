@@ -109,6 +109,8 @@ CREATE TABLE IF NOT EXISTS failovers(
   id BIGSERIAL PRIMARY KEY, workload_id TEXT NOT NULL, from_instance TEXT NOT NULL UNIQUE, from_machine TEXT NOT NULL,
   to_instance TEXT NOT NULL DEFAULT '', to_machine TEXT NOT NULL DEFAULT '', how TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL, down_at BIGINT NOT NULL, detected_at BIGINT NOT NULL, serving_at BIGINT NOT NULL DEFAULT 0);
+-- The open failovers of an app: every sync of a serving copy checks them (api.go).
+CREATE INDEX IF NOT EXISTS failovers_open ON failovers(workload_id) WHERE serving_at = 0;
 -- Added later; ADD COLUMN IF NOT EXISTS upgrades a database in place.
 -- workloads.digest is the build every copy should run (images.go), set at
 -- digest_at; instances.digest is the build a copy runs. While a redeploy
