@@ -259,6 +259,67 @@ paths:
       parameters: [{ $ref: "#/components/parameters/Org" }, { name: mine, in: query, schema: { type: string } }]
       responses:
         "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Usage" } } } } }
+  /api/v1/device/start:
+    post:
+      tags: [accounts]
+      summary: A terminal asks to be allowed in the browser (meshly login, meshly join; decision 0034)
+      description: >-
+        No account needed. The answer's verification_uri_complete is the page a person opens, signed in, to allow
+        or deny it; device_code is the terminal's secret for polling. A code lives 10 minutes; at most 20 wait
+        from one address (429).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose]
+              properties:
+                purpose: { type: string, enum: [login, join] }
+                name: { type: string, description: "join: the computer's name (needed)" }
+                cpu_milli: { type: integer }
+                mem_mb: { type: integer }
+                os: { type: string, example: "Linux Mint 22 (x86_64)" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device_code: { type: string }
+                  user_code: { type: string, example: WXYZ-2345 }
+                  verification_uri: { type: string }
+                  verification_uri_complete: { type: string }
+                  interval: { type: integer, description: seconds between polls }
+                  expires_in: { type: integer }
+  /api/v1/device/poll:
+    post:
+      tags: [accounts]
+      summary: "The terminal asks whether it was allowed: status pending, denied, expired or allowed"
+      description: >-
+        Allowed hands over, once, a session token (login: token, email, org_name) or a join key (join: key,
+        email): the community's one-time key for a new promise, or the person's server key in an organization.
+        Asking again then answers expired.
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { device_code: { type: string } } } } }
+      responses:
+        "200": { description: "{status, token?, key?, email?, server?}" }
+  /api/v1/device/{code}:
+    parameters: [{ name: code, in: path, required: true, schema: { type: string }, description: "as typed: any case, dash optional" }]
+    get:
+      tags: [accounts]
+      summary: What is asking, for the page that allows it (signed in)
+      responses:
+        "200": { description: "{code, purpose, name?, cpu_milli?, mem_mb?, os?, ip, created, expires}" }
+        "404": { description: no such code waiting }
+    post:
+      tags: [accounts]
+      summary: Allow or deny it, as the person signed in
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { allow: { type: boolean } } } } }
+      responses:
+        "200": { description: "{status: allowed | denied}" }
+        "403": { description: "a join by someone in an organization who brings no servers" }
   /api/v1/join-config:
     get:
       tags: [provide]

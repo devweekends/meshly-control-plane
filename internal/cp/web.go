@@ -63,7 +63,14 @@ func otherCLIName(name string) string {
 func (s *Server) webRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /", s.spa())
 	mux.HandleFunc("GET /download/{file}", s.handleDownload)
+	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
 	api := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) }
+	// A terminal signed in in the browser (device.go): it asks and waits; the
+	// person answers on /activate.
+	api("POST /api/v1/device/start", jsonWrites(s.handleDeviceStart))
+	api("POST /api/v1/device/poll", jsonWrites(s.handleDevicePoll))
+	api("GET /api/v1/device/{code}", s.signedIn(s.handleDeviceShow))
+	api("POST /api/v1/device/{code}", s.signedIn(s.handleDeviceAnswer))
 	// Accounts and organizations
 	api("GET /api/v1/join-config", s.handleJoinConfig)
 	api("GET /api/v1/invites/{code}", s.handleInvite)

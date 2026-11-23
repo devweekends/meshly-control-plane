@@ -2,6 +2,7 @@ package cp
 
 import (
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -236,11 +237,6 @@ func (s *Server) publicURL() string {
 // lets one machine join as it. The promise starts as "promised". Community
 // cloud only: an organization's servers join with their people's server keys.
 func (s *Server) handlePromiseCapacity(w http.ResponseWriter, r *http.Request, u account) {
-	org := s.scopeOf(r, u).target(u)
-	if org != "" {
-		fail(w, 403, "an organization's servers join with a server key: its admin and members find theirs under Servers")
-		return
-	}
 	var req struct {
 		Name     string `json:"name"`
 		CPUMilli int    `json:"cpu_milli"`
@@ -249,28 +245,39 @@ func (s *Server) handlePromiseCapacity(w http.ResponseWriter, r *http.Request, u
 	if !readJSON(w, r, &req) {
 		return
 	}
-	req.Name = strings.TrimSpace(req.Name)
-	switch {
-	case !plainText(req.Name, 60):
-		fail(w, 400, "name the machine (up to 60 characters)")
-		return
-	case req.CPUMilli < unitCPU || req.MemMB < unitMem:
-		fail(w, 400, "share at least one unit: 250 mCPU and 256 MB")
-		return
-	case req.CPUMilli > 256_000 || req.MemMB > 4_194_304:
-		fail(w, 400, "that is more than any one machine has")
+	c, j, code, err := s.promiseCapacity(u, s.scopeOf(r, u).target(u), req.Name, req.CPUMilli, req.MemMB)
+	if err != nil {
+		fail(w, code, err.Error())
 		return
 	}
-	c := capacityView{ID: newID("c"), Name: req.Name, OrgID: org, PromisedCPU: req.CPUMilli, PromisedMem: req.MemMB}
+	writeJSON(w, 200, map[string]any{"capacity": c, "join": j})
+}
+
+// promiseCapacity records what a community provider promises and gives the
+// one-time key its machine joins with: from the dashboard, or when they allow
+// a machine's `meshly join` in the browser (device.go). It answers the HTTP
+// status to fail with.
+func (s *Server) promiseCapacity(u account, org, name string, cpu, mem int) (capacityView, joinInfo, int, error) {
+	if org != "" {
+		return capacityView{}, joinInfo{}, 403, errors.New("an organization's servers join with a server key: its admin and members find theirs under Servers")
+	}
+	name = strings.TrimSpace(name)
+	switch {
+	case !plainText(name, 60):
+		return capacityView{}, joinInfo{}, 400, errors.New("name the machine (up to 60 characters)")
+	case cpu < unitCPU || mem < unitMem:
+		return capacityView{}, joinInfo{}, 400, errors.New("share at least one unit: 250 mCPU and 256 MB")
+	case cpu > 256_000 || mem > 4_194_304:
+		return capacityView{}, joinInfo{}, 400, errors.New("that is more than any one machine has")
+	}
+	c := capacityView{ID: newID("c"), Name: name, OrgID: org, PromisedCPU: cpu, PromisedMem: mem}
 	if _, err := s.db.Exec(`INSERT INTO capacity(id, name, owner_id, org_id, cpu_milli, mem_mb, created_at) VALUES(?,?,?,?,?,?,?)`,
 		c.ID, c.Name, u.ID, nullStr(org), c.PromisedCPU, c.PromisedMem, nowMS()); err != nil {
-		fail(w, 500, err.Error())
-		return
+		return capacityView{}, joinInfo{}, 500, err
 	}
 	j, err := s.newJoinKey(c, u.ID)
 	if err != nil {
-		fail(w, 500, err.Error())
-		return
+		return capacityView{}, joinInfo{}, 500, err
 	}
 	log.Printf("capacity: %s promised %s (%d mCPU, %d MB) in %q", u.Email, c.Name, c.PromisedCPU, c.PromisedMem, org)
 	out, _ := s.capacities(scope{All: true}, u.ID)
@@ -279,7 +286,7 @@ func (s *Server) handlePromiseCapacity(w http.ResponseWriter, r *http.Request, u
 			c = v
 		}
 	}
-	writeJSON(w, 200, map[string]any{"capacity": c, "join": j})
+	return c, j, 200, nil
 }
 
 // ownCapacity loads a promise its provider, or an admin of its cloud, may change.
