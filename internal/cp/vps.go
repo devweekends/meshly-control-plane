@@ -31,7 +31,7 @@ import (
 // While its machine is offline a VPS waits: nothing moves, nothing is deleted.
 // Its agent removes it only when vps_remove lists it (the owner deleted it).
 // People reach it through the agent's tunnel (tunnel.go): a terminal in the
-// dashboard, and `ccloud ssh`.
+// dashboard, and `meshly ssh`.
 
 // Where a VPS is in its life (vps.state).
 const (
@@ -600,7 +600,7 @@ type copiesInfo struct {
 }
 
 type sshInfo struct {
-	Command   string `json:"command"`    // ccloud ssh NAME
+	Command   string `json:"command"`    // meshly ssh NAME
 	Config    string `json:"config"`     // a ~/.ssh/config block for plain ssh
 	KnownHost string `json:"known_host"` // its host key, as a known_hosts line
 	Keys      int    `json:"keys"`       // how many keys the owner has
@@ -665,8 +665,8 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 		return out
 	}
 	alias := vpsHostAlias(v.name)
-	info := &sshInfo{Command: "ccloud ssh " + v.name,
-		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand ccloud ssh --stdio %s\n", alias, alias, v.name)}
+	info := &sshInfo{Command: "meshly ssh " + v.name,
+		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
 	if v.hostKey != "" {
 		info.KnownHost = alias + " " + v.hostKey
 	}

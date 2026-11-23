@@ -259,6 +259,67 @@ paths:
       parameters: [{ $ref: "#/components/parameters/Org" }, { name: mine, in: query, schema: { type: string } }]
       responses:
         "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Usage" } } } } }
+  /api/v1/device/start:
+    post:
+      tags: [accounts]
+      summary: A terminal asks to be allowed in the browser (meshly login, meshly join; decision 0034)
+      description: >-
+        No account needed. The answer's verification_uri_complete is the page a person opens, signed in, to allow
+        or deny it; device_code is the terminal's secret for polling. A code lives 10 minutes; at most 20 wait
+        from one address (429).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose]
+              properties:
+                purpose: { type: string, enum: [login, join] }
+                name: { type: string, description: "join: the computer's name (needed)" }
+                cpu_milli: { type: integer }
+                mem_mb: { type: integer }
+                os: { type: string, example: "Linux Mint 22 (x86_64)" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device_code: { type: string }
+                  user_code: { type: string, example: WXYZ-2345 }
+                  verification_uri: { type: string }
+                  verification_uri_complete: { type: string }
+                  interval: { type: integer, description: seconds between polls }
+                  expires_in: { type: integer }
+  /api/v1/device/poll:
+    post:
+      tags: [accounts]
+      summary: "The terminal asks whether it was allowed: status pending, denied, expired or allowed"
+      description: >-
+        Allowed hands over, once, a session token (login: token, email, org_name) or a join key (join: key,
+        email): the community's one-time key for a new promise, or the person's server key in an organization.
+        Asking again then answers expired.
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { device_code: { type: string } } } } }
+      responses:
+        "200": { description: "{status, token?, key?, email?, server?}" }
+  /api/v1/device/{code}:
+    parameters: [{ name: code, in: path, required: true, schema: { type: string }, description: "as typed: any case, dash optional" }]
+    get:
+      tags: [accounts]
+      summary: What is asking, for the page that allows it (signed in)
+      responses:
+        "200": { description: "{code, purpose, name?, cpu_milli?, mem_mb?, os?, ip, created, expires}" }
+        "404": { description: no such code waiting }
+    post:
+      tags: [accounts]
+      summary: Allow or deny it, as the person signed in
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { allow: { type: boolean } } } } }
+      responses:
+        "200": { description: "{status: allowed | denied}" }
+        "403": { description: "a join by someone in an organization who brings no servers" }
   /api/v1/join-config:
     get:
       tags: [provide]
@@ -463,7 +524,7 @@ paths:
       - { $ref: "#/components/parameters/Name" }
     put:
       tags: [deploy]
-      summary: Change a running app's variables and secrets
+      summary: Change a running app's variables, secrets or port
       description: |
         env and secrets are the whole new set: a secret left out is removed, and
         one sent with no value keeps its own. Its host can't change unless the
@@ -472,7 +533,9 @@ paths:
         (update_error says why). A variable with a build-time name, or rebuild
         true, builds the commit the app runs first, and nothing changes unless
         that build succeeds. Only one change at a time: 409 while one is being
-        applied or a build is running.
+        applied or a build is running. port alone (no env, no secrets) changes an
+        image app's port and keeps everything else; it rolls out and back like the
+        variables (decision 0032). An app from source gets its port from PORT: 400.
       requestBody:
         required: true
         content:
@@ -483,6 +546,7 @@ paths:
                 env: { type: object, additionalProperties: { type: string } }
                 secrets: { type: array, items: { type: object, properties: { name: { type: string }, value: { type: string }, host: { type: string }, url_env: { type: string }, url_path: { type: string } } } }
                 rebuild: { type: boolean }
+                port: { type: integer, description: "an image app's new port, 1 to 65535; 0 or absent keeps it" }
       responses:
         "200":
           content:
@@ -987,7 +1051,7 @@ paths:
       summary: Add a builder (the platform admin only)
       description: >-
         A community promise owned by the admin, with a one-time join key (an hour). The machine that joins with it
-        (`sudo ccloud join --builder --key …`) is a builder from the start, and stays one when it joins again with a
+        (`sudo meshly join --builder --key …`) is a builder from the start, and stays one when it joins again with a
         key from `POST /api/v1/capacity/{id}/key`. `DELETE /api/v1/capacity/{id}` removes it.
       requestBody:
         content:
@@ -1182,7 +1246,7 @@ paths:
       - { $ref: "#/components/parameters/Name" }
     get:
       tags: [vps]
-      summary: "WebSocket: an SSH connection to it, byte for byte (the ProxyCommand of ccloud ssh)"
+      summary: "WebSocket: an SSH connection to it, byte for byte (the ProxyCommand of meshly ssh)"
       description: |
         The SSH server at the far end is its machine's agent, with the VPS's own
         host key (host_key), letting in the owner's SSH keys; it runs sessions
@@ -1454,7 +1518,7 @@ components:
         org_name: { type: string }
         server_key: { type: string, description: "any number of your servers join with it until you replace it" }
         download: { type: string, description: the command that installs the CLI on a server }
-        join_command: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key sk_…" }
+        join_command: { type: string, example: "sudo meshly join --server https://meshly.vendorzone.tech --key sk_…" }
     Member:
       allOf:
         - $ref: "#/components/schemas/Account"
@@ -1601,6 +1665,10 @@ components:
         health: { type: string, enum: [starting, healthy, unhealthy], description: "what its checks say; absent from agents before health checks" }
         health_error: { type: string, example: "GET /healthz: 500", description: "the last failed check; kept after it recovers, until it has been healthy 10 minutes" }
         restarts: { type: integer, description: restarts for failing its checks (forgotten after 10 minutes healthy) }
+        listening:
+          type: array
+          description: "the TCP ports its app listens on inside the container, as its machine last saw them (absent while not known; decision 0032)"
+          items: { type: object, properties: { port: { type: integer }, loopback: { type: boolean, description: "on 127.0.0.1 or ::1 only: nothing from outside the container reaches it" } } }
         current: { type: boolean, description: it runs the app's target build and variables }
     Deployment:
       type: object
@@ -1768,7 +1836,7 @@ components:
         expires_at: { type: integer }
         server: { type: string }
         tunnel_url: { type: string }
-        cli: { type: string, example: "sudo ccloud join --server https://meshly.vendorzone.tech --key ek_…" }
+        cli: { type: string, example: "sudo meshly join --server https://meshly.vendorzone.tech --key ek_…" }
     Builder:
       allOf:
         - $ref: "#/components/schemas/Capacity"
@@ -1904,7 +1972,7 @@ components:
           type: object
           description: one VPS only
           properties:
-            command: { type: string, example: ccloud ssh my-box }
+            command: { type: string, example: meshly ssh my-box }
             config: { type: string, description: a ~/.ssh/config block for plain ssh }
             known_host: { type: string, description: "a known_hosts line (my-box.meshly KEY)" }
             keys: { type: integer, description: how many SSH keys its owner has }

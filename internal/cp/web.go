@@ -39,18 +39,38 @@ var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "a
 // downloads are the files the control plane hands out from DownloadDir.
 var downloads = map[string]string{
 	"Meshly.zip":         "the desktop app for Windows laptops",
-	"ccloud-linux-amd64": "the CLI for Linux servers",
-	// ccloud on people's own computers: login and ssh to their VPSs.
-	"ccloud-macos-arm64":       "the CLI for Macs with Apple chips",
-	"ccloud-macos-amd64":       "the CLI for Intel Macs",
-	"ccloud-windows-amd64.exe": "the CLI for Windows",
+	"meshly-linux-amd64": "the CLI for Linux servers",
+	// meshly on people's own computers: login and ssh to their VPSs.
+	"meshly-macos-arm64":       "the CLI for Macs with Apple chips",
+	"meshly-macos-amd64":       "the CLI for Intel Macs",
+	"meshly-windows-amd64.exe": "the CLI for Windows",
 	"agent-linux-amd64":        "the agent the CLI installs",
+}
+
+// The CLI was called ccloud until 2026-11-23 (decision 0033). A release may
+// still carry its files under the old names, and old links still ask for
+// them: each name finds the file under either.
+func otherCLIName(name string) string {
+	switch {
+	case strings.HasPrefix(name, "meshly-"):
+		return "ccloud-" + strings.TrimPrefix(name, "meshly-")
+	case strings.HasPrefix(name, "ccloud-"):
+		return "meshly-" + strings.TrimPrefix(name, "ccloud-")
+	}
+	return ""
 }
 
 func (s *Server) webRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /", s.spa())
 	mux.HandleFunc("GET /download/{file}", s.handleDownload)
+	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
 	api := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) }
+	// A terminal signed in in the browser (device.go): it asks and waits; the
+	// person answers on /activate.
+	api("POST /api/v1/device/start", jsonWrites(s.handleDeviceStart))
+	api("POST /api/v1/device/poll", jsonWrites(s.handleDevicePoll))
+	api("GET /api/v1/device/{code}", s.signedIn(s.handleDeviceShow))
+	api("POST /api/v1/device/{code}", s.signedIn(s.handleDeviceAnswer))
 	// Accounts and organizations
 	api("GET /api/v1/join-config", s.handleJoinConfig)
 	api("GET /api/v1/invites/{code}", s.handleInvite)
@@ -206,14 +226,19 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
 
 // downloadPath is a file this control plane hands out, if it has it.
 func (s *Server) downloadPath(name string) string {
-	if s.cfg.DownloadDir == "" || downloads[name] == "" {
+	if s.cfg.DownloadDir == "" || (downloads[name] == "" && downloads[otherCLIName(name)] == "") {
 		return ""
 	}
-	p := filepath.Join(s.cfg.DownloadDir, name)
-	if st, err := os.Stat(p); err != nil || st.IsDir() {
-		return ""
+	for _, n := range []string{name, otherCLIName(name)} {
+		if n == "" {
+			continue
+		}
+		p := filepath.Join(s.cfg.DownloadDir, n)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
 	}
-	return p
+	return ""
 }
 
 // handleDownload hands out the desktop app, the CLI and the agent: built with
@@ -248,6 +273,9 @@ type copyView struct {
 	HealthError string `json:"health_error,omitempty"`
 	Restarts    int    `json:"restarts,omitempty"`
 	Current     bool   `json:"current,omitempty"` // it runs the app's target build and variables
+	// Listening: the ports its app listens on inside the container, as its
+	// machine last saw them; absent while not known (decision 0032).
+	Listening *[]proto.ListenPort `json:"listening,omitempty"`
 }
 
 // rolloutView is a redeploy under way: copies on the new build that serve
@@ -344,16 +372,22 @@ func (s *Server) deployment(rec workloadRec, details bool) deploymentView {
 		v.Health = &hc
 	}
 	rows, err := s.db.Query(`SELECT i.id, i.role, COALESCE(m.name, i.machine_id), i.state, i.tunnel, i.attempt, i.error, i.started_at, i.updated_at, i.digest, i.output, i.config_rev,
-  i.health, i.health_error, i.restarts
+  i.health, i.health_error, i.restarts, i.listening
 FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id = ? ORDER BY i.created_at DESC LIMIT 20`, rec.id)
 	var lastLogs, lastErr string
 	if err == nil {
 		for rows.Next() {
 			var c copyView
-			var out string
+			var out, listen string
 			var rev int64
 			rows.Scan(&c.ID, &c.Role, &c.Machine, &c.State, &c.Tunnel, &c.Attempt, &c.Error, &c.Started, &c.Updated, &c.Digest, &out, &rev,
-				&c.Health, &c.HealthError, &c.Restarts)
+				&c.Health, &c.HealthError, &c.Restarts, &listen)
+			if listen != "" {
+				var ports []proto.ListenPort
+				if json.Unmarshal([]byte(listen), &ports) == nil {
+					c.Listening = &ports
+				}
+			}
 			c.Current = c.Digest == rec.digest && rev == rec.configRev
 			if lastLogs == "" && out != "" && (c.Role == proto.RolePrimary || details) {
 				lastLogs = out

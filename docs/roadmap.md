@@ -8,7 +8,7 @@ Last reviewed: 2026-11-08.
 
 ## Where we are
 
-Working today: accounts (email and password, Google, GitHub), organizations and credits; machines joining from the desktop app or `ccloud`; spot, standby and active modes with failover; secrets with stand-in keys; log history and metrics; deploying an image or a public GitHub repository; one-at-a-time rollout with automatic rollback.
+Working today: accounts (email and password, Google, GitHub), organizations and credits; machines joining from the desktop app or `meshly`; spot, standby and active modes with failover; secrets with stand-in keys; log history and metrics; deploying an image or a public GitHub repository; one-at-a-time rollout with automatic rollback.
 
 The October brief, item by item:
 
@@ -19,7 +19,7 @@ The October brief, item by item:
 | 3. Templates | Not started (step 26) |
 | 4. Update and rollback | Partly. Redeploy rolls out one copy at a time and rolls back by itself; a source app can go back to an older build; variables and secrets can be changed while it runs. The command, port and size cannot be changed after deploy (step 12) |
 | 5. Health checks | Partly. A tunnel opens only once the app accepts connections. There is no HTTP health path (step 18) |
-| 6. Terminal access | **Built for VPSs 2026-11-15** ([0020](decisions/0020-vps-first-version.md)): a terminal in the dashboard and `ccloud ssh`, over the agent's own tunnel. Not yet into apps' containers (step 24) |
+| 6. Terminal access | **Built for VPSs 2026-11-15** ([0020](decisions/0020-vps-first-version.md)): a terminal in the dashboard and `meshly ssh`, over the agent's own tunnel. Not yet into apps' containers (step 24) |
 | 7. Custom domains | Not started (step 17) |
 | 8. Cron jobs | **Built 2026-11-12**: jobs in the dashboard and API, cron schedules with a time zone, retries, a time limit, an overlap rule and an on/off switch, run history with output, billing per run-minute (step 19) |
 
@@ -48,6 +48,10 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 - A standby removed because the owner needed memory is placed on the same machine again (12 times in 4 days for one app): the scheduler skips a machine where a copy failed, not one where it was removed.
 - Request numbers for HTTP/2 without TLS, and for apps on machines whose agent is older than 2026-11-22.
 
+**The meshly command signs in in the browser, and Linux joins with one line: built 2026-11-23** ([0034](decisions/0034-sign-in-a-terminal-in-the-browser.md)). Next: serve the CLI and the installer from `get.meshlycloud.com` (Cloudflare R2), with versions, checksums and `meshly update`; Homebrew, Scoop and an apt repository after.
+
+**The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
+
 ## Phase 0: Safe for strangers
 
 These protect the people already on the platform. The first group was verified on 2026-11-03 against the real control plane and a real browser. A re-read of the code on 2026-11-08 found the cookie, header, rate-limit, `/v1/*`, reserved-name and network items still open; the others were not re-checked.
@@ -72,7 +76,7 @@ Found since:
 | Problem | Fix |
 |---|---|
 | Nothing caps an app's writable layer, so it can fill a provider's disk | A disk limit per container |
-| An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `ccloud leave` and a real shutdown say goodbye |
+| An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `meshly leave` and a real shutdown say goodbye |
 | The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore |
 | `main` on GitHub has no branch protection (checked 2026-11-08), so one compromised account can rewrite it again ([incident](incidents/2026-10-21-repository-malware.md)) | Require pull requests and disable force-pushes |
 | The main server's SSH rule was seen open to any address on 2026-11-06 (not re-checked since) | Restrict it to known addresses |
@@ -194,10 +198,10 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **23. Buckets,** reached through the `/egress` proxy, so an app's uploads survive moves.
 
-**24. Terminal access,** in the browser and through `ccloud ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`); the same streams can carry a shell into an app's container.
+**24. Terminal access,** in the browser and through `meshly ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`); the same streams can carry a shell into an app's container.
 
 **25. VPS** ([0017](decisions/0017-vps.md), [0020](decisions/0020-vps-first-version.md), [0021](decisions/0021-vps-copies.md), [0022](decisions/0022-vps-write-log.md)). **First version built 2026-11-15:** a system container placed once and kept on its machine, SSH keys, start, stop, reboot, delete, billing, the dashboard's VPS pages. **Copies built 2026-11-16:** each VPS has its own ext4 disk image (10/20/40 GB, which is also its quota) in an XFS reflink store; every minute its machine sends the changed blocks, sealed, to `VPS_COPIES` (a folder or S3); the control plane applies them in order with generation fencing in Postgres; a VPS whose machine is offline past its `move_after_min` (or on **Move now**) restarts elsewhere from its newest copy. **Write log built 2026-11-19** ([0022](decisions/0022-vps-write-log.md)): VPS disks served through NBD by the agent, every write logged and sent to the hub within seconds (Fast mode), photos every 15 minutes and as the one fallback, the disk slowed when its upload falls behind its budget, lag on the dashboard. Next, in order:
-1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`ccloud join`, the desktop app's WSL image), the nginx upload rule.
+1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`meshly join`, the desktop app's WSL image), the nginx upload rule.
 2. Measure real flush and write rates and round trips from several ISPs (the research's step 0).
 3. The hub's group commit: all VPSs' batches as one object every 1-2 s, before the fleet passes a few hundred VPSs.
 4. Safe mode (fsync waits for the hub) with a hub in Mumbai, for machines under 100 ms from it, with an install pause.

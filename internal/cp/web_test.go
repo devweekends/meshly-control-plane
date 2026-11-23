@@ -228,7 +228,7 @@ func promise(t *testing.T, cl *client, name string) (string, string) {
 	if code := cl.do("POST", "/api/v1/capacity", map[string]any{"name": name, "cpu_milli": 2000, "mem_mb": 2048}, &out); code != 200 {
 		t.Fatalf("promise %s: %d", name, code)
 	}
-	if out.Capacity.Status != capPromised || !strings.Contains(out.Join.CLI, "ccloud join --server https://cc.test --key ek_") {
+	if out.Capacity.Status != capPromised || !strings.Contains(out.Join.CLI, "meshly join --server https://cc.test --key ek_") {
 		t.Fatalf("promise %s: %+v", name, out)
 	}
 	return out.Capacity.ID, out.Join.Key

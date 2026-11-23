@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS failovers(
   id BIGSERIAL PRIMARY KEY, workload_id TEXT NOT NULL, from_instance TEXT NOT NULL UNIQUE, from_machine TEXT NOT NULL,
   to_instance TEXT NOT NULL DEFAULT '', to_machine TEXT NOT NULL DEFAULT '', how TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL, down_at BIGINT NOT NULL, detected_at BIGINT NOT NULL, serving_at BIGINT NOT NULL DEFAULT 0);
+-- device_logins: a terminal waiting for a person to allow it in the browser
+-- (device.go): only the device code's hash is kept; result holds what the
+-- terminal gets once allowed, and the row goes when it takes it or expires.
+CREATE TABLE IF NOT EXISTS device_logins(
+  device_hash TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, purpose TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '', cpu_milli INTEGER NOT NULL DEFAULT 0, mem_mb INTEGER NOT NULL DEFAULT 0,
+  os TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending',
+  result TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL);
 -- The open failovers of an app: every sync of a serving copy checks them (api.go).
 CREATE INDEX IF NOT EXISTS failovers_open ON failovers(workload_id) WHERE serving_at = 0;
 -- Added later; ADD COLUMN IF NOT EXISTS upgrades a database in place.
@@ -141,6 +150,9 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS health TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS health TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS health_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE instances ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
+-- listening: the ports a running copy's app listens on, as its agent reads them
+-- (JSON; '' while not known, decision 0032).
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS listening TEXT NOT NULL DEFAULT '';
 -- Organizations (orgs.go): each person who brings servers has their own
 -- server key (users.server_key), and the servers that join with it are theirs.
 -- maintainer_code is the invite link for those people, invite_code the one for

@@ -42,12 +42,16 @@ type appConfig struct {
 	Env     map[string]string `json:"env"`
 	Secrets []sealedSecret    `json:"secrets,omitempty"`
 	Rev     int64             `json:"rev"`
+	// Port: the port an image app listens on in its container. It changes with
+	// the variables, so a new port goes on one copy at a time and goes back if
+	// the new copies fail (decision 0032). 0 in a config saved before it: kept.
+	Port int `json:"port,omitempty"`
 }
 
 func readConfig(tx *sql.Tx, workloadID string) (appConfig, error) {
 	var cfg appConfig
 	var env string
-	if err := tx.QueryRow(`SELECT env, config_rev FROM workloads WHERE id = ?`, workloadID).Scan(&env, &cfg.Rev); err != nil {
+	if err := tx.QueryRow(`SELECT env, config_rev, port FROM workloads WHERE id = ?`, workloadID).Scan(&env, &cfg.Rev, &cfg.Port); err != nil {
 		return cfg, err
 	}
 	cfg.Env = decodeEnv(env)
@@ -74,6 +78,11 @@ func readConfig(tx *sql.Tx, workloadID string) (appConfig, error) {
 func writeConfig(tx *sql.Tx, workloadID string, cfg appConfig) error {
 	if _, err := tx.Exec(`UPDATE workloads SET env = ?, config_rev = ? WHERE id = ?`, encodeEnv(cfg.Env), cfg.Rev, workloadID); err != nil {
 		return err
+	}
+	if cfg.Port > 0 {
+		if _, err := tx.Exec(`UPDATE workloads SET port = ? WHERE id = ?`, cfg.Port, workloadID); err != nil {
+			return err
+		}
 	}
 	keep := map[string]bool{}
 	for _, x := range cfg.Secrets {
@@ -206,6 +215,7 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request, u accou
 		Env     map[string]string `json:"env"`
 		Secrets []secretInput     `json:"secrets"`
 		Rebuild bool              `json:"rebuild"` // an app from source: build it again even if no value looks built in
+		Port    int               `json:"port"`    // an image app's new port; 0 keeps it
 	}
 	if !readJSONUpTo(w, r, &req, maxLargeBody) {
 		return
@@ -242,7 +252,12 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 500, err.Error())
 		return
 	}
-	next, change, err := s.nextConfig(old, req.Env, req.Secrets, rec.orgID)
+	next, change, err := old, configChange{}, error(nil)
+	// Only a port (the app's page offers the one its app listens on): the
+	// variables and secrets stay as they are.
+	if req.Env != nil || req.Secrets != nil || req.Port == 0 {
+		next, change, err = s.nextConfig(old, req.Env, req.Secrets, rec.orgID)
+	}
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -252,6 +267,19 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request, u accou
 	if src != nil && old.Env["PORT"] != next.Env["PORT"] {
 		fail(w, 400, "PORT can't be changed on a running app yet: put it back as it was, or deploy the app again")
 		return
+	}
+	next.Port = old.Port
+	if req.Port != 0 && req.Port != old.Port {
+		switch {
+		case src != nil:
+			fail(w, 400, "an app from source listens on the port in PORT: its port can't be set here")
+			return
+		case req.Port < 1 || req.Port > 65535:
+			fail(w, 400, "port: 1 to 65535")
+			return
+		}
+		next.Port = req.Port // its copies are replaced, like for new variables
+		change.copies = true
 	}
 	if !change.any() {
 		writeJSON(w, 200, map[string]any{"changed": false, "rolling": false})
@@ -286,6 +314,9 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request, u accou
 		return
 	}
 	s.kickAssigner()
+	if next.Port != old.Port {
+		log.Printf("web: %s moved %s from port %d to %d", u.Email, rec.name, old.Port, next.Port)
+	}
 	log.Printf("web: %s changed the variables of %s", u.Email, rec.name)
 	writeJSON(w, 200, reply)
 }

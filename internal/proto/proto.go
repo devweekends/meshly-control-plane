@@ -71,6 +71,17 @@ type InstanceReport struct {
 	Health      string `json:"health,omitempty"`
 	HealthError string `json:"health_error,omitempty"` // the last failed check, e.g. "GET /healthz: 500"
 	Restarts    int    `json:"restarts,omitempty"`     // times the agent restarted it for failing its checks
+	// Listening: the TCP ports a running service copy's app listens on inside
+	// its container, as its machine sees them (decision 0032). Null when not
+	// known (a job, an older agent, no process id); empty when it listens on none.
+	Listening []ListenPort `json:"listening"`
+}
+
+// ListenPort is one port an app listens on. Loopback: only on 127.0.0.1 or
+// ::1, so nothing from outside its container reaches it.
+type ListenPort struct {
+	Port     int  `json:"port"`
+	Loopback bool `json:"loopback,omitempty"`
 }
 
 // Health states of a running copy.
@@ -385,7 +396,7 @@ type VPSReport struct {
 	State      string `json:"state"`
 	Error      string `json:"error,omitempty"`
 	// HostKey is the VPS's SSH host key (an authorized_keys-style public key),
-	// so ccloud can pin it in known_hosts.
+	// so meshly can pin it in known_hosts.
 	HostKey string `json:"host_key,omitempty"`
 	// Its disk (decision 0022): DiskMode is DiskLog or DiskPhotos; LagMS how
 	// long the oldest saved write the hub doesn't have yet has waited;

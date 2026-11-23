@@ -21,7 +21,7 @@ import (
 //	                 deploys on the organization's servers
 //
 // The admin and every maintainer have their own server key. A Linux server
-// joins the organization's pool with it through the CLI (ccloud join --key)
+// joins the organization's pool with it through the CLI (meshly join --key)
 // and belongs to that person: any number of servers, until they replace the
 // key. A maintainer sees their own servers; the admin sees every server, every
 // person (with each one's key), every app and all usage. The dashboard calls
@@ -187,8 +187,8 @@ func (s *Server) serverKeyOf(u account, fresh bool) (serverKeyView, error) {
 		}
 	}
 	return serverKeyView{OrgName: u.OrgName, ServerKey: key,
-		Download:    "curl -fsSL " + s.publicURL() + "/download/ccloud-linux-amd64 -o /usr/local/bin/ccloud && chmod +x /usr/local/bin/ccloud",
-		JoinCommand: "sudo ccloud join --server " + s.publicURL() + " --key " + key}, nil
+		Download:    "sudo curl -fsSL " + s.publicURL() + "/download/meshly-linux-amd64 -o /usr/local/bin/meshly && sudo chmod +x /usr/local/bin/meshly",
+		JoinCommand: "sudo meshly join --server " + s.publicURL() + " --key " + key}, nil
 }
 
 // managedOrg is the organization u runs in this request: their own, or for

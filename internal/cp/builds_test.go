@@ -117,7 +117,7 @@ func TestAddBuilder(t *testing.T) {
 	if code := root.do("POST", "/api/v1/admin/builders", map[string]string{"name": "b1"}, &added); code != 200 {
 		t.Fatalf("add a builder: %d", code)
 	}
-	if added.Builder.Status != capPromised || added.Builder.Role != machineBuilder || !strings.Contains(added.Join.CLI, "ccloud join --builder --server ") {
+	if added.Builder.Status != capPromised || added.Builder.Role != machineBuilder || !strings.Contains(added.Join.CLI, "meshly join --builder --server ") {
 		t.Fatalf("a new builder: %+v, %q", added.Builder, added.Join.CLI)
 	}
 	roleOf := func(m *agentClient) (role string) {

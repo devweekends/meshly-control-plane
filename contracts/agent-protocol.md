@@ -11,7 +11,7 @@ one WebSocket to the control plane for sessions into it (its own tunnel, below).
 ## Join: `POST /agent/v1/enroll`
 
 Once per machine, with the one-time key from a capacity promise (dashboard,
-desktop app or `ccloud join`).
+desktop app or `meshly join`).
 
 ```json
 {"key": "ek_…", "name": "lab-server-1", "cpu_milli": 2000, "mem_mb": 2048,
@@ -45,7 +45,7 @@ Request (`SyncRequest`):
 
 - `have_version`: the desired-state version the agent runs.
 - `instances[]`: `{id, state, exit_code?, output?, error?, tunnel, lines?, health?,
-  health_error?, restarts?}`, with
+  health_error?, restarts?, listening}`, with
   state one of starting, running, exited, failed, evicted; `tunnel` says its Piko
   tunnel is connected; `output` is the last 200 lines (16 KB) of a copy that
   ended (agents built before `lines` also sent it for running services every 30 s).
@@ -62,6 +62,13 @@ Request (`SyncRequest`):
   (kept after it recovers); restarts for failing them. Both are forgotten once
   the copy has been healthy for 10 minutes. A copy the agent gave up on is reported `failed`
   with `error` "unhealthy: … (after 3 restarts)".
+- `listening` (running services): `[{port, loopback?}]`, the TCP ports the app
+  listens on inside its container, read by the agent from `/proc/<pid>/net/tcp`
+  and `tcp6` of the container's main process (nothing runs inside it);
+  `loopback` when every socket on that port is on 127.0.0.1 or ::1. `null` when
+  not known (a job, no process id, an agent from before 2026-11-23), `[]` when it
+  listens on nothing. The control plane keeps the last one it got
+  ([0032](../docs/decisions/0032-see-the-ports-an-app-listens-on.md)).
 - `host`: free CPU and memory after the owner's reserve, busy %, totals,
   `hw_cpu_milli`/`hw_mem_mb`, `kvm` (`/dev/kvm` opens: the machine could run
   a VPS as a microVM; asked once per agent start), `vps_store` (the machine
@@ -389,7 +396,7 @@ or hangs up its terminal and ends it (a terminal), after the last output has
 passed. When a session ends, its shell inside the container is sent SIGHUP,
 as sshd does on a dropped connection.
 
-## Local API (127.0.0.1:7070, the desktop app and `ccloud`)
+## Local API (127.0.0.1:7070, the desktop app and `meshly`)
 
 | Call | |
 |---|---|

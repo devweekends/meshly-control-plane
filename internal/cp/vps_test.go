@@ -91,7 +91,7 @@ func TestVPSLifecycle(t *testing.T) {
 	// Create: it waits for the scheduler, which places it on the one machine.
 	var v vpsView
 	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, &v); code != 200 ||
-		v.Status != vpsWaiting || v.Image != "docker.io/library/ubuntu:24.04" || v.MemMB != 512 || v.SSH == nil || v.SSH.Command != "ccloud ssh box" {
+		v.Status != vpsWaiting || v.Image != "docker.io/library/ubuntu:24.04" || v.MemMB != 512 || v.SSH == nil || v.SSH.Command != "meshly ssh box" {
 		t.Fatalf("create: %d %+v", code, v)
 	}
 	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box"}, nil); code != 409 {
@@ -123,7 +123,7 @@ func TestVPSLifecycle(t *testing.T) {
 	hostKey = strings.TrimSuffix(hostKey, " carol@laptop")
 	m.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning, HostKey: hostKey}}})
 	if v, _ = vpsOf(t, carol, "box"); v.Status != vpsRunning || !v.Reachable || v.HostKey != hostKey ||
-		v.SSH.KnownHost != "box.meshly "+hostKey || v.SSH.Keys != 1 || !strings.Contains(v.SSH.Config, "ProxyCommand ccloud ssh --stdio box") {
+		v.SSH.KnownHost != "box.meshly "+hostKey || v.SSH.Keys != 1 || !strings.Contains(v.SSH.Config, "ProxyCommand meshly ssh --stdio box") {
 		t.Fatalf("running: %+v %+v", v, v.SSH)
 	}
 	if openLeases(s, id) != 1 {
@@ -324,7 +324,7 @@ func fakeAgentTunnel(t *testing.T, srv *Server, base string, m *agentClient, vps
 }
 
 // A session reaches the VPS's machine over its agent's tunnel: the dashboard's
-// terminal (frames) and ccloud ssh (bytes). Another person, another page and a
+// terminal (frames) and meshly ssh (bytes). Another person, another page and a
 // stopped VPS get nothing.
 func TestVPSSessionsOverTheAgentTunnel(t *testing.T) {
 	srv, base := newTestServer(t)
@@ -400,7 +400,7 @@ func TestVPSSessionsOverTheAgentTunnel(t *testing.T) {
 	}
 	ws.Close()
 
-	// ccloud ssh: bytes, with the CLI's token and no Origin.
+	// meshly ssh: bytes, with the CLI's token and no Origin.
 	cli := &client{t: t, base: base, c: http.DefaultClient, native: true}
 	var r sessionReply
 	cli.do("POST", "/api/v1/auth/login", map[string]string{"email": "carol@example.com", "password": "long enough"}, &r)

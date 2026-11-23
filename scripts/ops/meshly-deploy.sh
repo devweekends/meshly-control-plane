@@ -111,14 +111,15 @@ PY
 # unbundle ZIP DIR SHA: take the bundle's files out of GitHub's zip, and check
 # them against the commit and their checksums. A bundle holds the control
 # plane, COMMIT, SHA256SUMS, and what providers download: Meshly.zip, the
-# agent, and ccloud for each system. Any other name is refused.
+# agent, and the CLI for each system, named meshly-* (or ccloud-*, its name
+# before 2026-11-23, decision 0033). Any other name is refused.
 unbundle() {
   local zip=$1 dir=$2 sha=$3
   python3 - "$zip" "$dir" <<'PY' || return 1
 import re, shutil, sys, zipfile
 zpath, out = sys.argv[1], sys.argv[2]
-allowed = re.compile(r"controlplane|COMMIT|SHA256SUMS|Meshly\.zip|agent-linux-amd64|ccloud-[a-z0-9]+-[a-z0-9]+(\.exe)?")
-needed = {"controlplane", "COMMIT", "SHA256SUMS", "Meshly.zip", "agent-linux-amd64", "ccloud-linux-amd64"}
+allowed = re.compile(r"controlplane|COMMIT|SHA256SUMS|Meshly\.zip|agent-linux-amd64|(meshly|ccloud)-[a-z0-9]+-[a-z0-9]+(\.exe)?")
+needed = {"controlplane", "COMMIT", "SHA256SUMS", "Meshly.zip", "agent-linux-amd64"}
 with zipfile.ZipFile(zpath) as z:
     names = z.namelist()
     odd = sorted(n for n in names if not allowed.fullmatch(n))
@@ -128,6 +129,8 @@ with zipfile.ZipFile(zpath) as z:
         sys.exit("the bundle holds a file twice")
     if needed - set(names):
         sys.exit("the bundle lacks " + " ".join(sorted(needed - set(names))))
+    if not {"meshly-linux-amd64", "ccloud-linux-amd64"} & set(names):
+        sys.exit("the bundle lacks the CLI for Linux (meshly-linux-amd64)")
     for n in names:
         with z.open(n) as src, open(out + "/" + n, "wb") as dst:
             shutil.copyfileobj(src, dst)
