@@ -80,7 +80,8 @@ Request (`SyncRequest`):
   `vps_systemd` (Podman on cgroup v2: a VPS whose disk has systemd starts with
   it first, [decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)),
   `vps_can` (what the agent can do for a VPS: `rescue`, `setup`, `metadata`,
-  [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md); an
+  [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md),
+  and `snapshot`, [decision 0039](../docs/decisions/0039-vps-snapshots.md); an
   agent that predates one doesn't list it, and ignores it),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
@@ -175,7 +176,10 @@ Answer (`SyncResponse`), always the full desired state:
   the agent writes to `<state>/vps/<id>/meta/metadata.json`, which the
   container mounts read-only at `/run/meshly`. A change of `cpu_milli` or
   `mem_mb` ([decision 0038](../docs/decisions/0038-vps-resize.md)) is
-  applied to the running container in place (`podman update`).
+  applied to the running container in place (`podman update`). `copy_now`
+  ([decision 0039](../docs/decisions/0039-vps-snapshots.md)), while a
+  snapshot waits: the agent sends a copy at once, once per increase, and
+  its copy record (and an unchanged one) carries `now`, the request it answers.
 - `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
   older disk of it set aside). Each stays listed until the agent reports it
   removed. A VPS listed in `vps` is never in it; an agent ignores one that is.

@@ -179,6 +179,7 @@ const (
 	VPSCanRescue   = "rescue"   // Spec.Rescue
 	VPSCanSetup    = "setup"    // Spec.Setup
 	VPSCanMetadata = "metadata" // Spec.Metadata, as /run/meshly/metadata.json
+	VPSCanSnapshot = "snapshot" // Spec.CopyNow and VPSCopy.Now (decision 0039)
 )
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -331,6 +332,10 @@ type VPSSpec struct {
 	// Metadata is what the VPS can read about itself, as
 	// /run/meshly/metadata.json (read-only; made by the control plane).
 	Metadata json.RawMessage `json:"metadata,omitempty"`
+	// CopyNow (decision 0039) is set while a snapshot waits for a copy: the
+	// machine sends one at once, not at its usual time, once per increase,
+	// and says which request it answers (VPSCopy.Now).
+	CopyNow int64 `json:"copy_now,omitempty"`
 }
 
 // How a VPS's container is started (decision 0035), in its report.
@@ -385,6 +390,10 @@ type VPSCopy struct {
 	// clean stop, or there is no log). The hub forgets any record past it.
 	// Such a copy is never sent as Unchanged.
 	LogReset bool `json:"log_reset,omitempty"`
+	// Now is the Spec.CopyNow this copy answers (decision 0039): its photo
+	// was taken after the request, so a snapshot waiting for it can hold it.
+	// Unchanged copies carry it too: the newest copy still matches the disk.
+	Now int64 `json:"now,omitempty"`
 }
 
 // VPSLogPath is where an agent sends a batch of its write log (POST, with

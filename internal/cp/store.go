@@ -348,6 +348,20 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup_state TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup_exit INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_can TEXT NOT NULL DEFAULT '';
+-- Snapshots (decision 0039): a VPS's disk as it was at one moment, to roll it
+-- back to. Its machine is asked for a copy at once (vps.copy_now goes up);
+-- the copy that answers is pinned: its full map is kept here, and its packs
+-- are never marked unused while the snapshot is kept. state: pending
+-- (waiting for that copy), ready or failed. daily: taken by the daily
+-- schedule (vps.daily_snapshots), which keeps the last 7.
+CREATE TABLE IF NOT EXISTS vps_snapshots(
+  id TEXT PRIMARY KEY, vps_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', daily BOOLEAN NOT NULL DEFAULT FALSE,
+  state TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '', copy_now BIGINT NOT NULL,
+  seq BIGINT NOT NULL DEFAULT 0, blocks INTEGER NOT NULL DEFAULT 0, manifest BYTEA,
+  created_by TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, taken_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_snapshots_vps ON vps_snapshots(vps_id);
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_now BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS daily_snapshots BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(

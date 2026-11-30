@@ -318,7 +318,8 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
   v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> '', v.startup, v.systemd_seq,
-  v.rescue, v.setup, v.size, v.move_asked_at
+  v.rescue, v.setup, v.size, v.move_asked_at,
+  CASE WHEN EXISTS (SELECT 1 FROM vps_snapshots s WHERE s.vps_id = v.id AND s.state = 'pending') THEN v.copy_now ELSE 0 END
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -333,7 +334,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		var moveAsked int64
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
 			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain, &sp.Startup, &sp.Systemd,
-			&sp.Rescue, &sp.Setup, &size, &moveAsked); err != nil {
+			&sp.Rescue, &sp.Setup, &size, &moveAsked, &sp.CopyNow); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
@@ -569,6 +570,7 @@ type vpsRow struct {
 	rescue                        bool
 	setup, setupState, machineCan string
 	setupExit                     int
+	dailySnapshots                bool // decision 0039
 }
 
 // machineCan says whether the agent of v's machine can do what (proto.VPSCan*).
@@ -583,7 +585,7 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
   v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
   v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening,
-  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit`
+  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -596,7 +598,7 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
 		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
 		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening,
-		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit)
+		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots)
 	return v, err
 }
 
@@ -618,36 +620,37 @@ func (v vpsRow) reachable() bool {
 }
 
 type vpsView struct {
-	Name          string     `json:"name"`
-	Image         string     `json:"image"`
-	ImageLabel    string     `json:"image_label"`
-	Tier          string     `json:"tier"`
-	Size          string     `json:"size"`
-	CPUMilli      int        `json:"cpu_milli"`
-	MemMB         int        `json:"mem_mb"`
-	Units         int        `json:"units"`
-	Power         string     `json:"power"`
-	State         string     `json:"state"`
-	Status        string     `json:"status"`
-	Error         string     `json:"error,omitempty"`
-	Machine       string     `json:"machine,omitempty"`
-	MachineStatus string     `json:"machine_status,omitempty"`
-	Owner         string     `json:"owner,omitempty"`
-	OrgName       string     `json:"org_name,omitempty"`
-	Community     bool       `json:"community"`
-	Created       int64      `json:"created"`
-	Started       int64      `json:"started,omitempty"`
-	Updated       int64      `json:"updated"`
-	Seen          int64      `json:"seen,omitempty"`
-	Credits       float64    `json:"credits"`
-	Reachable     bool       `json:"reachable"`
-	HostKey       string     `json:"host_key,omitempty"`
-	DiskMB        int        `json:"disk_mb"`
-	Copies        copiesInfo `json:"copies"`
-	Boot          bootInfo   `json:"boot"`
-	Ports         *portsInfo `json:"ports,omitempty"` // its page only (links.go)
-	SSH           *sshInfo   `json:"ssh,omitempty"`
-	Events        []vpsEntry `json:"events,omitempty"`
+	Name          string         `json:"name"`
+	Image         string         `json:"image"`
+	ImageLabel    string         `json:"image_label"`
+	Tier          string         `json:"tier"`
+	Size          string         `json:"size"`
+	CPUMilli      int            `json:"cpu_milli"`
+	MemMB         int            `json:"mem_mb"`
+	Units         int            `json:"units"`
+	Power         string         `json:"power"`
+	State         string         `json:"state"`
+	Status        string         `json:"status"`
+	Error         string         `json:"error,omitempty"`
+	Machine       string         `json:"machine,omitempty"`
+	MachineStatus string         `json:"machine_status,omitempty"`
+	Owner         string         `json:"owner,omitempty"`
+	OrgName       string         `json:"org_name,omitempty"`
+	Community     bool           `json:"community"`
+	Created       int64          `json:"created"`
+	Started       int64          `json:"started,omitempty"`
+	Updated       int64          `json:"updated"`
+	Seen          int64          `json:"seen,omitempty"`
+	Credits       float64        `json:"credits"`
+	Reachable     bool           `json:"reachable"`
+	HostKey       string         `json:"host_key,omitempty"`
+	DiskMB        int            `json:"disk_mb"`
+	Copies        copiesInfo     `json:"copies"`
+	Boot          bootInfo       `json:"boot"`
+	Ports         *portsInfo     `json:"ports,omitempty"`     // its page only (links.go)
+	Snapshots     *snapshotsInfo `json:"snapshots,omitempty"` // its page only (vpssnapshots.go)
+	SSH           *sshInfo       `json:"ssh,omitempty"`
+	Events        []vpsEntry     `json:"events,omitempty"`
 }
 
 // bootInfo is how a VPS boots (decision 0035). Mode is systemd or basic, as
@@ -797,6 +800,8 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	out.Boot.Startup, out.Boot.Setup = v.startup, v.setup
 	ports := s.portsOf(v)
 	out.Ports = &ports
+	snaps := s.snapshotsOf(v)
+	out.Snapshots = &snaps
 	alias := vpsHostAlias(v.name)
 	info := &sshInfo{Command: "meshly ssh " + v.name,
 		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
