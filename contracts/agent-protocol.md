@@ -90,6 +90,9 @@ Request (`SyncRequest`):
   basic, such as systemd failing to install) and `doing` (`installing
   systemd`, while it does: it is reported creating meanwhile), [decision
   0035](../docs/decisions/0035-vps-boots-like-a-server.md).
+  `listening`: `[{port, loopback?}]`, the TCP ports programs in a running VPS
+  listen on, read from its network namespace (`loopback`: on localhost
+  only), [decision 0036](../docs/decisions/0036-vps-links-and-domains.md).
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -399,9 +402,10 @@ yamux pings every 20 s and gives a stuck write 30 s (its 10 s default would end
 the session during a home uplink's burst).
 
 The control plane opens a stream per session. It sends one JSON line
-`{"op": "pty"|"ssh", "vps": ID, "cols"?, "rows"?, "who"?}`; the agent answers
-one line, `{"ok": true}` or `{"ok": false, "error": …}` (it doesn't keep that
-VPS, the owner paused, or it isn't running), within 20 s. Then:
+`{"op": "pty"|"ssh"|"port", "vps": ID, "cols"?, "rows"?, "who"?, "port"?}`;
+the agent answers one line, `{"ok": true}` or `{"ok": false, "error": …}` (it
+doesn't keep that VPS, the owner paused, or it isn't running), within 20 s.
+An agent that predates an op answers `unknown session kind <op>`. Then:
 
 - `pty`: terminal frames, each a 4-byte big-endian length (type byte
   included), a type byte and the payload: 0 data, 1 resize `{"cols","rows"}`,
@@ -413,7 +417,17 @@ VPS, the owner paused, or it isn't running), within 20 s. Then:
   that keeps the VPS has the same key), and lets in the keys the desired state lists for it, read again
   at each login. Sessions: a shell or command (with or without a terminal),
   `env` LANG and LC_* only, and the sftp subsystem when the VPS has
-  sftp-server. No port forwarding.
+  sftp-server. `direct-tcpip` channels (`ssh -L`) only to the VPS's own
+  loopback (`localhost`, 127.0.0.0/8, `::1`), connected as for `port`;
+  anything else is refused (`administratively prohibited`). No remote
+  forwarding (`-R`).
+- `port` ([decision 0036](../docs/decisions/0036-vps-links-and-domains.md)):
+  a TCP connection to `port` on the VPS's own loopback, made from inside its
+  network namespace (127.0.0.1, then ::1), for a visitor of one of its
+  links. The agent answers `{"ok": true}` only once connected, then copies
+  bytes both ways until either side ends. A refusal's error is fixed words
+  (`nothing answers on port N inside NAME`), never an address. Never
+  connects anywhere on the machine itself.
 
 Every session is `podman exec` into the container, marked with
 `MESHLY_SESSION`. Its program runs under a wrapper that writes its exit code

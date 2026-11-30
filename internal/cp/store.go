@@ -203,8 +203,15 @@ CREATE TABLE IF NOT EXISTS domains(
   cert_until BIGINT NOT NULL DEFAULT 0, cert_error TEXT NOT NULL DEFAULT '', cert_tried_at BIGINT NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS domains_verified_host ON domains(host) WHERE status = 'verified';
-CREATE UNIQUE INDEX IF NOT EXISTS domains_claim ON domains(host, workload_id);
 CREATE INDEX IF NOT EXISTS domains_workload ON domains(workload_id);
+-- A claim for a shared port of a VPS (vpsdomains.go, decision 0036) names the
+-- VPS and its port instead of an app: its workload_id is ''. Each app or VPS
+-- claims a host once.
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS vps_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS vps_port INTEGER NOT NULL DEFAULT 0;
+DROP INDEX IF EXISTS domains_claim;
+CREATE UNIQUE INDEX IF NOT EXISTS domains_claim_of ON domains(host, workload_id, vps_id);
+CREATE INDEX IF NOT EXISTS domains_vps ON domains(vps_id) WHERE vps_id <> '';
 -- Certificates and the ACME account key for custom domains (autocert's cache),
 -- sealed with the secrets key when there is one.
 CREATE TABLE IF NOT EXISTS certs(key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at BIGINT NOT NULL);
@@ -325,6 +332,13 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS boot TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS failed_units TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS boot_note TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS doing TEXT NOT NULL DEFAULT '';
+-- VPS links (decision 0036): the ports a VPS's owner shares, each with a link
+-- (dev: it is a dev server, sent localhost as its host); listening, the ports
+-- its programs listen on, as its machine last said (JSON).
+CREATE TABLE IF NOT EXISTS vps_ports(
+  vps_id TEXT NOT NULL, port INTEGER NOT NULL, dev BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (vps_id, port));
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS listening TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(

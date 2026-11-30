@@ -440,6 +440,9 @@ type VPSReport struct {
 	// Doing is what its machine is doing to it right now, for its page:
 	// DoingSystemd while systemd is installed (it is stopped meanwhile).
 	Doing string `json:"doing,omitempty"`
+	// Listening are the TCP ports programs in it listen on, while it runs
+	// (decision 0036): what its owner may give a link.
+	Listening []ListenPort `json:"listening,omitempty"`
 }
 
 // DoingSystemd: its machine is installing systemd into its disk (decision 0035).
@@ -454,6 +457,9 @@ const TunnelPath = "/agent/v1/tunnel"
 const (
 	TunnelPTY = "pty" // a terminal: framed (TermFrame*) data, resize and exit
 	TunnelSSH = "ssh" // an SSH connection to the agent's SSH server for this VPS
+	// TunnelPort is a TCP connection to Port inside the VPS, on its own
+	// loopback (decision 0036): a visitor of one of its links.
+	TunnelPort = "port"
 )
 
 type TunnelOpen struct {
@@ -462,6 +468,7 @@ type TunnelOpen struct {
 	Cols int    `json:"cols,omitempty"`
 	Rows int    `json:"rows,omitempty"`
 	Who  string `json:"who,omitempty"` // the person, for the agent's log
+	Port int    `json:"port,omitempty"`
 }
 
 type TunnelReply struct {

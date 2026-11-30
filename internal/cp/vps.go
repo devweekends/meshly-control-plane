@@ -3,6 +3,7 @@ package cp
 import (
 	"crypto/rsa"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -394,10 +395,10 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 				}
 			}
 		}
-		var state, hostKey, boot, failedUnits, bootNote, doing string
+		var state, hostKey, boot, failedUnits, bootNote, doing, listening string
 		var started, generation int64
-		err := tx.QueryRow(`SELECT state, host_key, started_at, generation, boot, failed_units, boot_note, doing FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
-			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation, &boot, &failedUnits, &bootNote, &doing)
+		err := tx.QueryRow(`SELECT state, host_key, started_at, generation, boot, failed_units, boot_note, doing, listening FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
+			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation, &boot, &failedUnits, &bootNote, &doing, &listening)
 		if err != nil || state == vpsDeleted || state == vpsLost || state == vpsWaiting {
 			continue
 		}
@@ -418,6 +419,9 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 		applyBoot(tx, rep, boot, failedUnits, bootNote, now)
 		if rep.Doing != doing {
 			tx.Exec(`UPDATE vps SET doing = ? WHERE id = ?`, rep.Doing, rep.ID)
+		}
+		if l := listenJSON(rep.Listening); l != listening {
+			tx.Exec(`UPDATE vps SET listening = ? WHERE id = ?`, l, rep.ID)
 		}
 		if state == vpsDeleting {
 			if rep.State == proto.VPSRemoved {
@@ -483,6 +487,15 @@ func applyBoot(tx *sql.Tx, rep proto.VPSReport, boot, failedUnits, bootNote stri
 	}
 }
 
+// listenJSON is the ports a VPS's programs listen on, as kept: "" for none.
+func listenJSON(ps []proto.ListenPort) string {
+	if len(ps) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(ps)
+	return string(b)
+}
+
 // openVPSLease starts billing a running VPS, as a primary copy is billed.
 func openVPSLease(tx *sql.Tx, id string, now int64) {
 	tx.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
@@ -512,6 +525,7 @@ type vpsRow struct {
 	moveAsked  int64
 	// how it boots (decision 0035)
 	startup, boot, failedUnits, bootNote, doing string
+	listening                                   string // decision 0036 (JSON)
 	systemdSeq                                  int64
 	machineSystemd                              bool
 }
@@ -522,7 +536,7 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
   v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
-  v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE)`
+  v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -534,7 +548,7 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
 		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
-		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd)
+		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening)
 	return v, err
 }
 
@@ -583,6 +597,7 @@ type vpsView struct {
 	DiskMB        int        `json:"disk_mb"`
 	Copies        copiesInfo `json:"copies"`
 	Boot          bootInfo   `json:"boot"`
+	Ports         *portsInfo `json:"ports,omitempty"` // its page only (links.go)
 	SSH           *sshInfo   `json:"ssh,omitempty"`
 	Events        []vpsEntry `json:"events,omitempty"`
 }
@@ -719,6 +734,8 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 		return out
 	}
 	out.Boot.Startup = v.startup
+	ports := s.portsOf(v)
+	out.Ports = &ports
 	alias := vpsHostAlias(v.name)
 	info := &sshInfo{Command: "meshly ssh " + v.name,
 		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
@@ -986,10 +1003,18 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 			return
 		}
 	}
+	// Its links and custom domains go with it (decision 0036).
+	tx.Exec(`DELETE FROM vps_ports WHERE vps_id = ?`, v.id)
+	hosts, err := deleteVPSClaims(tx, v.id, 0)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
+	s.domainsFreed(hosts)
 	if v.machineID != "" {
 		s.waits.wake(v.machineID)
 	}
