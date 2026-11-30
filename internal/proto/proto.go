@@ -162,6 +162,10 @@ type HostReport struct {
 	// an older placement's disk aside before it makes the VPS again
 	// (decision 0023), so a VPS may come back to this machine.
 	VPSSetAside bool `json:"vps_set_aside,omitempty"`
+	// VPSSystemd (decision 0035): this machine can start a VPS with systemd
+	// as its first program (Podman on cgroup v2). Elsewhere a VPS whose disk
+	// has systemd still starts, with Meshly's own init instead.
+	VPSSystemd bool `json:"vps_systemd,omitempty"`
 }
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -293,7 +297,22 @@ type VPSSpec struct {
 	// and reports it drained; the control plane then moves it, and nothing
 	// is lost. It isn't started again while Drain is set.
 	Drain bool `json:"drain,omitempty"`
+	// Startup (decision 0035) is a command its owner wants kept running:
+	// started when the VPS starts, started again whenever it stops. The
+	// machine writes it into the disk as /etc/meshly/startup.sh, run by the
+	// meshly-startup service (systemd) or by Meshly's own init (basic).
+	Startup string `json:"startup,omitempty"`
+	// Systemd goes up each time its owner asks to turn systemd on for a disk
+	// that has none: the machine installs it once per increase, then starts
+	// the VPS with systemd as its first program.
+	Systemd int64 `json:"systemd,omitempty"`
 }
+
+// How a VPS's container is started (decision 0035), in its report.
+const (
+	BootSystemd = "systemd" // systemd is its first program: enabled services start by themselves
+	BootBasic   = "basic"   // Meshly's own small init: rc.local, cron and the startup command
+)
 
 // Disk modes a VPS report gives (decision 0022).
 const (
@@ -411,7 +430,20 @@ type VPSReport struct {
 	// DrainedSeq holds everything it saved.
 	Drained    bool  `json:"drained,omitempty"`
 	DrainedSeq int64 `json:"drained_seq,omitempty"`
+	// Boot (decision 0035) is how its container was started: BootSystemd or
+	// BootBasic. FailedUnits are the systemd services that failed since it
+	// last started. Note says why it runs basic when it might not, such as
+	// systemd failing to install; it doesn't stop the VPS.
+	Boot        string   `json:"boot,omitempty"`
+	FailedUnits []string `json:"failed_units,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	// Doing is what its machine is doing to it right now, for its page:
+	// DoingSystemd while systemd is installed (it is stopped meanwhile).
+	Doing string `json:"doing,omitempty"`
 }
+
+// DoingSystemd: its machine is installing systemd into its disk (decision 0035).
+const DoingSystemd = "installing systemd"
 
 // The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the
 // control plane opens one stream per terminal or SSH session. A stream starts

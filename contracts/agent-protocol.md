@@ -77,12 +77,19 @@ Request (`SyncRequest`):
   `vps_set_aside` (the agent checks whose a VPS disk it finds is and sets an
   older placement's aside, [decision 0023](../docs/decisions/0023-vps-stays-put-newest-disk-wins.md):
   only then may a VPS come back to a machine that keeps an older disk of it),
+  `vps_systemd` (Podman on cgroup v2: a VPS whose disk has systemd starts with
+  it first, [decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
   answer's `vps` and `vps_remove`, state one of creating, running, stopped,
   failed, removed (removed: listed in `vps_remove` and gone, disk included).
   `drained`, `drained_seq`: see `drain` in the answer's `vps`.
+  `boot` (`systemd` or `basic`, while it has a container), `failed_units`
+  (systemd's failed services since it last started), `note` (why it boots
+  basic, such as systemd failing to install) and `doing` (`installing
+  systemd`, while it does: it is reported creating meanwhile), [decision
+  0035](../docs/decisions/0035-vps-boots-like-a-server.md).
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -146,7 +153,13 @@ Answer (`SyncResponse`), always the full desired state:
   its owner moves it to another machine. The agent stops it and keeps it
   stopped, closes its disk, sends one last copy (starting the hub's write log
   over if the disk had one), and reports it `drained` with that copy's number
-  as `drained_seq`; the control plane then moves it.
+  as `drained_seq`; the control plane then moves it. `startup`
+  ([decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)): a
+  command its owner wants kept running, put in place inside it after each start
+  and whenever it changes. `systemd` goes up each time its owner asks to turn
+  systemd on: the agent stops it, installs systemd into its disk and makes its
+  container again with systemd first, once per increase (as for `restart`, not
+  one asked before the agent started).
 - `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
   older disk of it set aside). Each stays listed until the agent reports it
   removed. A VPS listed in `vps` is never in it; an agent ignores one that is.
@@ -241,15 +254,30 @@ never serves a stale copy.
 
 A VPS ([decision 0020](../docs/decisions/0020-vps-first-version.md)) is a
 Podman system container `fyp-vps-<id>`, labelled `fyp.vps=<id>`,
-`fyp.vpsmachine=<machine>` and `fyp.vpsgen=<generation>`, and never
-`fyp.machine`: the app reconciler, the owner guard and leaving (which remove
-app containers) never see it. It is made with the same limits as apps (CPU,
-memory equal to swap, `--cpu-shares 2`, `--oom-score-adj 1000`,
-`no-new-privileges`), 4096 processes, a network of its own
-(`fyp-vpsnet-<id>`, `isolate=true`) and, where the host allows,
-`--userns=auto:size=65536` (root inside is nobody outside) and `--init`. When
-the runtime refuses one of those two, the agent drops it from then on and logs
-why.
+`fyp.vpsmachine=<machine>`, `fyp.vpsgen=<generation>` and `fyp.vpsboot`
+(`systemd` or `basic`), and never `fyp.machine`: the app reconciler, the owner
+guard and leaving (which remove app containers) never see it. It is made with
+the same limits as apps (CPU, memory equal to swap, `--cpu-shares 2`,
+`--oom-score-adj 1000`) but without `no-new-privileges` (sudo needs setuid),
+4096 processes, a network of its own (`fyp-vpsnet-<id>`, `isolate=true`) and,
+where the host allows, `--userns=auto:size=65536` (root inside is nobody
+outside). When the runtime refuses that, the agent drops it from then on and
+logs why.
+
+How it boots ([decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)):
+with systemd first (`--systemd=always`, the disk's
+`/usr/lib/systemd/systemd` as its command, `/tmp` a tmpfs of a quarter of its
+memory, the disk's `/var/log/journal` bound in, and a boot id of its own from
+`<state>/vps/<id>/boot_id`, new at each start) when its disk has systemd and
+the machine reports `vps_systemd`; otherwise basic, under `--init`, with
+Meshly's init (rc.local, `/etc/meshly/boot.d`, cron, the startup command). A
+new disk gets systemd right after it is filled (`apt-get install
+--no-install-recommends systemd systemd-sysv dbus libpam-systemd cron` in a
+one-off container `fyp-vpsprep-<id>` on it); when that fails it boots basic.
+After each start the agent puts the startup command in place with `podman
+exec` (`/etc/meshly/startup.sh`, run by `meshly-startup.service` or by
+`/etc/meshly/run-startup`). It stops a VPS within 30 s; a reboot is a stop and
+a start.
 
 Its disk ([decision 0021](../docs/decisions/0021-vps-copies.md)) is an ext4
 image of `disk_mb` (`<store>/<id>/disk.img`), mounted at

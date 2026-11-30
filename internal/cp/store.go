@@ -314,6 +314,18 @@ ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store_error TEXT NOT NULL DEFA
 -- vps_set_aside: its agent sets an older placement's disk aside before making
 -- a VPS again (decision 0023): a VPS may come back to it.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_set_aside BOOLEAN NOT NULL DEFAULT FALSE;
+-- How a VPS boots (decision 0035): startup is the command its owner wants
+-- kept running; systemd_seq goes up each time they ask to turn systemd on.
+-- What its machine last said: boot (systemd or basic), failed_units (systemd's
+-- failed services, comma-separated) and boot_note (why it boots basic when it
+-- could have systemd). vps_systemd: the machine can start a VPS with systemd.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS startup TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS systemd_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS boot TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS failed_units TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS boot_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS doing TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,

@@ -284,6 +284,8 @@ sudo systemctl restart ccloud-agent
 
 VPSs on the machine keep running through an agent restart (checked on the local stack: the container's uptime didn't change); open terminal and SSH sessions end, and people reconnect. A VPS is removed only when its owner deletes it. To see them: `podman ps -a --filter label=fyp.vps`.
 
+**From the agent of 2026-11-30 on** ([0035](decisions/0035-vps-boots-like-a-server.md)): new VPSs get systemd when their disk is made (an apt download from Ubuntu's or Debian's mirror, a minute or two), and boot with it on machines with cgroup v2. A VPS made before keeps its container, and boots basic, until it is made again (a move) or its owner presses **Turn on systemd**. Its startup command runs either way. To see how each boots: `podman ps -a --filter label=fyp.vps --format '{{.Names}} {{index .Labels "fyp.vpsboot"}}'` (empty: made before, basic).
+
 ## Set up from scratch
 
 The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to `~/cc-upload`, then run it with `sudo`. They are safe to run again.
