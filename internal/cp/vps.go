@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -316,7 +317,8 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 // must remove for good.
 func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
-  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> '', v.startup, v.systemd_seq
+  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> '', v.startup, v.systemd_seq,
+  v.rescue, v.setup, v.size, v.move_asked_at
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -324,14 +326,23 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 	var keep []proto.VPSSpec
 	var remove []string
 	owners, keys := map[string]string{}, map[string]string{}
+	metas := map[string]vpsMetadata{}
 	for rows.Next() {
 		var sp proto.VPSSpec
-		var state, owner, key string
+		var state, owner, key, size string
+		var moveAsked int64
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
-			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain, &sp.Startup, &sp.Systemd); err != nil {
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain, &sp.Startup, &sp.Systemd,
+			&sp.Rescue, &sp.Setup, &size, &moveAsked); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
+		meta := vpsMetadata{ID: sp.ID, Name: sp.Name, Image: sp.Image, Size: size, CPUMilli: sp.CPUMilli, MemMB: sp.MemMB,
+			DiskMB: sp.DiskMB, Generation: sp.Generation, Links: []metaLink{}}
+		if sp.Drain {
+			meta.Maintenance = &metaMaintenance{Kind: "planned_move", At: time.UnixMilli(moveAsked).UTC().Format(time.RFC3339)}
+		}
+		metas[sp.ID] = meta
 		if sp.CopySeq == 0 {
 			sp.AdoptGen = 0 // nothing is copied: there is no newer disk than its own
 		}
@@ -346,6 +357,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	links := s.machineLinks(machineID)
 	for i := range keep {
 		keep[i].Keys = s.sshKeysOf(owners[keep[i].ID])
 		if s.copies != nil {
@@ -353,6 +365,11 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 				keep[i].CopyKey, keep[i].CopyEvery = k, int(s.cfg.CopyEvery/time.Second)
 			}
 		}
+		meta := metas[keep[i].ID]
+		if l := links[keep[i].ID]; l != nil {
+			meta.Links = l
+		}
+		keep[i].Metadata, _ = json.Marshal(meta)
 	}
 	// Old disks of VPSs that moved away: removed once their time is up, or at
 	// once when the VPS was deleted. Never while one may be the newest disk
@@ -395,10 +412,12 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 				}
 			}
 		}
-		var state, hostKey, boot, failedUnits, bootNote, doing, listening string
+		var state, hostKey, boot, failedUnits, bootNote, doing, listening, setupState string
 		var started, generation int64
-		err := tx.QueryRow(`SELECT state, host_key, started_at, generation, boot, failed_units, boot_note, doing, listening FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
-			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation, &boot, &failedUnits, &bootNote, &doing, &listening)
+		var setupExit int
+		err := tx.QueryRow(`SELECT state, host_key, started_at, generation, boot, failed_units, boot_note, doing, listening, setup_state, setup_exit
+FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
+			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation, &boot, &failedUnits, &bootNote, &doing, &listening, &setupState, &setupExit)
 		if err != nil || state == vpsDeleted || state == vpsLost || state == vpsWaiting {
 			continue
 		}
@@ -417,6 +436,7 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 			tx.Exec(`UPDATE vps SET host_key = ? WHERE id = ?`, rep.HostKey, rep.ID)
 		}
 		applyBoot(tx, rep, boot, failedUnits, bootNote, now)
+		applySetup(tx, rep, setupState, setupExit, now)
 		if rep.Doing != doing {
 			tx.Exec(`UPDATE vps SET doing = ? WHERE id = ?`, rep.Doing, rep.ID)
 		}
@@ -487,6 +507,23 @@ func applyBoot(tx *sql.Tx, rep proto.VPSReport, boot, failedUnits, bootNote stri
 	}
 }
 
+// applySetup records how a VPS's setup script went, as its machine says
+// (decision 0037), and notes in its activity when it finished. A machine
+// that doesn't say (it hasn't looked yet, or predates setup scripts)
+// changes nothing; removing the script clears it (setSetup).
+func applySetup(tx *sql.Tx, rep proto.VPSReport, state string, exit int, now int64) {
+	if rep.Setup == "" || (rep.Setup == state && rep.SetupExit == exit) {
+		return
+	}
+	tx.Exec(`UPDATE vps SET setup_state = ?, setup_exit = ? WHERE id = ?`, rep.Setup, rep.SetupExit, rep.ID)
+	switch rep.Setup {
+	case proto.SetupDone:
+		vpsEvent(tx, rep.ID, "its setup script finished", now)
+	case proto.SetupFailed:
+		vpsEvent(tx, rep.ID, fmt.Sprintf("its setup script failed (exit code %d): what it printed is in /var/log/meshly-setup.log", rep.SetupExit), now)
+	}
+}
+
 // listenJSON is the ports a VPS's programs listen on, as kept: "" for none.
 func listenJSON(ps []proto.ListenPort) string {
 	if len(ps) == 0 {
@@ -528,6 +565,15 @@ type vpsRow struct {
 	listening                                   string // decision 0036 (JSON)
 	systemdSeq                                  int64
 	machineSystemd                              bool
+	// inside it (decision 0037)
+	rescue                        bool
+	setup, setupState, machineCan string
+	setupExit                     int
+}
+
+// machineCan says whether the agent of v's machine can do what (proto.VPSCan*).
+func (v vpsRow) can(what string) bool {
+	return slices.Contains(strings.Split(v.machineCan, ","), what)
 }
 
 const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.error, v.machine_id, COALESCE(m.name, ''), COALESCE(m.status, ''),
@@ -536,7 +582,8 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
   v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
-  v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening`
+  v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening,
+  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -548,7 +595,8 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
 		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
-		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening)
+		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening,
+		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit)
 	return v, err
 }
 
@@ -614,6 +662,15 @@ type bootInfo struct {
 	Note           string   `json:"note,omitempty"`
 	MachineSystemd bool     `json:"machine_systemd"`
 	Installing     bool     `json:"installing,omitempty"` // its machine is installing systemd into its disk
+	// Decision 0037: Rescue says its owner asked for rescue mode (Mode says
+	// rescue once it runs that way); Setup is its setup script (its page
+	// only), SetupState and SetupExit how it went; MachineCan what its
+	// machine's agent can do (proto.VPSCan*).
+	Rescue     bool     `json:"rescue,omitempty"`
+	Setup      string   `json:"setup,omitempty"`
+	SetupState string   `json:"setup_state,omitempty"`
+	SetupExit  int      `json:"setup_exit,omitempty"`
+	MachineCan []string `json:"machine_can,omitempty"`
 }
 
 // copiesInfo is what the page says about a VPS's copies.
@@ -726,14 +783,18 @@ WHERE l.vps_id = ? AND l.generation = ? AND m.status <> 'removed'`, v.id, v.writ
 WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	out.Credits = float64(mc) / 1000
 	out.Boot = bootInfo{Mode: v.boot, Note: v.bootNote, MachineSystemd: v.machineSystemd,
-		Installing: v.doing == proto.DoingSystemd && v.state == vpsCreating}
+		Installing: v.doing == proto.DoingSystemd && v.state == vpsCreating,
+		Rescue:     v.rescue, SetupState: v.setupState, SetupExit: v.setupExit}
 	if v.failedUnits != "" {
 		out.Boot.FailedUnits = strings.Split(v.failedUnits, ",")
+	}
+	if v.machineCan != "" {
+		out.Boot.MachineCan = strings.Split(v.machineCan, ",")
 	}
 	if !details {
 		return out
 	}
-	out.Boot.Startup = v.startup
+	out.Boot.Startup, out.Boot.Setup = v.startup, v.setup
 	ports := s.portsOf(v)
 	out.Ports = &ports
 	alias := vpsHostAlias(v.name)
@@ -816,6 +877,10 @@ type vpsRequest struct {
 	CPUMilli int    `json:"cpu_milli"` // custom size only
 	MemMB    int    `json:"mem_mb"`
 	DiskGB   int    `json:"disk_gb"` // 10 (default), 20 or 40
+	// Setup and Startup (decisions 0035, 0037), optional: a script run once
+	// when it first starts, and a command kept running in it.
+	Setup   string `json:"setup"`
+	Startup string `json:"startup"`
 }
 
 func (req *vpsRequest) check() (im vpsImage, cpu, mem, units int, err error) {
@@ -827,10 +892,8 @@ func (req *vpsRequest) check() (im vpsImage, cpu, mem, units int, err error) {
 		req.Image = vpsImages[0].ID
 	}
 	im, ok := vpsImageByID(req.Image)
-	cpu, mem = req.CPUMilli, req.MemMB
-	if n, ok := appSizes[req.Size]; ok {
-		cpu, mem = n*unitCPU, n*unitMem
-	}
+	var sizeErr error
+	cpu, mem, units, sizeErr = vpsSize(req.Size, req.CPUMilli, req.MemMB)
 	switch {
 	case !appNameRe.MatchString(req.Name):
 		err = errors.New("a name is 1 to 30 lowercase letters, digits and dashes, starting with a letter")
@@ -838,20 +901,40 @@ func (req *vpsRequest) check() (im vpsImage, cpu, mem, units int, err error) {
 		err = errors.New(req.Name + " is a page of the dashboard: pick another name")
 	case !ok:
 		err = errors.New("pick one of the systems offered")
-	case appSizes[req.Size] == 0 && req.Size != "custom":
-		err = errors.New("size must be small, medium, large or custom")
-	case cpu < customMinCPU || cpu > customMaxCPU || mem > customMaxMem:
-		err = fmt.Errorf("a custom size is %g to %d cores and up to %d GB", float64(customMinCPU)/1000, customMaxCPU/1000, customMaxMem/1024)
-	case mem < vpsMinMemMB:
-		err = fmt.Errorf("a VPS needs at least %d MB of memory: pick medium or larger", vpsMinMemMB)
+	case sizeErr != nil:
+		err = sizeErr
 	case req.DiskGB != 0 && !vpsDiskSizes[req.DiskGB]:
 		err = errors.New("a disk is 10, 20 or 40 GB")
+	case len(strings.TrimSpace(req.Startup)) > maxStartup:
+		err = fmt.Errorf("a startup command is at most %d characters: put a longer one in a script, and start that", maxStartup)
+	case strings.ContainsRune(req.Startup, 0):
+		err = errors.New("a startup command can't hold a NUL character")
+	default:
+		err = checkSetup(strings.TrimSpace(req.Setup))
 	}
+	req.Setup = strings.TrimSpace(strings.ReplaceAll(req.Setup, "\r\n", "\n"))
+	req.Startup = strings.TrimSpace(strings.ReplaceAll(req.Startup, "\r\n", "\n"))
 	if req.DiskGB == 0 {
 		req.DiskGB = 10
 	}
-	units = max(1, (cpu+unitCPU-1)/unitCPU, (mem+unitMem-1)/unitMem)
 	return
+}
+
+// vpsSize is the CPU, memory and credits a VPS of a size has: small, medium
+// or large, or custom with cpu and mem as asked.
+func vpsSize(size string, cpu, mem int) (int, int, int, error) {
+	if n, ok := appSizes[size]; ok {
+		cpu, mem = n*unitCPU, n*unitMem
+	}
+	switch {
+	case appSizes[size] == 0 && size != "custom":
+		return 0, 0, 0, errors.New("size must be small, medium, large or custom")
+	case cpu < customMinCPU || cpu > customMaxCPU || mem > customMaxMem:
+		return 0, 0, 0, fmt.Errorf("a custom size is %g to %d cores and up to %d GB", float64(customMinCPU)/1000, customMaxCPU/1000, customMaxMem/1024)
+	case mem < vpsMinMemMB:
+		return 0, 0, 0, fmt.Errorf("a VPS needs at least %d MB of memory: pick medium or larger", vpsMinMemMB)
+	}
+	return cpu, mem, max(1, (cpu+unitCPU-1)/unitCPU, (mem+unitMem-1)/unitMem), nil
 }
 
 // vpsDiskSizes are the disks a VPS can have, in GB. A disk is sparse: it
@@ -886,9 +969,14 @@ func (s *Server) handleCreateVPS(w http.ResponseWriter, r *http.Request, u accou
 		return
 	}
 	id, now := newID("v"), nowMS()
-	if _, err := tx.Exec(`INSERT INTO vps(id, name, image, tier, size, cpu_milli, mem_mb, units, disk_mb, copy_key, created_by, org_id, created_at, updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, im.Image, proto.VPSTierContainer, req.Size, cpu, mem, units, req.DiskGB*1024, s.newCopyKey(id),
-		u.ID, nullStr(u.OrgID), now, now); err != nil {
+	setupState := ""
+	if req.Setup != "" {
+		setupState = proto.SetupWaiting
+	}
+	if _, err := tx.Exec(`INSERT INTO vps(id, name, image, tier, size, cpu_milli, mem_mb, units, disk_mb, copy_key, created_by, org_id, created_at, updated_at,
+  setup, setup_state, startup)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, req.Name, im.Image, proto.VPSTierContainer, req.Size, cpu, mem, units, req.DiskGB*1024, s.newCopyKey(id),
+		u.ID, nullStr(u.OrgID), now, now, req.Setup, setupState, req.Startup); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}

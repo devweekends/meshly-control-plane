@@ -602,6 +602,9 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 		// Startup: the command its machine keeps running in it (decision
 		// 0035); "" for none.
 		Startup *string `json:"startup"`
+		// Setup: a script run once, the first time it starts after the script
+		// was set or changed (decision 0037); "" for none.
+		Setup *string `json:"setup"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -622,6 +625,16 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 			return
 		}
 		if cmd != v.startup && !s.setStartup(w, v, cmd, u) {
+			return
+		}
+	}
+	if req.Setup != nil {
+		script := strings.TrimSpace(strings.ReplaceAll(*req.Setup, "\r\n", "\n"))
+		if err := checkSetup(script); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if script != v.setup && !s.setSetup(w, v, script, u) {
 			return
 		}
 	}

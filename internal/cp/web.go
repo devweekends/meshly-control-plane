@@ -139,6 +139,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("DELETE /api/v1/vps/{name}/move", s.signedIn(s.handleCancelMove))
 	api("PUT /api/v1/vps/{name}/settings", s.signedIn(s.handleVPSSettings))
 	api("POST /api/v1/vps/{name}/systemd", s.signedIn(s.handleVPSSystemd)) // decision 0035 (vpsboot.go)
+	api("POST /api/v1/vps/{name}/rescue", s.signedIn(s.handleVPSRescue))   // decision 0037 (vpsinside.go)
+	api("POST /api/v1/vps/{name}/resize", s.signedIn(s.handleVPSResize))   // decision 0038 (vpsresize.go)
 	api("GET /api/v1/vps/{name}/metrics", s.signedIn(s.handleVPSMetrics))
 	api("POST /api/v1/vps/{name}/ports", s.signedIn(s.handleVPSSharePort)) // VPS links (links.go, decision 0036)
 	api("DELETE /api/v1/vps/{name}/ports/{port}", s.signedIn(s.handleVPSUnsharePort))

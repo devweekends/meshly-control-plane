@@ -8,6 +8,8 @@
 //     as opposed to the WSL virtual machine the agent runs in
 package proto
 
+import "encoding/json"
+
 // Mode is still sent to agents: agents built before Meshly became the only
 // product turn the owner's protection on only when they see it.
 const ModeMeshly = "meshly"
@@ -166,7 +168,18 @@ type HostReport struct {
 	// as its first program (Podman on cgroup v2). Elsewhere a VPS whose disk
 	// has systemd still starts, with Meshly's own init instead.
 	VPSSystemd bool `json:"vps_systemd,omitempty"`
+	// VPSCan lists what this agent can do for a VPS beyond the first
+	// version: VPSCanRescue, VPSCanSetup, VPSCanMetadata (decision 0037).
+	// An agent that predates a feature doesn't list it, and ignores it.
+	VPSCan []string `json:"vps_can,omitempty"`
 }
+
+// What an agent can do for a VPS (HostReport.VPSCan).
+const (
+	VPSCanRescue   = "rescue"   // Spec.Rescue
+	VPSCanSetup    = "setup"    // Spec.Setup
+	VPSCanMetadata = "metadata" // Spec.Metadata, as /run/meshly/metadata.json
+)
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
 // Meshly's containers together, anything else one instance.
@@ -306,12 +319,33 @@ type VPSSpec struct {
 	// that has none: the machine installs it once per increase, then starts
 	// the VPS with systemd as its first program.
 	Systemd int64 `json:"systemd,omitempty"`
+	// Rescue (decision 0037): its owner starts it in rescue mode. None of its
+	// own programs start (no systemd, rc.local, cron, setup script or startup
+	// command), so a VPS that a change broke can be reached and fixed. Its
+	// container is made again when this changes.
+	Rescue bool `json:"rescue,omitempty"`
+	// Setup is a script its owner wants run once, as root: the first time
+	// the VPS starts after it was set or changed, before its startup command.
+	// The machine writes it into the disk as /etc/meshly/setup.sh.
+	Setup string `json:"setup,omitempty"`
+	// Metadata is what the VPS can read about itself, as
+	// /run/meshly/metadata.json (read-only; made by the control plane).
+	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 
 // How a VPS's container is started (decision 0035), in its report.
 const (
 	BootSystemd = "systemd" // systemd is its first program: enabled services start by themselves
 	BootBasic   = "basic"   // Meshly's own small init: rc.local, cron and the startup command
+	BootRescue  = "rescue"  // nothing of its own starts (decision 0037)
+)
+
+// The state of a VPS's setup script (VPSReport.Setup, decision 0037).
+const (
+	SetupWaiting = "waiting" // set, not run yet: at its next start
+	SetupRunning = "running"
+	SetupDone    = "done"   // finished with exit code 0
+	SetupFailed  = "failed" // finished with another code (VPSReport.SetupExit)
 )
 
 // Disk modes a VPS report gives (decision 0022).
@@ -443,6 +477,10 @@ type VPSReport struct {
 	// Listening are the TCP ports programs in it listen on, while it runs
 	// (decision 0036): what its owner may give a link.
 	Listening []ListenPort `json:"listening,omitempty"`
+	// Setup is the state of its setup script (Setup*: "" with none, or not
+	// known yet), and SetupExit the code it finished with (decision 0037).
+	Setup     string `json:"setup,omitempty"`
+	SetupExit int    `json:"setup_exit,omitempty"`
 }
 
 // DoingSystemd: its machine is installing systemd into its disk (decision 0035).

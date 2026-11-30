@@ -354,6 +354,7 @@ ON CONFLICT (vps_id, port) DO UPDATE SET dev = excluded.dev`, v.id, req.Port, re
 	}
 	if !had {
 		s.sessionEvent(v, fmt.Sprintf("port %d shared by %s: %s", req.Port, u.Email, s.links.url(v.name, req.Port)))
+		s.tellMachine(v) // its metadata file lists its links (decision 0037)
 	}
 	v, _ = s.ownVPS(v.name, u)
 	writeJSON(w, 200, s.vpsView(v, true))
@@ -397,6 +398,7 @@ func (s *Server) handleVPSUnsharePort(w http.ResponseWriter, r *http.Request, u 
 	s.domainsFreed(hosts)
 	if n, _ := res.RowsAffected(); n > 0 {
 		s.sessionEvent(v, fmt.Sprintf("port %d no longer shared (%s)", port, u.Email))
+		s.tellMachine(v)
 	}
 	writeJSON(w, 200, s.vpsView(v, true))
 }

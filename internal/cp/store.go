@@ -339,6 +339,15 @@ CREATE TABLE IF NOT EXISTS vps_ports(
   vps_id TEXT NOT NULL, port INTEGER NOT NULL, dev BOOLEAN NOT NULL DEFAULT FALSE,
   created_by TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (vps_id, port));
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS listening TEXT NOT NULL DEFAULT '';
+-- Inside a VPS (decision 0037): rescue, its owner starts it in rescue mode;
+-- setup, a script run once per change; setup_state and setup_exit, how it
+-- went, as its machine last said. machines.vps_can: what a machine's agent
+-- can do for a VPS (comma-separated, proto.VPSCan*).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS rescue BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup_exit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_can TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
