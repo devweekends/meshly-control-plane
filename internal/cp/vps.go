@@ -3,6 +3,7 @@ package cp
 import (
 	"crypto/rsa"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -315,7 +316,7 @@ func vpsMachineGone(tx *sql.Tx, machineID string, now int64) error {
 // must remove for good.
 func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error) {
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
-  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> ''
+  v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> '', v.startup, v.systemd_seq
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -327,7 +328,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		var sp proto.VPSSpec
 		var state, owner, key string
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
-			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain); err != nil {
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain, &sp.Startup, &sp.Systemd); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
@@ -394,10 +395,10 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 				}
 			}
 		}
-		var state, hostKey string
+		var state, hostKey, boot, failedUnits, bootNote, doing, listening string
 		var started, generation int64
-		err := tx.QueryRow(`SELECT state, host_key, started_at, generation FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
-			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation)
+		err := tx.QueryRow(`SELECT state, host_key, started_at, generation, boot, failed_units, boot_note, doing, listening FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
+			rep.ID, machineID).Scan(&state, &hostKey, &started, &generation, &boot, &failedUnits, &bootNote, &doing, &listening)
 		if err != nil || state == vpsDeleted || state == vpsLost || state == vpsWaiting {
 			continue
 		}
@@ -414,6 +415,13 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 		}
 		if rep.HostKey != "" && rep.HostKey != hostKey {
 			tx.Exec(`UPDATE vps SET host_key = ? WHERE id = ?`, rep.HostKey, rep.ID)
+		}
+		applyBoot(tx, rep, boot, failedUnits, bootNote, now)
+		if rep.Doing != doing {
+			tx.Exec(`UPDATE vps SET doing = ? WHERE id = ?`, rep.Doing, rep.ID)
+		}
+		if l := listenJSON(rep.Listening); l != listening {
+			tx.Exec(`UPDATE vps SET listening = ? WHERE id = ?`, l, rep.ID)
 		}
 		if state == vpsDeleting {
 			if rep.State == proto.VPSRemoved {
@@ -455,6 +463,39 @@ func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) b
 	return changed
 }
 
+// applyBoot records how a VPS boots, as its machine says (decision 0035), and
+// tells its page what changed: systemd turned on, services that failed, why
+// it boots basic. Boot is only known while it has a container; the note at
+// any time.
+func applyBoot(tx *sql.Tx, rep proto.VPSReport, boot, failedUnits, bootNote string, now int64) {
+	failed := strings.Join(rep.FailedUnits, ",")
+	if rep.Boot != "" && (rep.Boot != boot || failed != failedUnits) {
+		tx.Exec(`UPDATE vps SET boot = ?, failed_units = ? WHERE id = ?`, rep.Boot, failed, rep.ID)
+		if rep.Boot == proto.BootSystemd && boot == proto.BootBasic {
+			vpsEvent(tx, rep.ID, "it starts with systemd now: the services enabled in it start by themselves at every boot", now)
+		}
+		if failed != "" && failed != failedUnits {
+			vpsEvent(tx, rep.ID, "after it started, these services failed: "+strings.Join(rep.FailedUnits, ", ")+
+				" (systemctl status NAME says why)", now)
+		}
+	}
+	if rep.Note != bootNote {
+		tx.Exec(`UPDATE vps SET boot_note = ? WHERE id = ?`, rep.Note, rep.ID)
+		if rep.Note != "" {
+			vpsEvent(tx, rep.ID, rep.Note, now)
+		}
+	}
+}
+
+// listenJSON is the ports a VPS's programs listen on, as kept: "" for none.
+func listenJSON(ps []proto.ListenPort) string {
+	if len(ps) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(ps)
+	return string(b)
+}
+
 // openVPSLease starts billing a running VPS, as a primary copy is billed.
 func openVPSLease(tx *sql.Tx, id string, now int64) {
 	tx.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
@@ -482,6 +523,11 @@ type vpsRow struct {
 	// a planned move (decision 0024)
 	moveToName string
 	moveAsked  int64
+	// how it boots (decision 0035)
+	startup, boot, failedUnits, bootNote, doing string
+	listening                                   string // decision 0036 (JSON)
+	systemdSeq                                  int64
+	machineSystemd                              bool
 }
 
 const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.error, v.machine_id, COALESCE(m.name, ''), COALESCE(m.status, ''),
@@ -489,7 +535,8 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.disk_mb, v.move_after_min, v.generation, v.restart_seq, v.seen_at, v.started_at, v.created_at, v.updated_at,
   v.copy_seq, v.copied_at, v.copy_bytes, COALESCE(m.last_seen, 0),
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
-  v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at`
+  v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
+  v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -500,7 +547,8 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.diskMB, &v.moveAfterMin, &v.generation, &v.restart, &v.seen, &v.started, &v.created, &v.updated,
 		&v.copySeq, &v.copiedAt, &v.copyBytes, &v.machineSeen,
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
-		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked)
+		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
+		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening)
 	return v, err
 }
 
@@ -548,8 +596,24 @@ type vpsView struct {
 	HostKey       string     `json:"host_key,omitempty"`
 	DiskMB        int        `json:"disk_mb"`
 	Copies        copiesInfo `json:"copies"`
+	Boot          bootInfo   `json:"boot"`
+	Ports         *portsInfo `json:"ports,omitempty"` // its page only (links.go)
 	SSH           *sshInfo   `json:"ssh,omitempty"`
 	Events        []vpsEntry `json:"events,omitempty"`
+}
+
+// bootInfo is how a VPS boots (decision 0035). Mode is systemd or basic, as
+// its machine last said ("" before it first ran); Startup the command its
+// owner wants kept running (its page only); FailedUnits systemd's services
+// that failed since it last started; Note why it boots basic when it could
+// have systemd; MachineSystemd that its machine can start it with systemd.
+type bootInfo struct {
+	Mode           string   `json:"mode,omitempty"`
+	Startup        string   `json:"startup,omitempty"`
+	FailedUnits    []string `json:"failed_units,omitempty"`
+	Note           string   `json:"note,omitempty"`
+	MachineSystemd bool     `json:"machine_systemd"`
+	Installing     bool     `json:"installing,omitempty"` // its machine is installing systemd into its disk
 }
 
 // copiesInfo is what the page says about a VPS's copies.
@@ -661,9 +725,17 @@ WHERE l.vps_id = ? AND l.generation = ? AND m.status <> 'removed'`, v.id, v.writ
 	s.db.QueryRow(`SELECT COALESCE(SUM(-x.delta_mc), 0) FROM credit_ledger x JOIN leases l ON l.id = x.lease_id
 WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	out.Credits = float64(mc) / 1000
+	out.Boot = bootInfo{Mode: v.boot, Note: v.bootNote, MachineSystemd: v.machineSystemd,
+		Installing: v.doing == proto.DoingSystemd && v.state == vpsCreating}
+	if v.failedUnits != "" {
+		out.Boot.FailedUnits = strings.Split(v.failedUnits, ",")
+	}
 	if !details {
 		return out
 	}
+	out.Boot.Startup = v.startup
+	ports := s.portsOf(v)
+	out.Ports = &ports
 	alias := vpsHostAlias(v.name)
 	info := &sshInfo{Command: "meshly ssh " + v.name,
 		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
@@ -931,10 +1003,18 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 			return
 		}
 	}
+	// Its links and custom domains go with it (decision 0036).
+	tx.Exec(`DELETE FROM vps_ports WHERE vps_id = ?`, v.id)
+	hosts, err := deleteVPSClaims(tx, v.id, 0)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
+	s.domainsFreed(hosts)
 	if v.machineID != "" {
 		s.waits.wake(v.machineID)
 	}

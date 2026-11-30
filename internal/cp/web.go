@@ -138,6 +138,14 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/vps/{name}/move", s.signedIn(s.handleMoveVPS))
 	api("DELETE /api/v1/vps/{name}/move", s.signedIn(s.handleCancelMove))
 	api("PUT /api/v1/vps/{name}/settings", s.signedIn(s.handleVPSSettings))
+	api("POST /api/v1/vps/{name}/systemd", s.signedIn(s.handleVPSSystemd)) // decision 0035 (vpsboot.go)
+	api("GET /api/v1/vps/{name}/metrics", s.signedIn(s.handleVPSMetrics))
+	api("POST /api/v1/vps/{name}/ports", s.signedIn(s.handleVPSSharePort)) // VPS links (links.go, decision 0036)
+	api("DELETE /api/v1/vps/{name}/ports/{port}", s.signedIn(s.handleVPSUnsharePort))
+	api("GET /api/v1/vps/{name}/ports/{port}/domains", s.signedIn(s.handleListVPSDomains)) // vpsdomains.go
+	api("POST /api/v1/vps/{name}/ports/{port}/domains", s.signedIn(s.handleAddVPSDomain))
+	api("POST /api/v1/vps/{name}/ports/{port}/domains/{host}/verify", s.signedIn(s.handleCheckVPSDomain))
+	api("DELETE /api/v1/vps/{name}/ports/{port}/domains/{host}", s.signedIn(s.handleRemoveVPSDomain))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
 	api("GET /api/v1/vps/{name}/ssh", s.handleVPSSSH)

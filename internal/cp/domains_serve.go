@@ -29,7 +29,9 @@ import (
 //	visitor ──HTTPS──► -domains-https ──HTTP, x-piko-endpoint: <app>──► Piko's proxy ──tunnel──► a copy
 //
 // Piko picks the tunnel by the x-piko-endpoint header, so the visitor's Host
-// header (shop.example.com) reaches the app as it was sent.
+// header (shop.example.com) reaches the app as it was sent. A host claimed for
+// a VPS's shared port goes there instead, as that port's link does: through
+// its machine's tunnel (vpsdomains.go).
 //
 // Certificates come from Let's Encrypt (or another ACME server,
 // -acme-directory) through autocert, which keeps them in the certs table. One
@@ -71,10 +73,16 @@ type customDomains struct {
 	checkedNow map[string]time.Time // claim → its last "check now" (domains.go)
 }
 
+// routeEntry is what a host serves: an app, or a shared port of a VPS
+// (vpsdomains.go).
 type routeEntry struct {
-	app string // "" = no app
-	at  time.Time
+	app   string // "" = no app
+	vpsID string // "" = no VPS
+	port  int    // the VPS's port
+	at    time.Time
 }
+
+func (e routeEntry) serves() bool { return e.app != "" || e.vpsID != "" }
 
 type targetEntry struct {
 	ips []net.IP
@@ -190,26 +198,39 @@ func requestHost(hostport string) string {
 	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
-// domainRoute says which app a host serves: a verified claim of a live
-// service. Answers, found or not, are remembered for routeTTL, so a busy site
-// costs no query per request. A change made in this process forgets the host
-// at once (forget).
+// domainRoute says which app a host serves.
 func (s *Server) domainRoute(host string) (string, bool) {
+	e := s.hostRoute(host)
+	return e.app, e.app != ""
+}
+
+// hostRoute says what a host serves: a verified claim of a live service, or
+// of a shared port of a VPS that isn't deleted (while VPS links are on).
+// Answers, found or not, are remembered for routeTTL, so a busy site costs no
+// query per request. A change made in this process forgets the host at once
+// (forget).
+func (s *Server) hostRoute(host string) routeEntry {
 	d := s.dom
 	d.mu.Lock()
 	e, ok := d.routes[host]
 	gen := d.gen
 	d.mu.Unlock()
 	if ok && time.Since(e.at) < routeTTL {
-		return e.app, e.app != ""
+		return e
 	}
-	var app string
-	err := s.db.QueryRow(`SELECT w.name FROM domains d JOIN workloads w ON w.id = d.workload_id
-WHERE d.host = ? AND d.status = 'verified' AND w.state != 'removed' AND w.kind = 'service'`, host).Scan(&app)
+	e = routeEntry{}
+	err := s.db.QueryRow(`SELECT COALESCE(w.name, ''), COALESCE(v.id, ''), d.vps_port FROM domains d
+LEFT JOIN workloads w ON d.workload_id <> '' AND w.id = d.workload_id AND w.state != 'removed' AND w.kind = 'service'
+LEFT JOIN vps v ON d.vps_id <> '' AND v.id = d.vps_id AND v.state NOT IN ('deleted','lost')
+WHERE d.host = ? AND d.status = 'verified'`, host).Scan(&e.app, &e.vpsID, &e.port)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("custom domains: finding %s's app: %v", host, err)
-		return "", false // not remembered: the database may answer next time
+		log.Printf("custom domains: finding what %s serves: %v", host, err)
+		return routeEntry{} // not remembered: the database may answer next time
 	}
+	if s.links == nil {
+		e.vpsID, e.port = "", 0 // a VPS's port is reached the way its links are
+	}
+	e.at = time.Now()
 	d.mu.Lock()
 	if d.gen == gen {
 		if len(d.routes) >= maxRoutes {
@@ -222,13 +243,13 @@ WHERE d.host = ? AND d.status = 'verified' AND w.state != 'removed' AND w.kind =
 				d.routes = map[string]routeEntry{}
 			}
 		}
-		d.routes[host] = routeEntry{app: app, at: time.Now()}
+		d.routes[host] = e
 	}
 	d.mu.Unlock()
-	return app, app != ""
+	return e
 }
 
-// forget drops what this process remembers about a host's app.
+// forget drops what this process remembers about what a host serves.
 func (d *customDomains) forget(host string) {
 	d.mu.Lock()
 	delete(d.routes, host)
@@ -258,10 +279,11 @@ func (s *Server) targetAddrs() ([]net.IP, error) {
 // --- certificates
 
 // certPolicy lets a certificate be used or asked for only for a verified host
-// whose app is a live service. With checkHello and serveCertificate it runs on
-// every handshake, so a host that stops serving loses HTTPS at once.
+// that serves: its app is a live service, or its VPS port is shared. With
+// checkHello and serveCertificate it runs on every handshake, so a host that
+// stops serving loses HTTPS at once.
 func (s *Server) certPolicy(_ context.Context, host string) error {
-	if _, ok := s.domainRoute(requestHost(host)); !ok {
+	if !s.hostRoute(requestHost(host)).serves() {
 		return fmt.Errorf("%s is not a verified custom domain here", host)
 	}
 	return nil
@@ -447,11 +469,17 @@ func (s *Server) warmCert(d domainRec) bool {
 // --- the listeners
 
 // DomainsHandler serves custom domains over HTTPS: a verified host's
-// requests go to its app through Piko, everything else gets a 404.
+// requests go to its app through Piko, or to its VPS's port the way that
+// port's link goes (links.go); everything else gets a 404.
 func (s *Server) DomainsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		app, ok := s.domainRoute(requestHost(r.Host))
-		if !ok {
+		route := s.hostRoute(requestHost(r.Host))
+		app := route.app
+		if route.vpsID != "" {
+			s.serveVPSDomain(w, r, route.vpsID, route.port)
+			return
+		}
+		if app == "" {
 			http.Error(w, msgNoApp, http.StatusNotFound)
 			return
 		}
@@ -484,7 +512,7 @@ func (s *Server) DomainsHandler() http.Handler {
 func (s *Server) DomainsHTTPHandler() http.Handler {
 	redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := requestHost(r.Host)
-		if _, ok := s.domainRoute(host); !ok {
+		if !s.hostRoute(host).serves() {
 			http.Error(w, msgNoApp, http.StatusNotFound)
 			return
 		}

@@ -110,6 +110,7 @@ Sign-ins under way use a key made from `PIKO_SECRET`. Changing that secret only 
 | `tunnel.meshlycloud.com` | Piko upstream, for agents |
 | `registry.meshlycloud.com` | Image registry |
 | `{name}.meshlycloud.com` | Apps |
+| `{port}-{name}.meshlycloud.com` | VPS links, once turned on ([0036](decisions/0036-vps-links-and-domains.md)) |
 
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 
@@ -253,6 +254,7 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
 
    Cloudflare's Free plan takes bodies up to 100 MB.
 4. **Providers need xfsprogs** (`apt install xfsprogs` / `dnf install xfsprogs`) for their VPS disk store; a machine without it reports `vps_store_error` and gets no VPSs. The agent makes `vps-store.xfs` (sparse, `-vps-store-gb`, default 200) in its state folder when that folder isn't on XFS.
+   They also need `nftables` for the guardrails around VPS networks: without `nft`, VPSs still run, and the agent logs `the guardrails around VPS networks aren't in place`. To see them: `sudo nft list table inet meshly_vps_<machine id, with _ for ->`. And a range of user ids for VPSs' own user namespaces: `meshly join` and the laptop installer add `containers:2147483647:2147483648` to `/etc/subuid` and `/etc/subgid`; on a machine that joined before 2026-11-30, add the line to both files by hand, then restart the agent. VPSs made after that get a user namespace; running ones keep theirs until they are made again.
 
 5. **The write log** ([0022](decisions/0022-vps-write-log.md)) needs nothing on the server beyond 3. On providers the agent serves VPS disks through NBD where it can (root and the `nbd` module, which it loads; WSL2's kernel has it); `-vps-write-log=false` keeps the photos-only way. Its log says `VPS disks are served through NBD` or why not.
 
@@ -261,6 +263,40 @@ What it costs: with the write log, one PUT per batch (at most one every 2 s per 
 An agent restart or upgrade doesn't touch running VPSs: the kernel holds their disks' I/O for up to 10 minutes and the new agent takes the devices over. To see them: `cat /sys/block/nbd*/backend`. A machine rebooted without stopping its VPSs sends each VPS's disk as a photo before its log goes on.
 
 6. **Moving** ([0023](decisions/0023-vps-stays-put-newest-disk-wins.md)). A VPS whose machine is offline past its `move_after_min` moves only when another machine has room; otherwise it stays, and its activity says `no other machine has room: it waits for …`. A machine that keeps a VPS's older disk can take it back only with an agent from 2026-11-20 or later (`vps_set_aside` in its host report): upgrade providers' agents so VPSs can come back to them. On a provider, set-aside disks are folders `<id>.old-g<gen>-<unix>` in the store (`vps-store/`), deleted after a day, or sooner, oldest first, when the store has less than 5 GB free; `owner.json` in a VPS's folder says which placement its disk belongs to. A leftover (the disk of a VPS that moved away) goes a day after the VPS is saved on its new machine.
+
+**Before turning on VPS links** (2026-11-30, [0036](decisions/0036-vps-links-and-domains.md)). Links are off until the control plane has `VPS_LINK_URL`. To turn them on:
+
+1. **nginx** must send link names to the control plane, not to Piko. nginx tries regular-expression names in the order it reads them, so put this in a file read before the one with the apps' `*.meshlycloud.com` block: `conf.d/meshlycloud-links.conf` sorts before `conf.d/meshlycloud.conf`. Copy the `listen` and `ssl_certificate` lines from the apps' block (the origin certificate covers these names too):
+
+   ```nginx
+   # VPS links (decision 0036): {port}-{name}.meshlycloud.com, such as
+   # 5173-box.meshlycloud.com, goes to the control plane, which carries each
+   # visit to that port inside the VPS through its machine's tunnel.
+   server {
+       # listen ... and ssl_certificate ... as in the apps' block
+       server_name ~^[0-9]{1,5}-[a-z][a-z0-9-]*\.meshlycloud\.com$;
+       client_max_body_size 100m;
+       location / {
+           proxy_pass http://127.0.0.1:8080;
+           proxy_http_version 1.1;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection "upgrade";
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+           proxy_buffering off;
+           proxy_request_buffering off;
+           proxy_read_timeout 1h;
+           proxy_send_timeout 1h;
+       }
+   }
+   ```
+
+   `sudo nginx -t && sudo systemctl reload nginx`. After step 2, to check that it wins over the apps' block: `curl -sk --resolve 1-nothing.meshlycloud.com:443:127.0.0.1 https://1-nothing.meshlycloud.com/ | grep -o 'No link here'` prints `No link here` (the control plane's page, not Piko's).
+2. **In `meshly.env`:** `VPS_LINK_URL=https://{port}-{name}.meshlycloud.com/`, then `sudo systemctl restart meshly-cp`. A VPS's **Ports** tab then lets its owner share ports.
+3. **Agents** from 2026-11-30 on carry the visits; an older one refuses them, and its visitors see "This site's machine needs an update".
+
+A wildcard DNS record (`*.meshlycloud.com`, proxied) and Cloudflare's free certificate already cover these names, because each is one label under the domain. Every visit goes through this server: watch its bandwidth.
 
 To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
 
@@ -283,6 +319,8 @@ sudo systemctl restart ccloud-agent
 **This moves the machine's apps** until the [open incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md) is fixed: the restart counts as leaving the pool, and any files the app wrote are lost with the container.
 
 VPSs on the machine keep running through an agent restart (checked on the local stack: the container's uptime didn't change); open terminal and SSH sessions end, and people reconnect. A VPS is removed only when its owner deletes it. To see them: `podman ps -a --filter label=fyp.vps`.
+
+**From the agent of 2026-11-30 on** ([0035](decisions/0035-vps-boots-like-a-server.md)): new VPSs get systemd when their disk is made (an apt download from Ubuntu's or Debian's mirror, a minute or two), and boot with it on machines with cgroup v2. A VPS made before keeps its container, and boots basic, until it is made again (a move) or its owner presses **Turn on systemd**. Its startup command runs either way. To see how each boots: `podman ps -a --filter label=fyp.vps --format '{{.Names}} {{index .Labels "fyp.vpsboot"}}'` (empty: made before, basic). The same agent carries VPS links and `ssh -L` ([0036](decisions/0036-vps-links-and-domains.md)), and reports which ports programs in each VPS listen on.
 
 ## Set up from scratch
 

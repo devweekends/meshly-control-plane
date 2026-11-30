@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"fyp/internal/proto"
@@ -598,6 +599,9 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 		// LagBudget: seconds it may fall behind the hub before its writes are
 		// slowed (decision 0022); 0 never slows them.
 		LagBudget *int `json:"lag_budget"`
+		// Startup: the command its machine keeps running in it (decision
+		// 0035); "" for none.
+		Startup *string `json:"startup"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -606,6 +610,20 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
+	}
+	if req.Startup != nil {
+		cmd := strings.TrimSpace(strings.ReplaceAll(*req.Startup, "\r\n", "\n"))
+		switch {
+		case len(cmd) > maxStartup:
+			fail(w, 400, fmt.Sprintf("a startup command is at most %d characters: put a longer one in a script, and start that", maxStartup))
+			return
+		case strings.ContainsRune(cmd, 0):
+			fail(w, 400, "a startup command can't hold a NUL character")
+			return
+		}
+		if cmd != v.startup && !s.setStartup(w, v, cmd, u) {
+			return
+		}
 	}
 	if req.MoveAfterMin != nil {
 		if *req.MoveAfterMin < 0 || *req.MoveAfterMin > 60 {

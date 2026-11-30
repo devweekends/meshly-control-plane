@@ -205,10 +205,13 @@ func pathHost(raw string) string {
 }
 
 // platformHost: the platform's own names, and every name under them, belong to
-// no app: the dashboard, the apps' own addresses, the registry, the tunnels and
-// the name custom domains point at.
+// no app: the dashboard, the apps' own addresses, the VPS links, the registry,
+// the tunnels and the name custom domains point at.
 func (s *Server) platformHost(h string) bool {
 	own := []string{appDomain(s.cfg.AppURL)}
+	if s.links != nil {
+		own = append(own, s.links.domain())
+	}
 	for _, raw := range []string{s.publicURL(), s.cfg.TunnelURL, s.cfg.RegistryHost, s.cfg.DomainsTarget} {
 		raw = strings.TrimSpace(raw)
 		if raw != "" && !strings.Contains(raw, "://") {
@@ -271,21 +274,23 @@ func rootDomain(host string) bool {
 
 // --- claims
 
-// domainRec is a claim as stored.
+// domainRec is a claim as stored: an app's, or a VPS port's (vpsdomains.go).
 type domainRec struct {
 	id, host, workloadID, token, status, err, certErr        string
 	failures                                                 int
 	pointing                                                 bool
 	checkedAt, verifiedAt, certUntil, certTriedAt, createdAt int64
+	vpsID                                                    string
+	vpsPort                                                  int
 }
 
 const domainCols = `id, host, workload_id, token, status, error, failures, pointing,
-  checked_at, verified_at, cert_until, cert_error, cert_tried_at, created_at`
+  checked_at, verified_at, cert_until, cert_error, cert_tried_at, created_at, vps_id, vps_port`
 
 func scanDomain(sc interface{ Scan(...any) error }) (domainRec, error) {
 	var d domainRec
 	err := sc.Scan(&d.id, &d.host, &d.workloadID, &d.token, &d.status, &d.err, &d.failures, &d.pointing,
-		&d.checkedAt, &d.verifiedAt, &d.certUntil, &d.certErr, &d.certTriedAt, &d.createdAt)
+		&d.checkedAt, &d.verifiedAt, &d.certUntil, &d.certErr, &d.certTriedAt, &d.createdAt, &d.vpsID, &d.vpsPort)
 	return d, err
 }
 
