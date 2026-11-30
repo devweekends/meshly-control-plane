@@ -97,7 +97,7 @@ Request (`SyncRequest`):
 - `runtime_error`: set after 3 failed checks of Podman (about 9 s): the machine
   becomes unhealthy and its apps move.
 - `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
-- `samples[]`: metrics every 5 s: device, the platform's share (`*`), each container.
+- `samples[]`: metrics every 5 s: device, the platform's share (`*`), each app container (by instance id) and each running VPS (by VPS id).
   A copy that serves a tunnel adds `traffic` when visitors asked it anything since
   the last reading: `{requests, errors, client_errors, ms_sum, timed, buckets}`,
   where `errors` are 5xx answers plus connections the app refused, `ms_sum` adds up

@@ -48,6 +48,23 @@ func (s *Server) setStartup(w http.ResponseWriter, v vpsRow, cmd string, u accou
 	return true
 }
 
+// handleVPSMetrics: a VPS's CPU and memory over a window (?minutes=), as its
+// machines measured them: it keeps its id wherever it runs, so a move doesn't
+// break the line.
+func (s *Server) handleVPSMetrics(w http.ResponseWriter, r *http.Request, u account) {
+	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	pts, err := s.metrics.instancesSeries([]string{v.id}, window(r))
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"usage": pts, "cpu_milli": v.cpu, "mem_mb": v.mem})
+}
+
 // handleVPSSystemd: its owner turns systemd on for a VPS that boots without
 // it. Its machine stops it, installs systemd into its disk from its system's
 // own packages, and starts it again with systemd first. If that fails, it runs

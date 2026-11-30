@@ -3,9 +3,53 @@ package cp
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fyp/internal/proto"
 )
+
+// A VPS's CPU and memory, as its machine reports them under its id, show on
+// its page, and only to those who may see it.
+func TestVPSMetrics(t *testing.T) {
+	s, base := newTestServer(t)
+	admin := newWeb(t, base)
+	signup(t, admin, "admin@example.com", roleConsumer, "")
+	bob := newDesktop(t, base)
+	signup(t, bob, "bob@example.com", roleProvider, "")
+	_, key := promise(t, bob, "bob-laptop")
+	m := enroll(t, base, key, "bob-laptop")
+	m.sync(proto.SyncRequest{})
+	carol := newDesktop(t, base)
+	signup(t, carol, "carol@example.com", roleConsumer, "")
+	dave := newDesktop(t, base)
+	signup(t, dave, "dave@example.com", roleConsumer, "")
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+		t.Fatalf("create: %d", code)
+	}
+	s.assignOnce()
+	var id string
+	s.db.QueryRow(`SELECT id FROM vps WHERE name = 'box'`).Scan(&id)
+	now := time.Now().UnixMilli()
+	m.sync(proto.SyncRequest{Samples: []proto.Sample{{At: now - 5000, Instance: id, CPUPct: 3, CPUMilli: 120, MemMB: 300},
+		{At: now, Instance: id, CPUPct: 4, CPUMilli: 160, MemMB: 310}}})
+	var got struct {
+		Usage    []point `json:"usage"`
+		CPUMilli int     `json:"cpu_milli"`
+		MemMB    int     `json:"mem_mb"`
+	}
+	for i := 0; i < 100 && len(got.Usage) == 0; i++ { // readings are written in the background
+		if code := carol.do("GET", "/api/v1/vps/box/metrics?minutes=30", nil, &got); code != 200 {
+			t.Fatalf("metrics: %d", code)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(got.Usage) == 0 || got.Usage[len(got.Usage)-1].MemMB < 300 || got.CPUMilli != 500 || got.MemMB != 512 {
+		t.Fatalf("metrics: %+v", got)
+	}
+	if code := dave.do("GET", "/api/v1/vps/box/metrics", nil, nil); code != 404 {
+		t.Fatalf("someone else's VPS's metrics: %d", code)
+	}
+}
 
 // A VPS's boot (decision 0035): its owner sets the command its machine keeps
 // running, which reaches the machine at once; turns systemd on, once, which
