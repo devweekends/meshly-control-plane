@@ -97,6 +97,12 @@ type Config struct {
 	// 0036), with {port} and {name} in its host, e.g.
 	// https://{port}-{name}.meshlycloud.com/; empty = no links.
 	VPSLinkURL string
+	// ClientIPHeader names the header the proxy in front of this control
+	// plane sets to a visitor's address (nginx: X-Real-IP $remote_addr, its
+	// real_ip taken from Cloudflare's), replacing any a visitor sent. Only
+	// then can a VPS link be limited to some addresses (decision 0042);
+	// empty: off.
+	ClientIPHeader string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration

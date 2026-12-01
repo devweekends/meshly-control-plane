@@ -295,6 +295,16 @@ An agent restart or upgrade doesn't touch running VPSs: the kernel holds their d
    `sudo nginx -t && sudo systemctl reload nginx`. After step 2, to check that it wins over the apps' block: `curl -sk --resolve 1-nothing.meshlycloud.com:443:127.0.0.1 https://1-nothing.meshlycloud.com/ | grep -o 'No link here'` prints `No link here` (the control plane's page, not Piko's).
 2. **In `meshly.env`:** `VPS_LINK_URL=https://{port}-{name}.meshlycloud.com/`, then `sudo systemctl restart meshly-cp`. A VPS's **Ports** tab then lets its owner share ports.
 3. **Agents** from 2026-11-30 on carry the visits; an older one refuses them, and its visitors see "This site's machine needs an update".
+4. **Optional: let owners limit who opens a link** ([0042](decisions/0042-vps-link-allow-lists.md)). The control plane must know visitors' real addresses, which only nginx can tell it. Believe `CF-Connecting-IP` only from Cloudflare's addresses, listed at https://www.cloudflare.com/ips/ (in the `http {}` block):
+
+   ```nginx
+   # One line per range from https://www.cloudflare.com/ips-v4 and /ips-v6.
+   set_real_ip_from 173.245.48.0/20;
+   # ...
+   real_ip_header CF-Connecting-IP;
+   ```
+
+   In the links' `location /`, also `proxy_set_header X-Real-IP $remote_addr;` (it replaces any the visitor sent). Then `CLIENT_IP_HEADER=X-Real-IP` in `meshly.env` and restart meshly-cp. Without both, the Ports tab offers no lists, and the API refuses them. Keep the ranges current: a range missing from the list makes those visitors show as Cloudflare.
 
 A wildcard DNS record (`*.meshlycloud.com`, proxied) and Cloudflare's free certificate already cover these names, because each is one label under the domain. Every visit goes through this server: watch its bandwidth.
 

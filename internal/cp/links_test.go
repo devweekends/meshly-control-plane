@@ -278,3 +278,99 @@ func TestVPSLinks(t *testing.T) {
 		t.Fatalf("a link-shaped app name: %d %s", resp.StatusCode, b)
 	}
 }
+
+// Who may open a link (decision 0042): only the addresses its owner allows,
+// as the proxy in front says them (a forged X-Forwarded-For gets nobody in);
+// an address not known for sure is none of them; an empty list is anyone;
+// a platform that can't tell addresses refuses lists.
+func TestVPSLinkAllow(t *testing.T) {
+	s, base := newTestServerWith(t, func(c *Config) {
+		c.VPSLinkURL = "http://{port}-{name}.links.test/"
+		c.ClientIPHeader = "X-Real-IP"
+	})
+	admin := newWeb(t, base)
+	signup(t, admin, "admin@example.com", roleConsumer, "")
+	bob := newDesktop(t, base)
+	signup(t, bob, "bob@example.com", roleProvider, "")
+	_, key := promise(t, bob, "bob-laptop")
+	m := enroll(t, base, key, "bob-laptop")
+	m.sync(proto.SyncRequest{})
+	carol := newDesktop(t, base)
+	signup(t, carol, "carol@example.com", roleConsumer, "")
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+		t.Fatalf("create: %d", code)
+	}
+	s.assignOnce()
+	var id string
+	s.db.QueryRow(`SELECT id FROM vps WHERE name = 'box'`).Scan(&id)
+	m.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning}}})
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "for="+r.Header.Get("X-Forwarded-For"))
+	}))
+	defer app.Close()
+	linkAgentTunnel(t, s, base, m, id, map[int]string{5173: app.Listener.Addr().String()})
+	visit := func(realIP, forwarded string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", base+"/", nil)
+		req.Host = "5173-box.links.test"
+		if realIP != "" {
+			req.Header.Set("X-Real-IP", realIP)
+		}
+		if forwarded != "" {
+			req.Header.Set("X-Forwarded-For", forwarded)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	var v vpsView
+	if code := carol.do("POST", "/api/v1/vps/box/ports", map[string]any{"port": 5173, "allow": []string{"198.51.100.0/24", " 2001:db8::1 ", "198.51.100.0/24"}}, &v); code != 200 ||
+		!v.Ports.CanLimit || len(v.Ports.Links) != 1 || strings.Join(v.Ports.Links[0].Allow, " ") != "198.51.100.0/24 2001:db8::1/128" {
+		t.Fatalf("share with a list: %d %+v", code, v.Ports)
+	}
+	if code, body := visit("198.51.100.7", ""); code != 200 || body != "for=198.51.100.7" {
+		t.Fatalf("an allowed address: %d %q", code, body)
+	}
+	if code, body := visit("2001:db8::1", ""); code != 200 {
+		t.Fatalf("an allowed IPv6 address: %d %q", code, body)
+	}
+	if code, body := visit("203.0.113.9", "198.51.100.7"); code != 403 || !strings.Contains(body, "This site is private") {
+		t.Fatalf("a forged X-Forwarded-For: %d %q", code, body)
+	}
+	if code, _ := visit("", "198.51.100.7"); code != 403 {
+		t.Fatalf("an address not known for sure: %d", code)
+	}
+	if code := carol.do("POST", "/api/v1/vps/box/ports", map[string]any{"port": 5173, "allow": []string{"not-an-address"}}, nil); code != 400 {
+		t.Fatalf("a bad entry: %d", code)
+	}
+	// Changing whether it is a dev server keeps the list.
+	carol.do("POST", "/api/v1/vps/box/ports", map[string]any{"port": 5173, "dev": true}, nil)
+	if code, _ := visit("203.0.113.9", ""); code != 403 {
+		t.Fatalf("the list went with a dev change: %d", code)
+	}
+	// An empty list: anyone.
+	if code := carol.do("POST", "/api/v1/vps/box/ports", map[string]any{"port": 5173, "allow": []string{}}, nil); code != 200 {
+		t.Fatalf("anyone again: %d", code)
+	}
+	if code, _ := visit("203.0.113.9", ""); code != 200 {
+		t.Fatalf("anyone: %d", code)
+	}
+	// A platform that can't tell addresses for sure refuses lists.
+	s.cfg.ClientIPHeader = ""
+	defer func() { s.cfg.ClientIPHeader = "X-Real-IP" }()
+	var e struct {
+		Error string `json:"error"`
+	}
+	if code := carol.do("POST", "/api/v1/vps/box/ports", map[string]any{"port": 5173, "allow": []string{"198.51.100.7"}}, &e); code != 409 ||
+		!strings.Contains(e.Error, "CLIENT_IP_HEADER") {
+		t.Fatalf("no trusted addresses: %d %q", code, e.Error)
+	}
+	if allowedIP("198.51.100.7", "10.0.0.0/8") || !allowedIP("::ffff:198.51.100.7", "198.51.100.0/24") || allowedIP("x", "0.0.0.0/0") {
+		t.Fatal("allowedIP")
+	}
+}
