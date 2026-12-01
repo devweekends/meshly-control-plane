@@ -64,7 +64,8 @@ type capacityView struct {
 	Created      int64   `json:"created"`
 	MachineID    string  `json:"machine_id,omitempty"`
 	MachineName  string  `json:"machine_name,omitempty"`
-	Role         string  `json:"role,omitempty"` // "builder": builds apps' images, runs no apps
+	Role         string  `json:"role,omitempty"` // "builder": builds apps' images, runs no apps; "labs": runs lab sessions only
+	Labs         int     `json:"labs,omitempty"` // lab sessions switched on here (role "labs")
 	OS           string  `json:"os,omitempty"`
 	OfferCPU     int     `json:"offer_cpu_milli"`
 	OfferMem     int     `json:"offer_mem_mb"`
@@ -164,6 +165,17 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 		v.AllocMem, v.Apps = m.MemMB, m.Running
 		if (v.Status == capUsable || v.Status == capUsed) && v.Role != machineBuilder {
 			v.FreeCPU, v.FreeMem = m.FreeCPUMilli, m.FreeMemMB
+		}
+		if v.Role == "labs" { // its owner shares it with labs (labs.go): its room is what lab sessions leave
+			var labMem int
+			s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(mem_mb), 0) FROM lab_sessions
+WHERE machine_id = ? AND state IN ('starting','ready') AND power = 'on'`, m.ID).Scan(&v.Labs, &labMem)
+			if v.Labs > 0 && v.Status == capUsable {
+				v.Status = capUsed
+			}
+			if v.Status == capUsable || v.Status == capUsed {
+				v.FreeCPU, v.FreeMem = m.CPUMilli, max(0, m.MemMB-labMem)
+			}
 		}
 		v.LastSeen, v.PoolMS, v.RuntimeError = m.LastSeen, m.poolTime(now), runtimeDetail(m.RuntimeError)
 		v.BusyPct = m.Host.CPUBusyPct

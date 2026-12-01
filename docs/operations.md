@@ -183,7 +183,9 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`. A ccloud file the server doesn't have simply isn't offered on the VPS page.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, the lab tools `labs-linux-amd64.tar.gz` when the build had them, and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
+
+The lab tools need the x86-64 lab kernel: build it once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` (CONFIG is Firecracker's `microvm-kernel-ci-x86_64-6.1.config` at v1.18.0; CI's `labs-kernel` job does the same and keeps it in its cache), then run `package-provider.sh` with `LABS_KERNEL=vmlinux`. Without it the package has no lab tools and says so: machines it sets up can't share with Edorax's labs. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
 Then, on the main server:
 

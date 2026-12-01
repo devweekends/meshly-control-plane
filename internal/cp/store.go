@@ -329,6 +329,44 @@ CREATE TABLE IF NOT EXISTS sign_ins(
   label TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, PRIMARY KEY (provider, subject));
 CREATE UNIQUE INDEX IF NOT EXISTS sign_ins_user ON sign_ins(user_id, provider);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+-- The Labs API (labs.go, contracts/labs-api.yaml). A service key: what a
+-- learning platform's server calls the API with (key_hash, the SHA-256 of
+-- the key; prefix, its first characters, to name it), the websites whose
+-- pages may open its terminals (origins, space-separated; empty: any), and
+-- the account that pays for its sessions on community machines (payer_id;
+-- empty: nobody, the providers' credits are the platform's gift).
+CREATE TABLE IF NOT EXISTS lab_keys(
+  key_hash TEXT PRIMARY KEY, prefix TEXT NOT NULL, org_id TEXT REFERENCES orgs(id), name TEXT NOT NULL,
+  origins TEXT NOT NULL DEFAULT '', payer_id TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL,
+  revoked_at BIGINT NOT NULL DEFAULT 0);
+-- A lab session: one learner's copy of one lab. state is the API's word
+-- (starting, ready, stopped, failed, expired, ended); power on or off;
+-- generation goes up on a reset (fresh machines); spec is its machines as
+-- agents get them; progress, while starting, the agent's last word on it;
+-- payer_id, its key's payer when it was made.
+CREATE TABLE IF NOT EXISTS lab_sessions(
+  id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs(id), learner TEXT NOT NULL, lab_slug TEXT NOT NULL,
+  lab_version TEXT NOT NULL DEFAULT '', payer_id TEXT NOT NULL DEFAULT '', spec TEXT NOT NULL, mem_mb INTEGER NOT NULL, state TEXT NOT NULL,
+  power TEXT NOT NULL DEFAULT 'on', progress TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  machine_id TEXT NOT NULL DEFAULT '', generation BIGINT NOT NULL DEFAULT 1, idle_seconds INTEGER NOT NULL,
+  created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, last_active_at BIGINT NOT NULL, ended_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS lab_sessions_machine ON lab_sessions(machine_id);
+-- A lab session holds at most one open lease (labs.go, syncLabLeases).
+CREATE UNIQUE INDEX IF NOT EXISTS leases_lab_open ON leases(instance_id) WHERE role = 'lab' AND end_at = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS lab_sessions_live ON lab_sessions(COALESCE(org_id, ''), learner, lab_slug)
+  WHERE state IN ('starting','ready','stopped');
+-- The same Idempotency-Key and body answer the same session for a day.
+CREATE TABLE IF NOT EXISTS lab_idempotency(
+  key_hash TEXT NOT NULL, idem TEXT NOT NULL, body_hash TEXT NOT NULL, session_id TEXT NOT NULL,
+  status INTEGER NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (key_hash, idem));
+-- A single-use terminal address: a minute, one session and machine.
+CREATE TABLE IF NOT EXISTS lab_tickets(
+  ticket_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, machine TEXT NOT NULL, term_cols INTEGER NOT NULL,
+  term_rows INTEGER NOT NULL, origins TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+-- Whether a machine can run lab sessions (labs.go), why not, and its CPU type.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT '';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

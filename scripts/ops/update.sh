@@ -22,8 +22,9 @@ install -m 644 $U/Meshly.zip $U/agent-linux-amd64 /opt/meshly/download/
 # The CLI, under its name meshly-* or its old name ccloud-* (decision 0033):
 # the control plane hands each out under either. For Linux, and for people's
 # own Macs and Windows PCs when they came along.
+# The lab tools (labs-linux-*.tar.gz) go too when the upload has them.
 for f in $U/meshly-linux-amd64 $U/ccloud-linux-amd64 $U/meshly-macos-arm64 $U/meshly-macos-amd64 $U/meshly-windows-amd64.exe \
-  $U/ccloud-macos-arm64 $U/ccloud-macos-amd64 $U/ccloud-windows-amd64.exe; do
+  $U/ccloud-macos-arm64 $U/ccloud-macos-amd64 $U/ccloud-windows-amd64.exe $U/labs-linux-amd64.tar.gz; do
   [ -f "$f" ] && install -m 644 "$f" /opt/meshly/download/
 done
 echo "control plane updated (old binary: controlplane.old-$TS); downloads updated"

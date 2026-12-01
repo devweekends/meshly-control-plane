@@ -45,6 +45,11 @@ var downloads = map[string]string{
 	"meshly-macos-amd64":       "the CLI for Intel Macs",
 	"meshly-windows-amd64.exe": "the CLI for Windows",
 	"agent-linux-amd64":        "the agent the CLI installs",
+	"agent-linux-arm64":        "the agent the CLI installs, on ARM servers",
+	// The lab tools the CLI and the desktop app install (scripts/labs-tools.sh),
+	// so that a machine with KVM may share with Edorax's labs.
+	"labs-linux-amd64.tar.gz": "the lab tools for x86-64 machines",
+	"labs-linux-arm64.tar.gz": "the lab tools for ARM machines",
 }
 
 // The CLI was called ccloud until 2026-11-23 (decision 0033). A release may

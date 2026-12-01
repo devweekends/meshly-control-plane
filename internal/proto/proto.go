@@ -162,6 +162,17 @@ type HostReport struct {
 	// an older placement's disk aside before it makes the VPS again
 	// (decision 0023), so a VPS may come back to this machine.
 	VPSSetAside bool `json:"vps_set_aside,omitempty"`
+	// Labs: this machine can run lab sessions as microVMs (KVM, Firecracker,
+	// a guest kernel and the guest agent, and a disk store that clones files);
+	// LabsError says why not. Arch is its CPU type (amd64, arm64).
+	Labs      bool   `json:"labs,omitempty"`
+	LabsError string `json:"labs_error,omitempty"`
+	Arch      string `json:"arch,omitempty"`
+	// LabsShare: the machine's owner lets lab sessions run here (the desktop
+	// app's "Edorax labs", or meshly labs on). The control plane then gives
+	// the machine the labs role: it runs lab sessions and nothing else, and
+	// its owner earns credits for them as for apps.
+	LabsShare bool `json:"labs_share,omitempty"`
 }
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -226,6 +237,8 @@ type SyncRequest struct {
 	Builds []BuildReport `json:"builds,omitempty"`
 	// VPS: how each VPS the control plane listed (in vps or vps_remove) is.
 	VPS []VPSReport `json:"vps,omitempty"`
+	// Labs (lab machines only): how each lab session the control plane listed is.
+	Labs []LabReport `json:"labs,omitempty"`
 }
 
 // VPS power: what its owner wants.
@@ -422,6 +435,10 @@ const TunnelPath = "/agent/v1/tunnel"
 const (
 	TunnelPTY = "pty" // a terminal: framed (TermFrame*) data, resize and exit
 	TunnelSSH = "ssh" // an SSH connection to the agent's SSH server for this VPS
+	// TunnelLab is a connection to the guest agent in a lab session's machine
+	// (internal/labguest), carried byte for byte: the control plane speaks
+	// the guest's protocol (exec, pty) through it.
+	TunnelLab = "lab"
 )
 
 type TunnelOpen struct {
@@ -430,6 +447,9 @@ type TunnelOpen struct {
 	Cols int    `json:"cols,omitempty"`
 	Rows int    `json:"rows,omitempty"`
 	Who  string `json:"who,omitempty"` // the person, for the agent's log
+	// Lab and Machine name a lab session and one of its machines (op "lab").
+	Lab     string `json:"lab,omitempty"`
+	Machine string `json:"machine,omitempty"`
 }
 
 type TunnelReply struct {
@@ -493,6 +513,17 @@ type LocalStatus struct {
 	Instances     []LocalInstance `json:"instances"`
 	MeshlyCPUPct  float64         `json:"meshly_cpu_pct"` // all of Meshly's containers, share of the device
 	MeshlyMemMB   int             `json:"meshly_mem_mb"`
+	Labs          LocalLabs       `json:"labs"`
+}
+
+// LocalLabs is whether this machine runs Edorax's lab sessions, as its owner
+// sees it.
+type LocalLabs struct {
+	Share    bool   `json:"share"`             // the owner lets lab sessions run here
+	Possible bool   `json:"possible"`          // this machine can run them: KVM and the lab tools
+	Problem  string `json:"problem,omitempty"` // why it can't
+	Running  int    `json:"running"`           // lab sessions switched on here now
+	MemMB    int    `json:"mem_mb"`            // the memory their machines hold
 }
 
 // LocalInstance is what runs here, as the laptop's owner sees it: sizes and
@@ -551,6 +582,9 @@ type SyncResponse struct {
 	// good, disk included (each stays listed until it is reported removed).
 	VPS       []VPSSpec `json:"vps,omitempty"`
 	VPSRemove []string  `json:"vps_remove,omitempty"`
+	// Labs are the lab sessions this machine keeps (lab machines only). Like
+	// instances, a session no longer listed is stopped and thrown away.
+	Labs []LabSpec `json:"labs,omitempty"`
 }
 
 type KeyRequest struct {
@@ -635,4 +669,54 @@ type RouteView struct {
 	Endpoint string   `json:"endpoint"`
 	Machines []string `json:"machines"`
 	URL      string   `json:"url,omitempty"`
+}
+
+// Labs (contracts/labs-api.yaml): short-lived machines for a learning
+// platform's learners, run as microVMs on machines with the labs role.
+
+// RoleLabs is a machine that runs lab sessions and nothing else.
+const RoleLabs = "labs"
+
+// Lab session states, as an agent reports them.
+const (
+	LabPreparing = "preparing" // its template is being made, or its machines restored
+	LabReady     = "ready"
+	LabStopped   = "stopped" // switched off, disks kept
+	LabFailed    = "failed"  // Error says why
+)
+
+// LabSpec is one lab session a machine keeps.
+type LabSpec struct {
+	ID string `json:"id"`
+	// Generation goes up when the session is reset: fresh machines.
+	Generation int64            `json:"generation"`
+	Power      string           `json:"power"` // on, or off (stopped, disks kept)
+	Machines   []LabMachineSpec `json:"machines"`
+}
+
+// LabMachineSpec is one machine of a lab session, as the Labs API takes it.
+type LabMachineSpec struct {
+	Name     string   `json:"name"`
+	Main     bool     `json:"main,omitempty"`
+	Image    string   `json:"image"`
+	Packages []string `json:"packages,omitempty"`
+	Build    string   `json:"build,omitempty"`
+	Setup    string   `json:"setup,omitempty"`
+	Boot     string   `json:"boot,omitempty"`
+	Shutdown string   `json:"shutdown,omitempty"`
+	MemMB    int      `json:"mem_mb"`
+	CPUs     float64  `json:"cpus"`
+	VM       bool     `json:"vm,omitempty"`
+}
+
+// LabReport is how a lab session is on its machine.
+type LabReport struct {
+	ID         string `json:"id"`
+	Generation int64  `json:"generation"`
+	State      string `json:"state"`
+	// While preparing: the step (image, boot, setup), how far, and a word on it.
+	Step    string `json:"step,omitempty"`
+	Percent int    `json:"percent,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Error   string `json:"error,omitempty"`
 }

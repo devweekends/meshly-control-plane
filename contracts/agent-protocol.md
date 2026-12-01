@@ -396,11 +396,81 @@ or hangs up its terminal and ends it (a terminal), after the last output has
 passed. When a session ends, its shell inside the container is sent SIGHUP,
 as sshd does on a dropped connection.
 
+## Lab sessions (machines with the `labs` role)
+
+A machine runs lab sessions ([labs-api.yaml](labs-api.yaml)) when its agent
+has the lab tools and `/dev/kvm` opens. The tools are the `-labs-firecracker`,
+`-labs-kernel` and `-labs-guest` flags, or, without them, `firecracker`,
+`vmlinux` and `labguest` in `labs-tools/` in the agent's state folder, where
+the installers put them (`meshly join` downloads `labs-linux-ARCH.tar.gz` from
+the control plane when the machine has KVM; the Meshly app's
+`install-agent.sh` takes it from Meshly.zip; both check its SHA256SUMS). The
+agent opens its lab disk store only once the owner shares the machine with
+labs, so a machine that never does sets nothing up. Its host report then says `"labs": true` (or `false` with
+`labs_error`), always with `arch` (`amd64`, `arm64`). Lab sessions go only to
+machines with the `labs` role that report `labs`, while memory is left in
+the machine's offer: an organization's sessions to its own servers first
+(nobody pays there), then to community machines, never to another
+organization's.
+
+The `labs` role is the owner's choice, not the admin's: the host report says
+`"labs_share": true` while the owner shares the machine with labs (the
+desktop app's Edorax labs, `meshly labs on`, or `-labs-share` until they
+choose; the agent keeps the choice in `owner.json`). The control plane gives
+an ordinary machine (role `""`) the `labs` role when it reads `true`, and its
+apps move elsewhere at once, as a new builder's do; it gives it role `""`
+back when it reads `false`, and that machine's live sessions fail ("its
+machine's owner stopped sharing it with labs"). A builder stays a builder.
+While paused or not sharing, the agent runs no lab machine whatever the last
+answer listed; a leaving sync (pause, agent stopping) fails the machine's
+live sessions at once. When available memory falls below the reserve, the
+owner guard stops the newest ready session and reports it `failed` ("its
+machine's owner needed the memory"). Lab machines run at nice 19 with
+`oom_score_adj` 1000, like app containers.
+
+A session earns like an app copy: from the report that makes it `ready`
+until it stops, ends or fails, it holds a lease with role `lab`, billed
+every minute at 1 credit per 256 MB of its machines' memory. The machine's
+owner earns it; the session's payer (its key's, `payer` on `POST
+/v1/lab-keys`) pays, or nobody when the key has none. On an organization's
+own server the lease carries the organization and nobody pays.
+
+The sync answer lists every session the machine keeps, in `labs`:
+
+```json
+{"labs": [{"id": "lab_…", "generation": 1, "power": "on",
+  "machines": [{"name": "main", "main": true, "image": "docker.io/library/ubuntu:24.04",
+    "packages": ["openssh-server"], "setup": "…", "boot": "…", "shutdown": "…",
+    "mem_mb": 512, "cpus": 1}]}]}
+```
+
+- A session no longer listed is stopped and thrown away, disk included (as instances are).
+- `generation` goes up on a reset: the agent throws the machine away and starts a fresh one.
+- `power` `off` stops the machine and keeps its disk (after its shutdown script); `on` again boots from that disk and runs the boot script.
+- Each machine is a Firecracker microVM with the guest agent (`cmd/labguest`) as its init. A machine's image becomes a disk once per image, packages and build script (through Podman, with network; Docker-style short names come from Docker Hub).
+- One machine: its first session makes a template once per lab version and agent tools (a boot, the setup and boot scripts, a snapshot), and every session restores that snapshot on a reflink copy of the template's disk (the VPS disk store).
+- More machines (up to five): each boots from a reflink copy of its image's disk, on the session's own network: a bridge (`cclb…`) with one TAP device (`cclt…`) per machine, no address on the host, the host's firewall off for it, and no way out. Machine N gets `10.66.0.N+2` through the kernel's `ip=` and every machine's name through `labs.hosts=`. Setup runs on the other machines first, in order, then on the main one; then the boot scripts.
+- `vm: true` (Docker, Kubernetes): the image `edorax-labvm` becomes `-labs-vm-image` (default `ubuntu:24.04`), `-labs-vm-packages` (default Docker's engine) are added, the images in `-labs-vm-images` are saved into the disk and loaded by Docker, and Docker's engine starts before the setup and on every start.
+
+The sync request reports each listed session in `labs`:
+`{"id", "generation", "state": "preparing"|"ready"|"stopped"|"failed", "step"?, "percent"?, "detail"?, "error"?}`.
+While `preparing`, `step` is `image`, `boot` or `setup`. A report about another
+generation is ignored.
+
+On the agent's own tunnel (above), the control plane opens a stream with
+`{"op": "lab", "lab": ID, "machine": NAME}`. After `{"ok": true}` the stream is
+joined, byte for byte, to the guest agent in that machine (vsock port 10789),
+and the control plane speaks the guest's protocol through it
+(`internal/labguest`): one JSON line per connection, `ping`, `exec` (answered
+with one JSON line) or `pty` (answered with one line, then the terminal frames
+above). The agent keeps its tunnel while it keeps a VPS or a lab session.
+
 ## Local API (127.0.0.1:7070, the desktop app and `meshly`)
 
 | Call | |
 |---|---|
-| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`) |
+| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`, lab sessions as `kind: lab`), and `labs`: `{share, possible, problem?, running, mem_mb}` |
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
 | `POST /local/pause` / `resume` | stop and start sharing |
+| `POST /local/labs` | `{share}`: run lab sessions here and no apps, or stop; `share: true` is refused (409, with why) when the machine can't run labs |
 | `POST /local/device` | the whole computer's CPU and memory (Windows) |

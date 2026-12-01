@@ -1,0 +1,160 @@
+// Package labguest is the agent inside each lab microVM, and the host's way to
+// talk to it.
+//
+// The host reaches the guest over vsock (with Firecracker: a Unix socket on
+// the host, see internal/microvm). Every connection carries one request: a
+// line of JSON. A ping or an exec is answered with one line of JSON. A pty is
+// answered with one line of JSON, then the connection carries terminal frames
+// both ways in the tunnel's format (tunnel.WriteFrame: TermData, TermResize,
+// TermExit), so the agent can join a browser's terminal stream to it byte
+// for byte.
+package labguest
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"time"
+)
+
+// Port is the vsock port the guest agent listens on.
+const Port = 10789
+
+// InitPath is where the guest agent sits in a lab disk; the kernel starts it
+// as the machine's first process (init=InitPath).
+const InitPath = "/usr/local/bin/labguest"
+
+// The requests a connection can carry.
+const (
+	OpPing = "ping"
+	OpExec = "exec"
+	OpPTY  = "pty"
+)
+
+// MaxOutput is how much of an exec's output comes back: the last 4096 bytes,
+// as the Labs API's ExecResult promises.
+const MaxOutput = 4096
+
+// MaxRequest is the longest request line the guest reads (a script is at most
+// 64 KiB, and JSON may escape it).
+const MaxRequest = 1 << 20
+
+// Request is the first line of every connection.
+type Request struct {
+	Op string `json:"op"`
+	// Script is the bash script an exec runs.
+	Script string `json:"script,omitempty"`
+	// User runs the exec or the shell; root when empty.
+	User string `json:"user,omitempty"`
+	// Timeout is an exec's time limit in seconds: 12 when 0, at most 600 (a
+	// lab's setup; the Labs API allows checks up to 60).
+	Timeout int `json:"timeout_seconds,omitempty"`
+	// Cols and Rows are a pty's first size.
+	Cols int `json:"cols,omitempty"`
+	Rows int `json:"rows,omitempty"`
+}
+
+// ExecResult answers an exec, with the Labs API's field names.
+type ExecResult struct {
+	ExitCode   int    `json:"exit_code"` // -1 when it timed out or could not start
+	TimedOut   bool   `json:"timed_out"`
+	Output     string `json:"output"` // standard output and error together, the end kept
+	DurationMS int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"` // why it could not start
+}
+
+// Pong answers a ping.
+type Pong struct {
+	OK bool `json:"ok"`
+	// BootID changes with each boot of the guest kernel. Clones restored from
+	// one snapshot share it: their identity must be made fresh after a restore.
+	BootID string  `json:"boot_id"`
+	Uptime float64 `json:"uptime"` // seconds since the guest booted
+}
+
+// PTYReply answers a pty request before the frames start.
+type PTYReply struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// Ping asks the guest whether it is up.
+func Ping(conn net.Conn) (Pong, error) {
+	var p Pong
+	err := call(conn, Request{Op: OpPing}, &p)
+	if err == nil && !p.OK {
+		err = errors.New("labguest: the guest answered the ping with ok false")
+	}
+	return p, err
+}
+
+// Exec runs a script in the guest and waits for its result. The call ends a
+// few seconds after the script's own time limit at the latest.
+func Exec(conn net.Conn, req Request) (ExecResult, error) {
+	req.Op = OpExec
+	var r ExecResult
+	conn.SetDeadline(time.Now().Add(time.Duration(timeoutOf(req)+5) * time.Second))
+	return r, call(conn, req, &r)
+}
+
+// OpenPTY starts a login shell in the guest. Afterwards conn carries terminal
+// frames: write TermData and TermResize, read TermData until TermExit.
+func OpenPTY(conn net.Conn, req Request) error {
+	req.Op = OpPTY
+	var r PTYReply
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if err := call(conn, req, &r); err != nil {
+		return err
+	}
+	conn.SetDeadline(time.Time{})
+	if !r.OK {
+		return fmt.Errorf("labguest: no shell: %s", r.Error)
+	}
+	return nil
+}
+
+// call sends one request line and reads one answer line. The answer is read a
+// byte at a time, so nothing after it (a pty's frames) is swallowed.
+func call(conn net.Conn, req Request, answer any) error {
+	line, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return err
+	}
+	reply, err := readLine(conn, 1<<16)
+	if err != nil {
+		return fmt.Errorf("labguest: no answer to %s: %w", req.Op, err)
+	}
+	return json.Unmarshal(reply, answer)
+}
+
+// readLine reads up to '\n', one byte at a time.
+func readLine(r io.Reader, limit int) ([]byte, error) {
+	var buf bytes.Buffer
+	b := make([]byte, 1)
+	for buf.Len() < limit {
+		if _, err := io.ReadFull(r, b); err != nil {
+			return nil, err
+		}
+		if b[0] == '\n' {
+			return buf.Bytes(), nil
+		}
+		buf.WriteByte(b[0])
+	}
+	return nil, errors.New("labguest: line too long")
+}
+
+func timeoutOf(req Request) int {
+	switch {
+	case req.Timeout <= 0:
+		return 12
+	case req.Timeout > 600:
+		return 600
+	}
+	return req.Timeout
+}
