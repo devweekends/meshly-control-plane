@@ -79,4 +79,43 @@ func TestVPSResize(t *testing.T) {
 	if !strings.Contains(events, "resized by carol@example.com from 0.5 cores and 512 MB to 1 core and 1 GB") {
 		t.Fatalf("activity:\n%s", events)
 	}
+
+	// Its disk grows, never shrinks, where its machine's agent can and its
+	// store has room; its machine is told.
+	grow := func(gb int) (int, string) {
+		t.Helper()
+		var e struct {
+			Error string `json:"error"`
+		}
+		code := carol.do("POST", "/api/v1/vps/box/disk", map[string]any{"disk_gb": gb}, &e)
+		return code, e.Error
+	}
+	if code, msg := grow(20); code != 409 || !strings.Contains(msg, "older Meshly") {
+		t.Fatalf("an old agent: %d %q", code, msg)
+	}
+	host := proto.HostReport{MemTotalMB: 8000, MemAvailMB: 6000, FreeCPUMilli: 4000, FreeMemMB: 4000, HWCPUMilli: 8000, HWMemMB: 16000,
+		VPSStore: true, VPSRoomMB: 15_000, VPSCan: []string{proto.VPSCanGrow}}
+	m.sync(proto.SyncRequest{Host: host, VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning}}})
+	if code, msg := grow(40); code != 409 || !strings.Contains(msg, "not enough to grow this one by 30 GB") {
+		t.Fatalf("no room: %d %q", code, msg)
+	}
+	if code, msg := grow(30); code != 400 {
+		t.Fatalf("30 GB: %d %q", code, msg)
+	}
+	if code, _ := grow(20); code != 200 {
+		t.Fatalf("grow: %d", code)
+	}
+	if v, _ = vpsOf(t, carol, "box"); v.DiskMB != 20<<10 {
+		t.Fatalf("disk after: %d", v.DiskMB)
+	}
+	d, _ = m.sync(proto.SyncRequest{Host: host})
+	if sp, _ := vpsSpecOf(d, "box"); sp.DiskMB != 20<<10 {
+		t.Fatalf("spec's disk: %d", sp.DiskMB)
+	}
+	if code, msg := grow(10); code != 409 || !strings.Contains(msg, "can't shrink") {
+		t.Fatalf("shrink: %d %q", code, msg)
+	}
+	if code, _ := dave.do("POST", "/api/v1/vps/box/disk", map[string]any{"disk_gb": 40}, nil), 0; code != 404 {
+		t.Fatalf("someone else's VPS: %d", code)
+	}
 }

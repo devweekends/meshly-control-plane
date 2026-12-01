@@ -319,7 +319,7 @@ func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error)
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
   v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> '', v.startup, v.systemd_seq,
   v.rescue, v.setup, v.size, v.move_asked_at,
-  CASE WHEN EXISTS (SELECT 1 FROM vps_snapshots s WHERE s.vps_id = v.id AND s.state = 'pending') THEN v.copy_now ELSE 0 END
+  CASE WHEN EXISTS (SELECT 1 FROM vps_snapshots s WHERE s.vps_id = v.id AND s.state = 'pending') THEN v.copy_now ELSE 0 END, v.move_at
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -331,17 +331,25 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 	for rows.Next() {
 		var sp proto.VPSSpec
 		var state, owner, key, size string
-		var moveAsked int64
+		var moveAsked, moveAt int64
+		var moving bool
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
-			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &sp.Drain, &sp.Startup, &sp.Systemd,
-			&sp.Rescue, &sp.Setup, &size, &moveAsked, &sp.CopyNow); err != nil {
+			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &moving, &sp.Startup, &sp.Systemd,
+			&sp.Rescue, &sp.Setup, &size, &moveAsked, &sp.CopyNow, &moveAt); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
+		// A planned move drains it once its warning time is up (decision 0041);
+		// meanwhile its programs read when it will in its metadata.
+		sp.Drain = moving && moveAt == 0
 		meta := vpsMetadata{ID: sp.ID, Name: sp.Name, Image: sp.Image, Size: size, CPUMilli: sp.CPUMilli, MemMB: sp.MemMB,
 			DiskMB: sp.DiskMB, Generation: sp.Generation, Links: []metaLink{}}
-		if sp.Drain {
-			meta.Maintenance = &metaMaintenance{Kind: "planned_move", At: time.UnixMilli(moveAsked).UTC().Format(time.RFC3339)}
+		if moving {
+			at := moveAsked
+			if moveAt > 0 {
+				at = moveAt
+			}
+			meta.Maintenance = &metaMaintenance{Kind: "planned_move", At: time.UnixMilli(at).UTC().Format(time.RFC3339)}
 		}
 		metas[sp.ID] = meta
 		if sp.CopySeq == 0 {
@@ -561,6 +569,7 @@ type vpsRow struct {
 	// a planned move (decision 0024)
 	moveToName string
 	moveAsked  int64
+	moveAt     int64 // it starts then (decision 0041); 0: at once
 	// how it boots (decision 0035)
 	startup, boot, failedUnits, bootNote, doing string
 	listening                                   string // decision 0036 (JSON)
@@ -585,7 +594,7 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
   v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
   v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening,
-  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots`
+  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots, v.move_at`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -598,7 +607,7 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
 		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
 		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening,
-		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots)
+		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots, &v.moveAt)
 	return v, err
 }
 
@@ -719,6 +728,7 @@ type copiesInfo struct {
 	// much of its life its machine has been online.
 	MovingTo         string       `json:"moving_to,omitempty"`
 	MovingSince      int64        `json:"moving_since,omitempty"`
+	MoveStartsAt     int64        `json:"move_starts_at,omitempty"` // a move that waits for its warning time (decision 0041)
 	MoveOptions      []moveOption `json:"move_options,omitempty"`
 	MachineOnlinePct int          `json:"machine_online_pct,omitempty"`
 }
@@ -767,6 +777,8 @@ func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 		c.MovingTo, c.MovingSince = v.moveToName, v.moveAsked
 		if c.MovingTo == "" {
 			c.MovingSince = 0
+		} else if v.moveAt > 0 {
+			c.MoveStartsAt = v.moveAt
 		}
 		if details && v.copySeq > 0 && v.machineStatus == "online" && c.MovingTo == "" && (v.state == vpsRunning || v.state == vpsStopped) {
 			c.MoveOptions, c.MachineOnlinePct = s.moveOptions(v), s.machineOnlinePct(v.machineID)

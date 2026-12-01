@@ -105,6 +105,80 @@ func (s *Server) handleVPSResize(w http.ResponseWriter, r *http.Request, u accou
 	writeJSON(w, 200, s.vpsView(v, true))
 }
 
+// handleVPSGrowDisk gives a VPS a bigger disk (decision 0038): {"disk_gb":
+// 20}. Disks never shrink. Its machine grows it while it runs, through the
+// device it is mounted from, so its copies and write log hold the grow; one
+// that is off grows when it next starts.
+func (s *Server) handleVPSGrowDisk(w http.ResponseWriter, r *http.Request, u account) {
+	var req struct {
+		DiskGB int `json:"disk_gb"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	mb := req.DiskGB * 1024
+	switch {
+	case !vpsDiskSizes[req.DiskGB]:
+		fail(w, 400, "a disk is 10, 20 or 40 GB")
+		return
+	case v.state == vpsDeleting || v.state == vpsLost:
+		fail(w, 409, "this VPS is "+v.state)
+		return
+	case v.moveToName != "":
+		fail(w, 409, "it is moving to another machine: grow its disk once it has")
+		return
+	case mb == v.diskMB:
+		fail(w, 409, "it has that disk already")
+		return
+	case mb < v.diskMB:
+		fail(w, 409, "a disk can't shrink: it only grows")
+		return
+	case v.machineID != "" && v.machineStatus == "online" && !v.can(proto.VPSCanGrow):
+		fail(w, 409, fmt.Sprintf("its machine, %s, runs an older Meshly that can't grow a disk: it can once that machine updates", v.machineName))
+		return
+	}
+	// Its machine's store needs room for what the disk may come to hold.
+	if v.machineID != "" {
+		var room int
+		s.db.QueryRow(`SELECT vps_room_mb FROM machines WHERE id = ?`, v.machineID).Scan(&room)
+		if room < mb-v.diskMB {
+			fail(w, 409, fmt.Sprintf("%s has %s free for VPS disks, not enough to grow this one by %s. Move it to a machine with room first.",
+				v.machineName, memText(room), memText(mb-v.diskMB)))
+			return
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer tx.Rollback()
+	now := nowMS()
+	tx.Exec(`UPDATE vps SET disk_mb = ?, updated_at = ? WHERE id = ?`, mb, now, v.id)
+	vpsEvent(tx, v.id, fmt.Sprintf("disk grown by %s from %s to %s: its machine grows it while it runs (one that is off, when it next starts)",
+		u.Email, memText(v.diskMB), memText(mb)), now)
+	if v.machineID != "" {
+		if err := bumpVersion(tx, v.machineID); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	if v.machineID != "" {
+		s.waits.wake(v.machineID)
+	}
+	v, _ = s.ownVPS(v.name, u)
+	writeJSON(w, 200, s.vpsView(v, true))
+}
+
 // coresText is CPU in words: "1.5 cores".
 func coresText(milli int) string {
 	if milli%1000 == 0 {

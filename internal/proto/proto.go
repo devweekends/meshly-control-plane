@@ -180,6 +180,7 @@ const (
 	VPSCanSetup    = "setup"    // Spec.Setup
 	VPSCanMetadata = "metadata" // Spec.Metadata, as /run/meshly/metadata.json
 	VPSCanSnapshot = "snapshot" // Spec.CopyNow and VPSCopy.Now (decision 0039)
+	VPSCanGrow     = "grow"     // a bigger Spec.DiskMB grows its disk while it runs (decision 0038)
 )
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of

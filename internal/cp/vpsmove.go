@@ -65,8 +65,9 @@ func (s *Server) machineOnlinePct(id string) int {
 }
 
 // planMove starts a planned move of VPS v to the machine named to ("": the
-// best with room). It returns the machine's name.
-func (s *Server) planMove(v vpsRow, to, by string) (string, error) {
+// best with room), at once (at 0) or, with a warning first, at at (decision
+// 0041). It returns the machine's name.
+func (s *Server) planMove(v vpsRow, to, by string, at int64) (string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", err
@@ -104,12 +105,19 @@ func (s *Server) planMove(v vpsRow, to, by string) (string, error) {
 	case target == nil:
 		return "", errNoRoom
 	}
-	if _, err := tx.Exec(`UPDATE vps SET move_to = ?, move_by = ?, move_asked_at = ?, drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ?`,
-		target.ID, by, now, now, v.id); err != nil {
+	if at <= now {
+		at = 0
+	}
+	if _, err := tx.Exec(`UPDATE vps SET move_to = ?, move_by = ?, move_asked_at = ?, move_at = ?, drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ?`,
+		target.ID, by, now, at, now, v.id); err != nil {
 		return "", err
 	}
-	vpsEvent(tx, v.id, fmt.Sprintf("move to %s asked by %s: it stops on %s, sends everything it has saved, then starts on %s. Nothing is lost",
-		target.Name, by, v.machineName, target.Name), now)
+	when := "it stops"
+	if at > 0 {
+		when = fmt.Sprintf("at %s it stops", time.UnixMilli(at).UTC().Format("15:04 UTC"))
+	}
+	vpsEvent(tx, v.id, fmt.Sprintf("move to %s asked by %s: %s on %s, sends everything it has saved, then starts on %s. Nothing is lost",
+		target.Name, by, when, v.machineName, target.Name), now)
 	if err := bumpVersion(tx, machine); err != nil {
 		return "", err
 	}
@@ -135,16 +143,49 @@ RETURNING machine_id`, now, id).Scan(&machine); err != nil {
 	return true, bumpVersion(tx, machine)
 }
 
-// finishMoves moves the VPSs whose machine has drained them (their last copy
-// is still the newest), and calls off planned moves past plannedMoveMax.
+// startMoveNow starts a planned move that waits for its time (move_at): its
+// machine drains the VPS now. by says who, or why.
+func (s *Server) startMoveNow(id, by string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var machine string
+	if err := tx.QueryRow(`UPDATE vps SET move_at = 0, move_asked_at = ?, updated_at = ? WHERE id = ? AND move_to <> '' AND move_at > 0
+RETURNING machine_id`, nowMS(), nowMS(), id).Scan(&machine); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // started already, or called off
+		}
+		return err
+	}
+	vpsEvent(tx, id, "its planned move starts now ("+by+"): it stops, sends everything it has saved, then starts on the other machine", nowMS())
+	if err := bumpVersion(tx, machine); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.waits.wake(machine)
+	return nil
+}
+
+// finishMoves starts planned moves whose time has come (decision 0041),
+// moves the VPSs whose machine has drained them (their last copy is still
+// the newest), and calls off planned moves past plannedMoveMax.
 func (s *Server) finishMoves(now int64) {
+	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND move_at > 0 AND move_at <= ?`, now) {
+		if err := s.startMoveNow(id, "its warning time is up"); err != nil {
+			log.Printf("vps: starting the planned move of %s: %v", id, err)
+		}
+	}
 	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND drained_seq > 0 AND drained_seq = copy_seq AND drained_gen = generation
   AND state = 'stopped'`) {
 		if err := s.finishMove(id, now); err != nil {
 			log.Printf("vps: finishing the move of %s: %v", id, err)
 		}
 	}
-	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND move_asked_at < ?`, now-plannedMoveMax.Milliseconds()) {
+	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND move_at = 0 AND move_asked_at < ?`, now-plannedMoveMax.Milliseconds()) {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return
@@ -255,7 +296,17 @@ func (s *Server) handlePlannedMove(w http.ResponseWriter, r *http.Request, u acc
 		fail(w, 409, "this platform keeps no VPS copies, so VPSs can't move")
 		return
 	}
-	if _, err := s.planMove(v, req.To, u.Email); err != nil {
+	// One that waits to start (its machine's owner is taking it away) starts now.
+	if v.moveToName != "" && v.moveAt > nowMS() {
+		if err := s.startMoveNow(v.id, "its owner, "+u.Email); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		v, _ = s.ownVPS(v.name, u)
+		writeJSON(w, 200, s.vpsView(v, true))
+		return
+	}
+	if _, err := s.planMove(v, req.To, u.Email, 0); err != nil {
 		if errors.Is(err, errNoRoom) {
 			fail(w, 409, "No other machine has room for it now.")
 			return
@@ -265,6 +316,70 @@ func (s *Server) handlePlannedMove(w http.ResponseWriter, r *http.Request, u acc
 	}
 	v, _ = s.ownVPS(v.name, u)
 	writeJSON(w, 200, s.vpsView(v, true))
+}
+
+// moveWarning is how long before a move its machine's owner asks for the
+// VPS's programs are told (decision 0041), in /run/meshly/metadata.json.
+const moveWarning = 10 * time.Minute
+
+// moveResult is what happens to one VPS when its machine's owner moves them
+// away.
+type moveResult struct {
+	Name string `json:"name"`
+	To   string `json:"to,omitempty"`
+	At   int64  `json:"at,omitempty"`  // when it stops and moves
+	Why  string `json:"why,omitempty"` // why it doesn't
+}
+
+// handleMachineMoveVPS: a machine's owner is about to switch it off, or take
+// it away. Its VPSs move to machines with room as planned moves that lose
+// nothing, after moveWarning, so their programs can get ready. It answers
+// what moves where, and what can't and why. VPSs' owners see who asked as
+// the machine's owner, not by name.
+func (s *Server) handleMachineMoveVPS(w http.ResponseWriter, r *http.Request, u account) {
+	ms, err := s.machines(` AND m.id = ?`, r.PathValue("id"))
+	if err != nil || len(ms) == 0 || (ms[0].ownerID != u.ID && !u.manages(ms[0].orgID)) {
+		fail(w, 404, "no such machine")
+		return
+	}
+	m := ms[0]
+	if s.copies == nil {
+		fail(w, 409, "this platform keeps no VPS copies, so VPSs can't move")
+		return
+	}
+	rows, err := s.db.Query(`SELECT `+vpsCols+vpsFrom+` WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting','deleting')
+ORDER BY v.created_at`, m.ID)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	var vs []vpsRow
+	for rows.Next() {
+		if v, err := scanVPS(rows); err == nil {
+			vs = append(vs, v)
+		}
+	}
+	rows.Close()
+	out := []moveResult{}
+	at := nowMS() + moveWarning.Milliseconds()
+	for _, v := range vs {
+		if v.moveToName != "" {
+			out = append(out, moveResult{Name: v.name, To: v.moveToName, Why: "it is moving already"})
+			continue
+		}
+		to, err := s.planMove(v, "", "the owner of "+m.Name, at)
+		if err != nil {
+			why := err.Error()
+			if errors.Is(err, errNoRoom) {
+				why = "no other machine has room for it now"
+			}
+			out = append(out, moveResult{Name: v.name, Why: why})
+			continue
+		}
+		out = append(out, moveResult{Name: v.name, To: to, At: at})
+	}
+	log.Printf("vps: %s's owner moves its %d VPS(s) away", m.Name, len(vs))
+	writeJSON(w, 200, map[string]any{"vps": out})
 }
 
 // handleCancelMove: DELETE move calls a planned move off.

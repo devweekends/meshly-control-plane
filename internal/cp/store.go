@@ -362,6 +362,10 @@ CREATE TABLE IF NOT EXISTS vps_snapshots(
 CREATE INDEX IF NOT EXISTS vps_snapshots_vps ON vps_snapshots(vps_id);
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_now BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS daily_snapshots BOOLEAN NOT NULL DEFAULT FALSE;
+-- A planned move that starts later (decision 0041): its machine drains it
+-- once move_at has passed; until then programs inside are warned (metadata).
+-- 0: it starts at once (or has started).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
