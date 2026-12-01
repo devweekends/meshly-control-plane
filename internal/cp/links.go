@@ -11,6 +11,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -113,7 +114,8 @@ type linkTarget struct {
 	id, name, machine string
 	gen               int64
 	port              int
-	dev               bool // a dev server: it sees localhost as the host it was asked for
+	dev               bool   // a dev server: it sees localhost as the host it was asked for
+	visitor           string // the visitor's address, when known for sure (decision 0042)
 }
 
 type linkKey struct{}
@@ -157,7 +159,11 @@ func (s *Server) setupLinks() error {
 				pr.Out.Host = fmt.Sprintf("localhost:%d", t.port)
 			}
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
-			pr.Out.Header.Set("X-Forwarded-For", clientIP(pr.In))
+			if t.visitor != "" {
+				pr.Out.Header.Set("X-Forwarded-For", t.visitor)
+			} else {
+				pr.Out.Header.Set("X-Forwarded-For", clientIP(pr.In))
+			}
 			proto := "http"
 			if overHTTPS(pr.In) {
 				proto = "https"
@@ -217,25 +223,35 @@ func (s *Server) linkRouter(next http.Handler) http.Handler {
 func (s *Server) serveVPSLink(w http.ResponseWriter, r *http.Request, name string, port int) {
 	v, err := scanVPS(s.db.QueryRow(`SELECT `+vpsCols+vpsFrom+` WHERE v.name = ? AND v.state NOT IN ('deleted','lost')
 ORDER BY v.created_at DESC LIMIT 1`, name))
-	s.serveVPSPort(w, r, v, err, port)
+	s.serveVPSPort(w, r, v, err, port, s.visitorIP(r))
 }
 
 // serveVPSDomain carries one visit to a custom domain of a VPS's port
-// (vpsdomains.go): the same way as its link.
+// (vpsdomains.go): the same way as its link. Custom domains come to this
+// control plane's own listener, so the visitor is whoever connected.
 func (s *Server) serveVPSDomain(w http.ResponseWriter, r *http.Request, id string, port int) {
 	v, err := scanVPS(s.db.QueryRow(`SELECT `+vpsCols+vpsFrom+` WHERE v.id = ? AND v.state NOT IN ('deleted','lost')`, id))
-	s.serveVPSPort(w, r, v, err, port)
+	visitor, _, _ := net.SplitHostPort(r.RemoteAddr)
+	s.serveVPSPort(w, r, v, err, port, visitor)
 }
 
 // serveVPSPort carries one visit to a shared port of VPS v (err: v wasn't
-// found), or says in plain words why it can't.
-func (s *Server) serveVPSPort(w http.ResponseWriter, r *http.Request, v vpsRow, err error, port int) {
+// found), from visitor (its address; "" when not known for sure), or says in
+// plain words why it can't.
+func (s *Server) serveVPSPort(w http.ResponseWriter, r *http.Request, v vpsRow, err error, port int, visitor string) {
 	var dev bool
+	var allow string
 	if err == nil {
-		err = s.db.QueryRow(`SELECT dev FROM vps_ports WHERE vps_id = ? AND port = ?`, v.id, port).Scan(&dev)
+		err = s.db.QueryRow(`SELECT dev, allow FROM vps_ports WHERE vps_id = ? AND port = ?`, v.id, port).Scan(&dev, &allow)
 	}
 	if err != nil {
 		linkPage(w, http.StatusNotFound, "No link here", "There is no shared VPS port at this address. Its owner may have stopped sharing it.")
+		return
+	}
+	// Only some addresses may open it (decision 0042). An address that isn't
+	// known for sure is none of them.
+	if allow != "" && (visitor == "" || !allowedIP(visitor, allow)) {
+		linkPage(w, http.StatusForbidden, "This site is private", "Its owner lets only some addresses open it, and yours isn't one of them.")
 		return
 	}
 	if !v.reachable() {
@@ -244,8 +260,76 @@ func (s *Server) serveVPSPort(w http.ResponseWriter, r *http.Request, v vpsRow, 
 		linkPage(w, http.StatusServiceUnavailable, title, text)
 		return
 	}
-	t := linkTarget{id: v.id, name: v.name, machine: v.machineID, gen: v.generation, port: port, dev: dev}
+	t := linkTarget{id: v.id, name: v.name, machine: v.machineID, gen: v.generation, port: port, dev: dev, visitor: visitor}
 	s.linkProxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), linkKey{}, t)))
+}
+
+// visitorIP is a link visitor's address as the proxy in front of this
+// control plane says it (-client-ip-header), or "" when this platform can't
+// tell it for sure. X-Forwarded-For can't be trusted for this: its first
+// entry is whatever the visitor sent.
+func (s *Server) visitorIP(r *http.Request) string {
+	if s.cfg.ClientIPHeader == "" {
+		return ""
+	}
+	ip := strings.TrimSpace(r.Header.Get(s.cfg.ClientIPHeader))
+	if net.ParseIP(ip) == nil {
+		return ""
+	}
+	return ip
+}
+
+// maxAllow is how many addresses or ranges a shared port may be limited to.
+const maxAllow = 20
+
+// parseAllow checks the addresses a shared port is limited to: addresses or
+// ranges (CIDR), kept as ranges.
+func parseAllow(in []string) ([]string, error) {
+	out := []string{}
+	for _, a := range in {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if !strings.Contains(a, "/") {
+			ip := net.ParseIP(a)
+			if ip == nil {
+				return nil, fmt.Errorf("%q is not an address, or a range such as 203.0.113.0/24", a)
+			}
+			bits := 128
+			if v4 := ip.To4(); v4 != nil {
+				ip, bits = v4, 32
+			}
+			a = (&net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}).String()
+		} else {
+			_, n, err := net.ParseCIDR(a)
+			if err != nil {
+				return nil, fmt.Errorf("%q is not an address, or a range such as 203.0.113.0/24", a)
+			}
+			a = n.String()
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	if len(out) > maxAllow {
+		return nil, fmt.Errorf("a link can be limited to %d addresses or ranges at most", maxAllow)
+	}
+	return out, nil
+}
+
+// allowedIP says whether ip is in one of ranges (comma-separated CIDRs).
+func allowedIP(ip, ranges string) bool {
+	addr := net.ParseIP(ip)
+	if addr == nil {
+		return false
+	}
+	for _, c := range strings.Split(ranges, ",") {
+		if _, n, err := net.ParseCIDR(c); err == nil && n.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkDownText says why a VPS's link can't be reached now.
@@ -279,36 +363,44 @@ h1{font-size:1.35rem;margin:0 0 .5rem}p{color:#4a5159;margin:0 0 1rem}small{colo
 
 // portLink is a shared port of a VPS and its link.
 type portLink struct {
-	Port int    `json:"port"`
-	URL  string `json:"url"`
-	Dev  bool   `json:"dev,omitempty"`
+	Port  int      `json:"port"`
+	URL   string   `json:"url"`
+	Dev   bool     `json:"dev,omitempty"`
+	Allow []string `json:"allow,omitempty"` // only these may open it (decision 0042); none: anyone
 }
 
 // portsInfo is what a VPS's page says about its ports: whether this platform
 // gives them links, the shared ones, and the ports its programs listen on.
+// CanLimit: this platform knows its link visitors' addresses for sure, so a
+// link can be limited to some of them (decision 0042).
 type portsInfo struct {
 	On        bool               `json:"on"`
+	CanLimit  bool               `json:"can_limit,omitempty"`
 	Links     []portLink         `json:"links,omitempty"`
 	Listening []proto.ListenPort `json:"listening,omitempty"`
 }
 
 // portsOf is VPS v's ports, for its page.
 func (s *Server) portsOf(v vpsRow) portsInfo {
-	out := portsInfo{On: s.links != nil}
+	out := portsInfo{On: s.links != nil, CanLimit: s.cfg.ClientIPHeader != ""}
 	if v.listening != "" {
 		json.Unmarshal([]byte(v.listening), &out.Listening)
 	}
 	if s.links == nil {
 		return out
 	}
-	rows, err := s.db.Query(`SELECT port, dev FROM vps_ports WHERE vps_id = ? ORDER BY port`, v.id)
+	rows, err := s.db.Query(`SELECT port, dev, allow FROM vps_ports WHERE vps_id = ? ORDER BY port`, v.id)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var l portLink
-		rows.Scan(&l.Port, &l.Dev)
+		var allow string
+		rows.Scan(&l.Port, &l.Dev, &allow)
+		if allow != "" {
+			l.Allow = strings.Split(allow, ",")
+		}
 		l.URL = s.links.url(v.name, l.Port)
 		out.Links = append(out.Links, l)
 	}
@@ -316,18 +408,33 @@ func (s *Server) portsOf(v vpsRow) portsInfo {
 }
 
 // handleVPSSharePort gives a port of a VPS a link, or changes whether it is a
-// dev server: {"port": 5173, "dev": true}.
+// dev server and who may open it: {"port": 5173, "dev": true, "allow":
+// ["203.0.113.7", "198.51.100.0/24"]} (allow: [] for anyone; left out, as
+// it was).
 func (s *Server) handleVPSSharePort(w http.ResponseWriter, r *http.Request, u account) {
 	if s.links == nil {
 		fail(w, 409, "this platform gives VPS ports no links")
 		return
 	}
 	var req struct {
-		Port int  `json:"port"`
-		Dev  bool `json:"dev"`
+		Port  int       `json:"port"`
+		Dev   bool      `json:"dev"`
+		Allow *[]string `json:"allow"`
 	}
 	if !readJSON(w, r, &req) {
 		return
+	}
+	var allow []string
+	if req.Allow != nil {
+		var err error
+		if allow, err = parseAllow(*req.Allow); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if len(allow) > 0 && s.cfg.ClientIPHeader == "" {
+			fail(w, 409, "this platform can't tell its links' visitors' addresses for sure yet, so it can't limit who opens one (its operator sets CLIENT_IP_HEADER)")
+			return
+		}
 	}
 	v, err := s.ownVPS(r.PathValue("name"), u)
 	if err != nil {
@@ -352,8 +459,17 @@ ON CONFLICT (vps_id, port) DO UPDATE SET dev = excluded.dev`, v.id, req.Port, re
 		fail(w, 500, err.Error())
 		return
 	}
+	if req.Allow != nil {
+		s.db.Exec(`UPDATE vps_ports SET allow = ? WHERE vps_id = ? AND port = ?`, strings.Join(allow, ","), v.id, req.Port)
+		who := "anyone"
+		if len(allow) > 0 {
+			who = strings.Join(allow, ", ")
+		}
+		s.sessionEvent(v, fmt.Sprintf("port %d's link can be opened by %s, set by %s", req.Port, who, u.Email))
+	}
 	if !had {
 		s.sessionEvent(v, fmt.Sprintf("port %d shared by %s: %s", req.Port, u.Email, s.links.url(v.name, req.Port)))
+		s.tellMachine(v) // its metadata file lists its links (decision 0037)
 	}
 	v, _ = s.ownVPS(v.name, u)
 	writeJSON(w, 200, s.vpsView(v, true))
@@ -397,6 +513,7 @@ func (s *Server) handleVPSUnsharePort(w http.ResponseWriter, r *http.Request, u 
 	s.domainsFreed(hosts)
 	if n, _ := res.RowsAffected(); n > 0 {
 		s.sessionEvent(v, fmt.Sprintf("port %d no longer shared (%s)", port, u.Email))
+		s.tellMachine(v)
 	}
 	writeJSON(w, 200, s.vpsView(v, true))
 }

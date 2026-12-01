@@ -79,6 +79,11 @@ Request (`SyncRequest`):
   only then may a VPS come back to a machine that keeps an older disk of it),
   `vps_systemd` (Podman on cgroup v2: a VPS whose disk has systemd starts with
   it first, [decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)),
+  `vps_can` (what the agent can do for a VPS: `rescue`, `setup`, `metadata`,
+  [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md),
+  `snapshot`, [decision 0039](../docs/decisions/0039-vps-snapshots.md),
+  and `grow`, [decision 0038](../docs/decisions/0038-vps-resize.md); an
+  agent that predates one doesn't list it, and ignores it),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
@@ -93,6 +98,9 @@ Request (`SyncRequest`):
   `listening`: `[{port, loopback?}]`, the TCP ports programs in a running VPS
   listen on, read from its network namespace (`loopback`: on localhost
   only), [decision 0036](../docs/decisions/0036-vps-links-and-domains.md).
+  `setup` (`waiting`, `running`, `done` or `failed`; absent while not known)
+  and `setup_exit`: how its setup script went, [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md);
+  `boot` is `rescue` in rescue mode.
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -162,7 +170,21 @@ Answer (`SyncResponse`), always the full desired state:
   and whenever it changes. `systemd` goes up each time its owner asks to turn
   systemd on: the agent stops it, installs systemd into its disk and makes its
   container again with systemd first, once per increase (as for `restart`, not
-  one asked before the agent started).
+  one asked before the agent started). [Decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md):
+  `rescue`, start it with none of its own programs (its container is made
+  again whenever this differs from its `fyp.vpsboot` label); `setup`, a
+  script run once per change before the startup command; `metadata`, JSON
+  the agent writes to `<state>/vps/<id>/meta/metadata.json`, which the
+  container mounts read-only at `/run/meshly`. A planned move with a warning
+  ([decision 0041](../docs/decisions/0041-vps-moved-away-before-switch-off.md))
+  shows in `metadata` as `maintenance` first; `drain` comes when it starts. A change of `cpu_milli` or
+  `mem_mb` ([decision 0038](../docs/decisions/0038-vps-resize.md)) is
+  applied to the running container in place (`podman update`); a bigger
+  `disk_mb` grows its disk while it runs, through the device it is mounted
+  from (`vps_can` lists `grow`). `copy_now`
+  ([decision 0039](../docs/decisions/0039-vps-snapshots.md)), while a
+  snapshot waits: the agent sends a copy at once, once per increase, and
+  its copy record (and an unchanged one) carries `now`, the request it answers.
 - `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
   older disk of it set aside). Each stays listed until the agent reports it
   removed. A VPS listed in `vps` is never in it; an agent ignores one that is.

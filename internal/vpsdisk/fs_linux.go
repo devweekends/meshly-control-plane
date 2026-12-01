@@ -180,6 +180,42 @@ func Mounted(dir string) bool {
 	return false
 }
 
+// MountSource is what is mounted at dir: its device, such as /dev/loop3
+// (decision 0038: a disk that grows grows through it).
+func MountSource(dir string) (string, error) {
+	want, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(want); err == nil {
+		want = real
+	}
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	source := ""
+	for sc.Scan() {
+		// id parent major:minor root mountpoint options [optional...] - fstype source superoptions
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 5 || unescapeMount(fields[4]) != want {
+			continue
+		}
+		for i, f := range fields {
+			if f == "-" && i+2 < len(fields) {
+				source = unescapeMount(fields[i+2]) // the last mount there is the one in use
+			}
+		}
+	}
+	if source == "" {
+		return "", fmt.Errorf("nothing is mounted at %s", dir)
+	}
+	return source, nil
+}
+
 // unescapeMount undoes mountinfo's octal escapes (\040 for a space).
 func unescapeMount(s string) string {
 	if !strings.Contains(s, `\`) {

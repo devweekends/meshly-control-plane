@@ -198,6 +198,14 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Unchanged {
 		tx.Exec(`UPDATE vps SET copied_at = ? WHERE id = ?`, now, v.id)
+		// Its newest copy still matches its disk: a snapshot waiting for this
+		// copy holds that one (decision 0039).
+		if c.Now > 0 {
+			if err := pinSnapshots(tx, v.id, c.Now, now); err != nil {
+				fail(w, 500, err.Error())
+				return
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			fail(w, 500, err.Error())
 			return
@@ -248,7 +256,12 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Full {
 		tx.Exec(`DELETE FROM vps_photos WHERE vps_id = ? AND seq < ?`, v.id, c.Seq)
-		tx.Exec(`UPDATE vps_packs SET unused_at = ? WHERE vps_id = ? AND committed AND unused_at = 0`, now, v.id)
+		// Every older pack is unused now, except those a snapshot holds
+		// (decision 0039). This copy's own packs aren't committed yet.
+		if err := markUnused(tx, v.id, m, now); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
 	}
 	for _, p := range m.Packs {
 		tx.Exec(`UPDATE vps_packs SET committed = TRUE WHERE id = ?`, p.Pack)
@@ -260,6 +273,13 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 		var bytes int64
 		tx.QueryRow(`SELECT copy_bytes FROM vps WHERE id = ?`, v.id).Scan(&bytes)
 		vpsEvent(tx, v.id, fmt.Sprintf("first copy kept: %s of its disk, sealed with its own key", mbText(bytes)), now)
+	}
+	// A snapshot waiting for this copy holds it (decision 0039).
+	if c.Now > 0 {
+		if err := pinSnapshots(tx, v.id, c.Now, now); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		fail(w, 500, err.Error())
@@ -415,6 +435,7 @@ ORDER BY id LIMIT 500`, now-copyPackGrace.Milliseconds(), now-copyPackGrace.Mill
 		s.db.Exec(`DELETE FROM vps_packs WHERE id = ?`, g.id)
 	}
 	s.logCleanup(now)
+	s.snapshotsOnce(now) // decision 0039 (vpssnapshots.go)
 	// A leftover's time starts once a newer placement has sent a copy or a
 	// batch: until then it may be the newest disk there is (decision 0023).
 	s.db.Exec(`UPDATE vps_leftovers l SET remove_after = ? FROM vps v WHERE v.id = l.vps_id AND l.remove_after = 0 AND v.written_gen > l.generation`,
@@ -452,27 +473,10 @@ ON CONFLICT DO NOTHING`, id, seq, gen, full.Blocks(), full.Encode(), now, logSeq
 	if _, err := tx.Exec(`DELETE FROM vps_photos WHERE vps_id = ? AND (seq < ? OR (NOT full_map AND seq <= ?))`, id, seq, seq); err != nil {
 		return err
 	}
-	used := map[int64]bool{}
-	for _, p := range full.Packs {
-		used[p.Pack] = true
-	}
-	var unused []int64
-	rows, err := tx.Query(`SELECT id FROM vps_packs WHERE vps_id = ? AND committed AND unused_at = 0`, id)
-	if err != nil {
+	// Packs neither this map nor a snapshot (decision 0039) holds.
+	if err := markUnused(tx, id, full, now); err != nil {
 		return err
 	}
-	for rows.Next() {
-		var p int64
-		rows.Scan(&p)
-		if !used[p] {
-			unused = append(unused, p)
-		}
-	}
-	rows.Close()
-	for _, p := range unused {
-		tx.Exec(`UPDATE vps_packs SET unused_at = ? WHERE id = ?`, now, p)
-	}
-	tx.Exec(`UPDATE vps SET copy_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM vps_packs WHERE vps_id = ? AND committed AND unused_at = 0) WHERE id = ?`, id, id)
 	return tx.Commit()
 }
 
@@ -602,6 +606,11 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 		// Startup: the command its machine keeps running in it (decision
 		// 0035); "" for none.
 		Startup *string `json:"startup"`
+		// Setup: a script run once, the first time it starts after the script
+		// was set or changed (decision 0037); "" for none.
+		Setup *string `json:"setup"`
+		// DailySnapshots: a snapshot a day, the last 7 kept (decision 0039).
+		DailySnapshots *bool `json:"daily_snapshots"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -622,6 +631,39 @@ func (s *Server) handleVPSSettings(w http.ResponseWriter, r *http.Request, u acc
 			return
 		}
 		if cmd != v.startup && !s.setStartup(w, v, cmd, u) {
+			return
+		}
+	}
+	if req.Setup != nil {
+		script := strings.TrimSpace(strings.ReplaceAll(*req.Setup, "\r\n", "\n"))
+		if err := checkSetup(script); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if script != v.setup && !s.setSetup(w, v, script, u) {
+			return
+		}
+	}
+	if req.DailySnapshots != nil && *req.DailySnapshots != v.dailySnapshots {
+		if *req.DailySnapshots && s.copies == nil {
+			fail(w, 409, "this platform keeps no copies of VPS disks, so it can't keep snapshots")
+			return
+		}
+		what := "daily snapshots turned off by " + u.Email + ": those taken stay until deleted"
+		if *req.DailySnapshots {
+			what = fmt.Sprintf("daily snapshots turned on by %s: one a day, the last %d kept", u.Email, keepDaily)
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		defer tx.Rollback()
+		now := nowMS()
+		tx.Exec(`UPDATE vps SET daily_snapshots = ?, updated_at = ? WHERE id = ?`, *req.DailySnapshots, now, v.id)
+		vpsEvent(tx, v.id, what, now)
+		if err := tx.Commit(); err != nil {
+			fail(w, 500, err.Error())
 			return
 		}
 	}

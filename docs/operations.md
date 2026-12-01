@@ -295,6 +295,16 @@ An agent restart or upgrade doesn't touch running VPSs: the kernel holds their d
    `sudo nginx -t && sudo systemctl reload nginx`. After step 2, to check that it wins over the apps' block: `curl -sk --resolve 1-nothing.meshlycloud.com:443:127.0.0.1 https://1-nothing.meshlycloud.com/ | grep -o 'No link here'` prints `No link here` (the control plane's page, not Piko's).
 2. **In `meshly.env`:** `VPS_LINK_URL=https://{port}-{name}.meshlycloud.com/`, then `sudo systemctl restart meshly-cp`. A VPS's **Ports** tab then lets its owner share ports.
 3. **Agents** from 2026-11-30 on carry the visits; an older one refuses them, and its visitors see "This site's machine needs an update".
+4. **Optional: let owners limit who opens a link** ([0042](decisions/0042-vps-link-allow-lists.md)). The control plane must know visitors' real addresses, which only nginx can tell it. Believe `CF-Connecting-IP` only from Cloudflare's addresses, listed at https://www.cloudflare.com/ips/ (in the `http {}` block):
+
+   ```nginx
+   # One line per range from https://www.cloudflare.com/ips-v4 and /ips-v6.
+   set_real_ip_from 173.245.48.0/20;
+   # ...
+   real_ip_header CF-Connecting-IP;
+   ```
+
+   In the links' `location /`, also `proxy_set_header X-Real-IP $remote_addr;` (it replaces any the visitor sent). Then `CLIENT_IP_HEADER=X-Real-IP` in `meshly.env` and restart meshly-cp. Without both, the Ports tab offers no lists, and the API refuses them. Keep the ranges current: a range missing from the list makes those visitors show as Cloudflare.
 
 A wildcard DNS record (`*.meshlycloud.com`, proxied) and Cloudflare's free certificate already cover these names, because each is one label under the domain. Every visit goes through this server: watch its bandwidth.
 
@@ -321,6 +331,8 @@ sudo systemctl restart ccloud-agent
 VPSs on the machine keep running through an agent restart (checked on the local stack: the container's uptime didn't change); open terminal and SSH sessions end, and people reconnect. A VPS is removed only when its owner deletes it. To see them: `podman ps -a --filter label=fyp.vps`.
 
 **From the agent of 2026-11-30 on** ([0035](decisions/0035-vps-boots-like-a-server.md)): new VPSs get systemd when their disk is made (an apt download from Ubuntu's or Debian's mirror, a minute or two), and boot with it on machines with cgroup v2. A VPS made before keeps its container, and boots basic, until it is made again (a move) or its owner presses **Turn on systemd**. Its startup command runs either way. To see how each boots: `podman ps -a --filter label=fyp.vps --format '{{.Names}} {{index .Labels "fyp.vpsboot"}}'` (empty: made before, basic). The same agent carries VPS links and `ssh -L` ([0036](decisions/0036-vps-links-and-domains.md)), and reports which ports programs in each VPS listen on.
+
+**From the agent of 2026-12-01 on** ([0037](decisions/0037-vps-rescue-setup-metadata.md)): setup scripts, rescue mode and `/run/meshly/metadata.json`. The control plane refuses rescue mode on a machine whose agent doesn't list it (`vps_can`). A container made by an older agent gets the metadata mount when it is next made. The same agent resizes a VPS in place ([0038](decisions/0038-vps-resize.md)); an older one applies a new size only when it next makes the container. It also grows a VPS's disk while it runs; that needs `resize2fs` and `losetup` on the provider (e2fsprogs and util-linux, in every distribution's base), and an older agent is refused. It also sends a copy at once when a snapshot asks ([0039](decisions/0039-vps-snapshots.md)); snapshots of a VPS on an older agent are refused. Snapshots live with the copies (`VPS_COPIES`): their packs stay in the bucket while they are kept, so the bucket grows with them.
 
 ## Set up from scratch
 
