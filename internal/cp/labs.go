@@ -46,7 +46,8 @@ const (
 	labPlaceWait    = 2 * time.Minute  // a session nobody had room for fails after this
 	labStoppedKeep  = 24 * time.Hour   // a stopped session ends after this
 	labIdemKeep     = 24 * time.Hour
-	labOfflineGrace = 2 * time.Minute // a session's machine offline this long: the session failed
+	labOfflineGrace = 2 * time.Minute  // a session's machine offline this long: the session failed
+	labStopConfirm  = 60 * time.Second // a start waits this long at most for the machine to confirm a stop
 )
 
 var (
@@ -621,13 +622,29 @@ func (s *Server) handleLabPower(action string) http.HandlerFunc {
 		var err error
 		switch action {
 		case "stop":
-			err = s.labChange(l, `state = 'stopped', power = 'off', last_active_at = ?`, now)
-		case "start":
-			if l.state == "stopped" {
-				err = s.labChange(l, `state = 'starting', power = 'on', progress = '{"step":"boot","percent":0}', last_active_at = ?`, now)
+			if l.state != "stopped" {
+				err = s.labChange(l, `state = 'stopped', power = 'off', stopping = true, last_active_at = ?`, now)
 			}
+		case "start":
+			if l.state != "stopped" {
+				break
+			}
+			// A start waits until the machine has said its machines stopped
+			// (shutdown scripts, writing the disks): before that, the machine
+			// might not yet have seen the stop, and its last word would still
+			// be "ready". After labStopConfirm it goes ahead anyway.
+			var stopping bool
+			var since int64
+			s.db.QueryRow(`SELECT stopping, last_active_at FROM lab_sessions WHERE id = ?`, l.id).Scan(&stopping, &since)
+			if stopping && now-since < labStopConfirm.Milliseconds() {
+				w.Header().Set("Retry-After", "2")
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "not_ready",
+					"error": "the lab's machines are still stopping: start it again in a moment"})
+				return
+			}
+			err = s.labChange(l, `state = 'starting', power = 'on', stopping = false, progress = '{"step":"boot","percent":0}', last_active_at = ?`, now)
 		case "reset":
-			err = s.labChange(l, `state = 'starting', power = 'on', generation = generation + 1, error = '',
+			err = s.labChange(l, `state = 'starting', power = 'on', stopping = false, generation = generation + 1, error = '',
   progress = '{"step":"queued","percent":0}', last_active_at = ?`, now)
 		}
 		if err != nil {
@@ -697,15 +714,18 @@ func (s *Server) handleLabExec(w http.ResponseWriter, r *http.Request) {
 	}
 	s.labTouch(l.id)
 	deadline := time.Now().Add(labExecBudget)
-	results := make([]labguest.ExecResult, 0, len(req.Runs))
-	for _, run := range req.Runs {
-		timeout := run.Timeout
-		if timeout == 0 {
-			timeout = 12
+	results := make([]labExecResult, 0, len(req.Runs))
+	waiting := false
+	for i, run := range req.Runs {
+		limit := run.Timeout
+		if limit == 0 {
+			limit = labExecDefaultSecs
 		}
-		left := int(time.Until(deadline) / time.Second)
-		if left < 1 {
-			results = append(results, labguest.ExecResult{ExitCode: -1, TimedOut: true, Error: "the call's 25 seconds ran out first"})
+		secs, ok := labRunTime(i == 0, limit, time.Until(deadline))
+		if waiting || !ok {
+			// The runs after one that waits wait too, to keep their order.
+			waiting = true
+			results = append(results, labExecResult{ExecResult: labguest.ExecResult{ExitCode: -1, Output: labNotRunOutput}, NotRun: true})
 			continue
 		}
 		name, _ := l.mainMachine(run.Machine)
@@ -714,15 +734,48 @@ func (s *Server) handleLabExec(w http.ResponseWriter, r *http.Request) {
 			labFail(w, http.StatusConflict, "not_ready", "the lab machine can't be reached right now: "+err.Error())
 			return
 		}
-		res, err := labguest.Exec(st, labguest.Request{Script: run.Script, User: run.User, Timeout: min(timeout, left)})
+		res, err := labguest.Exec(st, labguest.Request{Script: run.Script, User: run.User, Timeout: secs})
 		st.Close()
 		if err != nil {
 			res = labguest.ExecResult{ExitCode: -1, Error: err.Error()}
 		}
 		res.Error = "" // the API's result has no such field; an error is exit -1
-		results = append(results, res)
+		results = append(results, labExecResult{ExecResult: res})
 	}
 	writeJSON(w, 200, map[string]any{"results": results})
+}
+
+// labExecDefaultSecs is a run's time limit when the call gives none, as long
+// as a check may take in Edorax's runtimes.
+const labExecDefaultSecs = 12
+
+// labNotRunOutput is the output of a run an exec call had no time to start.
+const labNotRunOutput = "not run: this call had too little of its 25 seconds left for this run's time limit; send it again in a new call"
+
+// labExecResult is one run's result in the Labs API: the guest's, or NotRun
+// when the call had no time left to start it, for the caller to send again.
+type labExecResult struct {
+	labguest.ExecResult
+	NotRun bool `json:"not_run,omitempty"`
+}
+
+// labRunTime is how many seconds a run with this time limit may take when its
+// exec call has left to go, and whether it starts at all. The call's first
+// run always starts, with at most what the call has. A later run starts only
+// with its whole limit left: before, two slow checks of 12 s left the third
+// check of a call less than a second, so it failed without having run, every
+// time it was asked again.
+func labRunTime(first bool, limit int, left time.Duration) (int, bool) {
+	secs := int(left / time.Second)
+	switch {
+	case secs < 1:
+		return 0, false
+	case first:
+		return min(limit, secs), true
+	case limit > secs:
+		return 0, false
+	}
+	return limit, true
 }
 
 func (s *Server) handleLabTerminal(w http.ResponseWriter, r *http.Request) {
@@ -981,7 +1034,7 @@ func (s *Server) reapLabs() {
 	}
 	collect(`UPDATE lab_sessions SET state = 'expired', ended_at = ?
 WHERE state IN ('starting','ready','stopped') AND expires_at < ? RETURNING machine_id`, now, now)
-	collect(`UPDATE lab_sessions SET state = 'stopped', power = 'off'
+	collect(`UPDATE lab_sessions SET state = 'stopped', power = 'off', stopping = true
 WHERE state = 'ready' AND last_active_at + idle_seconds * 1000 < ? RETURNING machine_id`, now)
 	collect(`UPDATE lab_sessions SET state = 'ended', ended_at = ?
 WHERE state = 'stopped' AND last_active_at < ? RETURNING machine_id`, now, now-labStoppedKeep.Milliseconds())
@@ -1158,7 +1211,7 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 			}
 		case proto.LabStopped:
 			if power == "off" {
-				tx.Exec(`UPDATE lab_sessions SET state = 'stopped' WHERE id = ?`, rep.ID)
+				tx.Exec(`UPDATE lab_sessions SET state = 'stopped', stopping = false WHERE id = ?`, rep.ID)
 			}
 		case proto.LabFailed:
 			tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ?`, rep.Error, nowMS(), rep.ID)

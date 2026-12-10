@@ -11,11 +11,13 @@ info:
     Community Cloud runs the machines: each lab machine is a microVM on a
     machine with the labs role that reports KVM. A session's machines share a
     private network of their own (10.66.0.N, each reachable by its name) with
-    no way out. A machine with vm true gets Docker's engine (started before
-    its setup) and the container images the lab machine was told to preload;
-    the image edorax-labvm is replaced by a plain one, since every lab machine
-    is a VM already. Images written Docker-style (ubuntu:24.04) come from
-    Docker Hub.
+    no way out. A machine with vm true boots its own systemd, as Edorax's lab
+    VM does: the image edorax-labvm is replaced by an Ubuntu image with
+    systemd, LVM, Docker's engine (with compose and buildx) and the tools
+    Edorax's systemd, storage and Docker labs use, since every lab machine is
+    a VM already, and Docker gets the container images the lab machine was
+    told to preload before the setup. Images written Docker-style
+    (ubuntu:24.04) come from Docker Hub.
 
     Service keys: the platform admin makes one per learning platform with
     POST /v1/lab-keys (admin token; name, optional org_id and origins, the
@@ -123,10 +125,13 @@ paths:
       description: |
         Each script runs with bash, as its user (root by default), with no
         standard input, and its standard output and error are returned
-        together. Runs on one machine go in array order; different machines
-        run at the same time. The whole call answers within 25 seconds: a run
-        still going then is stopped and marked timed_out. Counts as activity
-        for the idle limit.
+        together. Runs go one at a time, in array order. The whole call
+        answers within 25 seconds. Its first run always starts, with at most
+        those 25 seconds; a later run starts only while its whole
+        timeout_seconds is still left, so a slow run never leaves the next one
+        a second. A run that can't start, and every run after it, comes back
+        with not_run set: send those again, in order, in a new call. Counts as
+        activity for the idle limit.
       requestBody:
         required: true
         content:
@@ -368,7 +373,7 @@ components:
           uniqueItems: true
           items: { type: string, enum: [SYS_CHROOT, NET_BIND_SERVICE, AUDIT_WRITE, NET_ADMIN] }
         sudo: { type: boolean, default: false, description: setuid programs such as sudo work }
-        vm: { type: boolean, default: false, description: "The machine runs its own engines (Docker, Kubernetes). Every lab machine is a microVM with its own kernel; this allows more memory and the kernel features those engines need" }
+        vm: { type: boolean, default: false, description: "The machine boots its own systemd and runs its own engines (Docker), as Edorax's lab VM does. Every lab machine is a microVM with its own kernel; this allows more memory, systemd, and the kernel features those engines need" }
     Session:
       type: object
       required: [id, lab, learner, state, machines, created_at, expires_at]
@@ -434,10 +439,11 @@ components:
       type: object
       required: [exit_code, timed_out, output, duration_ms]
       properties:
-        exit_code: { type: integer, description: "The script's exit code; -1 when it timed out or could not start" }
+        exit_code: { type: integer, description: "The script's exit code; -1 when it timed out, could not start or did not run" }
         timed_out: { type: boolean }
         output: { type: string, description: "Standard output and error together, at most 4096 bytes (the end is kept)" }
         duration_ms: { type: integer }
+        not_run: { type: boolean, description: "Set when the call had too little time left to start this run: it did not run. Send it again in a new call" }
     TerminalRequest:
       type: object
       additionalProperties: false

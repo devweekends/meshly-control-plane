@@ -350,6 +350,9 @@ CREATE TABLE IF NOT EXISTS lab_sessions(
   power TEXT NOT NULL DEFAULT 'on', progress TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
   machine_id TEXT NOT NULL DEFAULT '', generation BIGINT NOT NULL DEFAULT 1, idle_seconds INTEGER NOT NULL,
   created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, last_active_at BIGINT NOT NULL, ended_at BIGINT NOT NULL DEFAULT 0);
+-- stopping: stopped through the API, and its machine hasn't said its machines
+-- have stopped yet (a start waits for that, labs.go handleLabPower).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS stopping BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS lab_sessions_machine ON lab_sessions(machine_id);
 -- A lab session holds at most one open lease (labs.go, syncLabLeases).
 CREATE UNIQUE INDEX IF NOT EXISTS leases_lab_open ON leases(instance_id) WHERE role = 'lab' AND end_at = 0;

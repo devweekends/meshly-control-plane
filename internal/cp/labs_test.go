@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"fyp/internal/labguest"
 	"fyp/internal/proto"
 )
 
@@ -193,6 +195,16 @@ VALUES ('m-lab', 'lab-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE)`, no
 	if want, _ := s.desiredLabs("m-lab"); len(want) != 1 || want[0].Power != proto.VPSOff {
 		t.Fatalf("stopped desired: %+v", want)
 	}
+	// Until the lab machine says its machines stopped, a start waits: the
+	// machine may not have seen the stop yet, and its last word is "ready".
+	if c := labCall(t, base, key.Key, "POST", "/labs/v1/sessions/"+sess.ID+"/start", "", nil, &e); c != 503 || e.Code != "not_ready" {
+		t.Fatalf("start before the machine stopped: %d %+v", c, e)
+	}
+	report(proto.LabReport{ID: sess.ID, Generation: 1, State: proto.LabReady}) // late: changes nothing
+	if v := get(); v.State != "stopped" {
+		t.Fatalf("a late ready report: %+v", v)
+	}
+	report(proto.LabReport{ID: sess.ID, Generation: 1, State: proto.LabStopped})
 	if c := labCall(t, base, key.Key, "POST", "/labs/v1/sessions/"+sess.ID+"/start", "", nil, &v); c != 200 || v.State != "starting" {
 		t.Fatalf("start: %d %+v", c, v)
 	}
@@ -386,5 +398,36 @@ VALUES ('m-org', 'other-server', 'x2', 'u-pay', 'o-other', 4000, 4096, 'online',
 	sync("m-lap", proto.SyncRequest{Host: proto.HostReport{LabsShare: true}})
 	if r := role("m-lap"); r != "builder" {
 		t.Fatalf("a builder's role: %q", r)
+	}
+}
+
+// An exec call starts a run only with its whole time limit left, so slow
+// checks never leave a later one a second: it waits for a new call.
+func TestLabRunTime(t *testing.T) {
+	for _, c := range []struct {
+		first bool
+		limit int
+		left  time.Duration
+		secs  int
+		ok    bool
+	}{
+		{true, 12, 25 * time.Second, 12, true},
+		{true, 60, 25 * time.Second, 25, true}, // the first run gets what the call has
+		{false, 12, 12900 * time.Millisecond, 12, true},
+		{false, 12, 11900 * time.Millisecond, 0, false}, // waits for a new call
+		{false, 2, 900 * time.Millisecond, 0, false},
+		{true, 12, 500 * time.Millisecond, 0, false},
+	} {
+		if secs, ok := labRunTime(c.first, c.limit, c.left); secs != c.secs || ok != c.ok {
+			t.Errorf("labRunTime(%v, %d, %v) = %d, %v; want %d, %v", c.first, c.limit, c.left, secs, ok, c.secs, c.ok)
+		}
+	}
+	b, _ := json.Marshal(labExecResult{ExecResult: labguest.ExecResult{ExitCode: -1, Output: labNotRunOutput}, NotRun: true})
+	if s := string(b); !strings.Contains(s, `"not_run":true`) || !strings.Contains(s, `"exit_code":-1`) || !strings.Contains(s, `"timed_out":false`) || strings.Contains(s, `"error"`) {
+		t.Fatalf("a run that waits, as the API answers it: %s", b)
+	}
+	b, _ = json.Marshal(labExecResult{ExecResult: labguest.ExecResult{Output: "ok"}})
+	if strings.Contains(string(b), "not_run") {
+		t.Fatalf("a run that ran says not_run: %s", b)
 	}
 }

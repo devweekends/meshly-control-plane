@@ -24,8 +24,39 @@ import (
 const Port = 10789
 
 // InitPath is where the guest agent sits in a lab disk; the kernel starts it
-// as the machine's first process (init=InitPath).
+// as the machine's first process (init=InitPath), or, in a machine that
+// boots its own systemd, systemd starts it as a service (SystemdUnit).
 const InitPath = "/usr/local/bin/labguest"
+
+// ServiceArg runs the guest agent as a service of the machine's own init
+// instead of as its init.
+const ServiceArg = "service"
+
+// UnitName is the guest agent's systemd service.
+const UnitName = "labguest.service"
+
+// SystemdUnit is the guest agent's service in a machine that boots systemd
+// (a vm: true machine, as in Edorax's own lab VM). It starts early and waits
+// for nothing, mounts included, so a broken /etc/fstab (a storage lab plants
+// one on purpose) can't cut the lab off from its checks and terminals.
+// Isolating another target (emergency, rescue) leaves it running, and a
+// restart of it stops only its own process: the learner's terminals and
+// what they started go on.
+const SystemdUnit = `[Unit]
+Description=Lab guest agent: the lab platform's checks and terminals
+DefaultDependencies=no
+IgnoreOnIsolate=yes
+
+[Service]
+ExecStart=` + InitPath + ` ` + ServiceArg + `
+Restart=always
+RestartSec=200ms
+KillMode=process
+TasksMax=infinity
+
+[Install]
+WantedBy=sysinit.target
+`
 
 // The requests a connection can carry.
 const (

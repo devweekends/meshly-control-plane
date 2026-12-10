@@ -15,6 +15,8 @@ import (
 // (this same program with "serve") as its child and reaps every orphan, as
 // Docker's --init (tini) does for Edorax's lab containers today. There is no
 // systemd: a lab's setup starts the services it needs, as in a container.
+// (A vm: true machine boots its own systemd instead, with the agent as one
+// of its services: SystemdUnit, PrepareService.)
 func RunInit() {
 	log.SetPrefix("labguest init: ")
 	mounts := []struct{ src, dst, fstype, data string }{
@@ -36,30 +38,14 @@ func RunInit() {
 		}
 	}
 	os.MkdirAll("/run/lock", 0o1777)
-	// The machine's name, and in a lab with more machines their addresses:
-	// labs.hostname=NAME and labs.hosts=NAME@IP,NAME@IP on the kernel's
-	// command line (the kernel's ip= gives this machine its own address).
-	args := kernelArgs()
-	name := args["labs.hostname"]
-	if name == "" {
-		if b, err := os.ReadFile("/etc/hostname"); err == nil {
-			name = strings.TrimSpace(string(b))
+	// The links a container's /dev has (Docker makes them) and devtmpfs
+	// doesn't: bash's <(...) needs /dev/fd, and Edorax's checks use it.
+	for link, target := range devLinks {
+		if _, err := os.Lstat(link); err != nil {
+			os.Symlink(target, link)
 		}
 	}
-	if name != "" {
-		unix.Sethostname([]byte(name))
-		os.WriteFile("/etc/hostname", []byte(name+"\n"), 0o644)
-	}
-	hosts := "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
-	if args["labs.hosts"] == "" && name != "" {
-		hosts += "127.0.1.1 " + name + "\n"
-	}
-	for _, h := range strings.Split(args["labs.hosts"], ",") {
-		if n, ip, ok := strings.Cut(h, "@"); ok && n != "" && ip != "" {
-			hosts += ip + " " + n + "\n"
-		}
-	}
-	os.WriteFile("/etc/hosts", []byte(hosts), 0o644)
+	applyNames(kernelArgs())
 	if err := loopbackUp(); err != nil {
 		log.Printf("loopback: %v", err)
 	}
@@ -95,6 +81,60 @@ func RunInit() {
 		time.Sleep(200 * time.Millisecond)
 		start()
 	}
+}
+
+// devLinks are /dev's standard links to the process's own file descriptors.
+var devLinks = map[string]string{
+	"/dev/fd":     "/proc/self/fd",
+	"/dev/stdin":  "/proc/self/fd/0",
+	"/dev/stdout": "/proc/self/fd/1",
+	"/dev/stderr": "/proc/self/fd/2",
+}
+
+// PrepareService readies a guest agent that runs as a service of the
+// machine's own init (ServiceArg: systemd, which mounts, names the machine
+// and brings loopback up itself). Only names the kernel's command line gives
+// are applied: on a template's first boot, and in a lab with more machines.
+// Any other boot leaves the machine's names as its owner, the learner, left
+// them, as on a real server.
+func PrepareService() {
+	log.SetPrefix("labguest: ")
+	if args := kernelArgs(); args["labs.hostname"] != "" {
+		applyNames(args)
+	}
+}
+
+// applyNames names the machine, and in a lab with more machines gives it the
+// others' addresses: labs.hostname=NAME and labs.hosts=NAME@IP,NAME@IP on
+// the kernel's command line (the kernel's ip= gives this machine its own
+// address). Without labs.hostname, the name is the one in /etc/hostname.
+func applyNames(args map[string]string) {
+	name := args["labs.hostname"]
+	if name == "" {
+		if b, err := os.ReadFile("/etc/hostname"); err == nil {
+			name = strings.TrimSpace(string(b))
+		}
+	}
+	if name != "" {
+		unix.Sethostname([]byte(name))
+		os.WriteFile("/etc/hostname", []byte(name+"\n"), 0o644)
+	}
+	os.WriteFile("/etc/hosts", []byte(hostsFile(name, args["labs.hosts"])), 0o644)
+}
+
+// hostsFile is /etc/hosts for a machine named name, with the others in hosts
+// (NAME@IP,NAME@IP).
+func hostsFile(name, hosts string) string {
+	out := "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
+	if hosts == "" && name != "" {
+		out += "127.0.1.1 " + name + "\n"
+	}
+	for _, h := range strings.Split(hosts, ",") {
+		if n, ip, ok := strings.Cut(h, "@"); ok && n != "" && ip != "" {
+			out += ip + " " + n + "\n"
+		}
+	}
+	return out
 }
 
 // kernelArgs reads the kernel's command line as key=value pairs.
