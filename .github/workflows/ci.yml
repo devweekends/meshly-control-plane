@@ -113,7 +113,7 @@ jobs:
   # Only for pushes, and only once the jobs above pass, so a bundle always
   # comes from a tested commit. The server looks for it by this job's
   # artifact name, "meshly-release".
-  # The x86-64 lab kernel for the lab tools (AIDocs D97): Firecracker's guest
+  # The x86-64 lab kernel for the lab tools: Firecracker's guest
   # config at the release the tools ship, plus scripts/labs-kernel/labs.config.
   # A build takes minutes, so it is kept in the cache until the scripts change.
   labs-kernel:
