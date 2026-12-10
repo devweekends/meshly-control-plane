@@ -1,0 +1,516 @@
+openapi: 3.1.0
+info:
+  title: Community Cloud Labs API
+  version: 0.1.0-draft
+  summary: Start lab machines for learners, run checks in them, and open terminals to them.
+  description: |
+    DRAFT for discussion. Built on the feat/labs branch (internal/cp/labs.go,
+    internal/agent/labs.go). Not yet: baking images ahead (POST /images
+    answers 501; a lab's first session makes its template). A learning
+    platform (first Edorax) keeps its lab content, step logic and progress.
+    Community Cloud runs the machines: each lab machine is a microVM on a
+    machine with the labs role that reports KVM. A session's machines share a
+    private network of their own (10.66.0.N, each reachable by its name) with
+    no way out. A machine with vm true boots its own systemd, as Edorax's lab
+    VM does: the image edorax-labvm is replaced by an Ubuntu image with
+    systemd, LVM, Docker's engine (with compose and buildx) and the tools
+    Edorax's systemd, storage and Docker labs use, since every lab machine is
+    a VM already, and Docker gets the container images the lab machine was
+    told to preload before the setup. Images written Docker-style
+    (ubuntu:24.04) come from Docker Hub.
+
+    Service keys: the platform admin makes one per learning platform with
+    POST /v1/lab-keys (admin token; name, optional org_id and origins, the
+    websites whose pages may open terminals, and payer, the email of the
+    account billed for its sessions on community machines), lists them with
+    GET and revokes one with DELETE /v1/lab-keys/{prefix}.
+
+    Where sessions run: an organization's sessions go to its own lab servers
+    first, then to community machines whose owners share them with labs (the
+    desktop app's Edorax labs, meshly labs on); never to another
+    organization's. A community machine's owner earns 1 credit a minute per
+    256 MB a ready session holds; the key's payer pays that, or nobody when
+    the key has no payer. The owner is root on their machine and could read a
+    session or change what its checks return, so labs whose results must be
+    trusted (graded or certified) need machines the platform trusts; there is
+    no way yet to ask for that (open question).
+
+    Who calls what:
+    - The platform's server calls every endpoint here with its organization's
+      service key. The key never goes to a browser or a desktop app.
+    - The learner's browser only opens the terminal WebSocket, with a
+      single-use ticket the platform's server asked for.
+
+    A session is one learner's copy of one lab: up to five machines, a time
+    limit, and an idle limit. If the learner already has a live session of the
+    same lab, creating one answers that session (200) instead of a new one
+    (201).
+
+    Errors: the body is {"error": "message", "code": "..."}, as in the
+    dashboard API (openapi.yaml), plus the machine-readable code and, for
+    invalid requests, the field. 429 and 503 carry Retry-After.
+servers:
+  - url: https://meshly.vendorzone.tech/labs/v1
+security:
+  - serviceKey: []
+tags:
+  - name: sessions
+  - name: images
+  - name: terminal
+paths:
+  /sessions:
+    post:
+      tags: [sessions]
+      operationId: createSession
+      summary: Start a lab session for a learner
+      description: |
+        Answers at once with the session in state "starting"; poll GET
+        /sessions/{id} until it is "ready" (or "failed"). Machines that are
+        not main run their setup first, in array order, then the main
+        machine's setup runs.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SessionRequest" }
+      responses:
+        "200":
+          description: The learner's live session of this lab, unchanged
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "201":
+          description: A new session, starting
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/NoCapacity" }
+  /sessions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      tags: [sessions]
+      operationId: getSession
+      summary: A session's state, start progress and machines
+      responses:
+        "200":
+          description: The session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [sessions]
+      operationId: deleteSession
+      summary: End a session and throw its machines away
+      description: Runs each machine's shutdown script first (at most 10 seconds). Deleting an ended session is not an error.
+      responses:
+        "204": { description: Ended }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /sessions/{id}/exec:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [sessions]
+      operationId: execInSession
+      summary: Run scripts in the session's machines (checks, mistakes)
+      description: |
+        Each script runs with bash, as its user (root by default), with no
+        standard input, and its standard output and error are returned
+        together. Runs go one at a time, in array order. The whole call
+        answers within 25 seconds. Its first run always starts, with at most
+        those 25 seconds; a later run starts only while its whole
+        timeout_seconds is still left, so a slow run never leaves the next one
+        a second. A run that can't start, and every run after it, comes back
+        with not_run set: send those again, in order, in a new call. Counts as
+        activity for the idle limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecRequest" }
+      responses:
+        "200":
+          description: One result per run, in the same order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/NotReady" }
+        "410": { $ref: "#/components/responses/Gone" }
+  /sessions/{id}/terminals:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [terminal]
+      operationId: createTerminal
+      summary: A single-use address for one terminal to one machine
+      description: |
+        The address carries a ticket that works once, within 60 seconds, for
+        this session and machine only. The browser opens it directly; the
+        WebSocket's Origin must be one of the organization's allowed origins.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TerminalRequest" }
+      responses:
+        "200":
+          description: The address to open
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Terminal" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/NotReady" }
+        "410": { $ref: "#/components/responses/Gone" }
+  /sessions/{id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [sessions]
+      operationId: stopSession
+      summary: Stop the machines and keep their disks (runs shutdown scripts)
+      responses:
+        "200":
+          description: The session, now "stopped"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "410": { $ref: "#/components/responses/Gone" }
+  /sessions/{id}/start:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [sessions]
+      operationId: startSession
+      summary: Start a stopped session again (runs boot scripts)
+      responses:
+        "200":
+          description: The session, "starting" again
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "410": { $ref: "#/components/responses/Gone" }
+        "503": { $ref: "#/components/responses/NoCapacity" }
+  /sessions/{id}/reset:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [sessions]
+      operationId: resetSession
+      summary: Fresh machines for the same session (setup runs again)
+      responses:
+        "200":
+          description: The session, "starting" again
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "410": { $ref: "#/components/responses/Gone" }
+        "503": { $ref: "#/components/responses/NoCapacity" }
+  /images:
+    post:
+      tags: [images]
+      operationId: bakeImage
+      summary: Bake a lab image ahead of time (when a lab is published)
+      description: |
+        Turns a base image, packages and a build script into the disk lab
+        machines start from, once, for each CPU type lab machines have.
+        Optional: a session whose image is not baked yet bakes it first,
+        which makes its first start slow. The same content always answers
+        the same image.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImageRequest" }
+      responses:
+        "200":
+          description: The image, building or ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Image" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /images/{id}:
+    get:
+      tags: [images]
+      operationId: getImage
+      summary: An image's state
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: "^img_[a-z0-9]{24}$" }
+      responses:
+        "200":
+          description: The image
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Image" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /terminal:
+    get:
+      tags: [terminal]
+      operationId: openTerminal
+      summary: The terminal WebSocket (opened by the learner's browser)
+      description: |
+        A WebSocket upgrade, authorized by the ticket alone. Every message is
+        binary: one type byte, then the payload. These are the same frames as
+        the dashboard's VPS terminal (proto.TermData, TermResize, TermExit):
+        - 0 data: UTF-8 bytes typed (browser to machine) or printed (machine to browser)
+        - 1 resize: browser to machine, JSON {"cols": N, "rows": N}
+        - 3 exit: machine to browser, JSON {"code": N}; the shell ended and the socket closes
+        The server pings every 25 seconds. Typing counts as activity for the
+        idle limit.
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "101": { description: Switching to the WebSocket protocol }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "410": { $ref: "#/components/responses/Gone" }
+components:
+  securitySchemes:
+    serviceKey:
+      type: http
+      scheme: bearer
+      description: An organization's service key (cck_…), from the platform's server only. Stored hashed; revocable by the organization's admin.
+  parameters:
+    SessionId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^lab_[a-z0-9]{24}$" }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: The same key with the same body within 24 hours answers the same result; with a different body, 409.
+      schema: { type: string, minLength: 8, maxLength: 128 }
+  schemas:
+    SessionRequest:
+      type: object
+      required: [lab, learner, machines]
+      additionalProperties: false
+      properties:
+        lab: { $ref: "#/components/schemas/LabRef" }
+        learner:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The platform's own id for the learner. Opaque; never a name or an email.
+        machines:
+          type: array
+          minItems: 1
+          maxItems: 5
+          description: Exactly one machine has main true. Names are unique.
+          items: { $ref: "#/components/schemas/Machine" }
+        network:
+          type: string
+          enum: [none, private]
+          description: Default none for one machine, private for more. A private network joins the session's machines by name and nothing else; no machine reaches the internet.
+        time_limit_seconds: { type: integer, minimum: 300, maximum: 14400, default: 3600 }
+        idle_seconds:
+          type: integer
+          minimum: 60
+          maximum: 3600
+          default: 1200
+          description: The session stops after this long without terminal input or exec calls.
+        exclusive:
+          type: boolean
+          default: false
+          description: One lab at a time for this learner. Ends the learner's live sessions of other labs (in this organization) before this one starts, so the room their machines held goes to this one. A live session of the same lab is answered as usual.
+    LabRef:
+      type: object
+      required: [slug]
+      additionalProperties: false
+      properties:
+        slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,79}$" }
+        version: { type: string, maxLength: 128, description: "The platform's version or content hash of the lab; sessions of one version share prepared copies" }
+    Machine:
+      type: object
+      required: [name, image]
+      additionalProperties: false
+      properties:
+        name: { type: string, pattern: "^[a-z][a-z0-9-]{0,62}$", description: Its hostname, also the name other machines reach it by }
+        main: { type: boolean, default: false, description: The machine terminals and runs default to }
+        image: { type: string, maxLength: 512, description: "An OCI image pinned by tag or digest (never latest), or an image id from POST /images" }
+        packages: { type: array, maxItems: 100, items: { type: string, pattern: "^[a-z0-9][a-z0-9+.-]{0,99}$" } }
+        build: { type: string, maxLength: 65536, description: "A bash script run as root once per image, after the packages, with network" }
+        setup: { type: string, maxLength: 65536, description: Run as root once when the machine is first created }
+        boot: { type: string, maxLength: 65536, description: Run as root each time the machine starts }
+        shutdown: { type: string, maxLength: 65536, description: Run as root just before the machine stops }
+        memory_mb: { type: integer, minimum: 128, maximum: 4096, default: 256, description: Above 2048 only with vm true }
+        cpus: { type: number, minimum: 0.5, maximum: 2, multipleOf: 0.5, default: 1 }
+        pids: { type: integer, minimum: 32, maximum: 1024, default: 128 }
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [SYS_CHROOT, NET_BIND_SERVICE, AUDIT_WRITE, NET_ADMIN] }
+        sudo: { type: boolean, default: false, description: setuid programs such as sudo work }
+        vm: { type: boolean, default: false, description: "The machine boots its own systemd and runs its own engines (Docker), as Edorax's lab VM does. Every lab machine is a microVM with its own kernel; this allows more memory, systemd, and the kernel features those engines need" }
+    Session:
+      type: object
+      required: [id, lab, learner, state, machines, created_at, expires_at]
+      properties:
+        id: { type: string, pattern: "^lab_[a-z0-9]{24}$" }
+        lab: { $ref: "#/components/schemas/LabRef" }
+        learner: { type: string }
+        state:
+          type: string
+          enum: [starting, ready, stopped, failed, expired, ended]
+          description: "expired: the time limit passed. ended: deleted"
+        progress: { $ref: "#/components/schemas/Progress" }
+        machines:
+          type: array
+          items:
+            type: object
+            required: [name, main, state]
+            properties:
+              name: { type: string }
+              main: { type: boolean }
+              state: { type: string, enum: [creating, running, stopped, failed] }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        last_active_at: { type: string, format: date-time }
+        error: { type: string, description: Why the session failed, when it did }
+    Progress:
+      type: object
+      required: [step, percent]
+      properties:
+        step:
+          type: string
+          enum: [queued, image, place, boot, setup, ready]
+          description: "queued: waiting for room. image: baking or fetching the image. place: chosen machine preparing. boot: machines starting. setup: setup scripts running"
+        percent: { type: integer, minimum: 0, maximum: 100 }
+        detail: { type: string }
+    ExecRequest:
+      type: object
+      required: [runs]
+      additionalProperties: false
+      properties:
+        runs:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: { $ref: "#/components/schemas/ExecRun" }
+    ExecRun:
+      type: object
+      required: [script]
+      additionalProperties: false
+      properties:
+        machine: { type: string, description: The main machine when left out }
+        script: { type: string, maxLength: 65536 }
+        timeout_seconds: { type: integer, minimum: 1, maximum: 60, default: 12 }
+        user: { type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$", default: root }
+    ExecResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/ExecResult" }
+    ExecResult:
+      type: object
+      required: [exit_code, timed_out, output, duration_ms]
+      properties:
+        exit_code: { type: integer, description: "The script's exit code; -1 when it timed out, could not start or did not run" }
+        timed_out: { type: boolean }
+        output: { type: string, description: "Standard output and error together, at most 4096 bytes (the end is kept)" }
+        duration_ms: { type: integer }
+        not_run: { type: boolean, description: "Set when the call had too little time left to start this run: it did not run. Send it again in a new call" }
+    TerminalRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        machine: { type: string, description: The main machine when left out }
+        cols: { type: integer, minimum: 10, maximum: 500, default: 80 }
+        rows: { type: integer, minimum: 4, maximum: 200, default: 24 }
+    Terminal:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url: { type: string, description: "wss:// address of GET /terminal with the ticket" }
+        expires_at: { type: string, format: date-time }
+    ImageRequest:
+      type: object
+      required: [image]
+      additionalProperties: false
+      properties:
+        image: { type: string, maxLength: 512, description: An OCI image pinned by tag or digest }
+        packages: { type: array, maxItems: 100, items: { type: string, pattern: "^[a-z0-9][a-z0-9+.-]{0,99}$" } }
+        build: { type: string, maxLength: 65536 }
+    Image:
+      type: object
+      required: [id, state]
+      properties:
+        id: { type: string, pattern: "^img_[a-z0-9]{24}$" }
+        state: { type: string, enum: [building, ready, failed] }
+        arches: { type: array, items: { type: string, enum: [amd64, arm64] }, description: CPU types it is ready for }
+        error: { type: string }
+    Error:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string, description: A sentence for people }
+        code:
+          type: string
+          enum: [invalid_request, unauthorized, forbidden, not_found, not_ready, conflict, gone, rate_limited, no_capacity, not_implemented, internal]
+        field: { type: string, description: "The field at fault, for invalid_request, e.g. machines[1].memory_mb" }
+  responses:
+    BadRequest:
+      description: invalid_request
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: unauthorized (no key, or a revoked one)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: forbidden (a used, expired or unknown ticket, or an origin not allowed)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: not_found (no such session for this organization)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotReady:
+      description: not_ready (the session is starting or stopped)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: conflict (the idempotency key was used with a different body)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Gone:
+      description: gone (the session ended, failed or expired)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooManyRequests:
+      description: rate_limited (too many calls or live sessions for the organization)
+      headers:
+        Retry-After: { schema: { type: integer }, description: Seconds }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NoCapacity:
+      description: no_capacity (no lab machine has room now)
+      headers:
+        Retry-After: { schema: { type: integer }, description: Seconds }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

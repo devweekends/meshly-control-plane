@@ -311,6 +311,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/keys", s.admin(s.handleCreateKey))
 	mux.HandleFunc("GET /v1/machines", s.member(s.handleMachines))
 	mux.HandleFunc("DELETE /v1/machines/{id}", s.admin(s.handleRemoveMachine))
+	// The Labs API (labs.go, contracts/labs-api.yaml): a learning platform's
+	// server, with a service key the platform admin makes here.
+	mux.HandleFunc("POST /v1/lab-keys", s.admin(s.handleCreateLabKey))
+	mux.HandleFunc("GET /v1/lab-keys", s.admin(s.handleListLabKeys))
+	mux.HandleFunc("DELETE /v1/lab-keys/{prefix}", s.admin(s.handleRevokeLabKey))
+	mux.HandleFunc("POST /labs/v1/sessions", s.handleLabCreate)
+	mux.HandleFunc("GET /labs/v1/sessions/{id}", s.handleLabGet)
+	mux.HandleFunc("DELETE /labs/v1/sessions/{id}", s.handleLabDelete)
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/exec", s.handleLabExec)
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/terminals", s.handleLabTerminal)
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/stop", s.handleLabPower("stop"))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/start", s.handleLabPower("start"))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/reset", s.handleLabPower("reset"))
+	mux.HandleFunc("POST /labs/v1/images", s.handleLabImages)
+	mux.HandleFunc("GET /labs/v1/images/{id}", s.handleLabImages)
+	mux.HandleFunc("GET /labs/v1/terminal", s.handleLabTerminalSocket)
 	mux.HandleFunc("GET /v1/routes", s.member(s.handleRoutes))
 	mux.HandleFunc("POST /v1/workloads", s.member(s.handleCreateWorkload))
 	mux.HandleFunc("GET /v1/workloads", s.member(s.handleListWorkloads))
@@ -452,6 +468,12 @@ func (s *Server) applySync(machineID string, req *proto.SyncRequest, ip string) 
 		log.Printf("registry: %s is back online", machineID)
 	}
 	changed := moved
+	// Whether the owner shares the machine with labs decides its role (labs.go).
+	if c, err := followLabsShare(tx, machineID, req.Host.LabsShare, now); err != nil {
+		return err
+	} else if c {
+		changed = true
+	}
 	var history []logRecord // stored in VictoriaLogs once this commits
 	machineName := ""
 	for _, rep := range req.Instances {
@@ -579,11 +601,23 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 	if len(req.VPS) > 0 && applyVPS(tx, machineID, req.VPS, now) {
 		changed = true
 	}
+	if len(req.Labs) > 0 {
+		applyLabs(tx, machineID, req.Labs)
+		if err := syncLabLeases(tx, now, machineID); err != nil { // a session ready, stopped or failed: billing follows
+			return err
+		}
+	}
 	if drainedReported(req.VPS) {
 		defer s.kickAssigner() // a planned move can finish (vpsmove.go)
 	}
 	if req.Leaving {
 		if err := markLost(tx, machineID, "lost", now); err != nil {
+			return err
+		}
+		// Its lab sessions stop with it (the agent stops their machines when
+		// paused, and they don't survive a restart): learners start again
+		// elsewhere at once rather than after labOfflineGrace.
+		if err := endMachineLabs(tx, machineID, "its lab machine left (paused or stopped by its owner)", now); err != nil {
 			return err
 		}
 		if err := setStatus(tx, machineID, "offline", now); err != nil {
