@@ -35,6 +35,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -92,6 +93,16 @@ type Config struct {
 	ACMEEmail         string        // optional contact for the ACME account
 	DomainsResolver   string        // a DNS server (host:port) for the checks; empty = the system's
 	DomainsCheckEvery time.Duration // how often claims that are due are checked; 0 = a minute
+	// VPSLinkURL is the shape of a shared VPS port's link (links.go, decision
+	// 0036), with {port} and {name} in its host, e.g.
+	// https://{port}-{name}.meshlycloud.com/; empty = no links.
+	VPSLinkURL string
+	// ClientIPHeader names the header the proxy in front of this control
+	// plane sets to a visitor's address (nginx: X-Real-IP $remote_addr, its
+	// real_ip taken from Cloudflare's), replacing any a visitor sent. Only
+	// then can a VPS link be limited to some addresses (decision 0042);
+	// empty: off.
+	ClientIPHeader string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration
@@ -143,6 +154,10 @@ type Server struct {
 	lookupTXT func(ctx context.Context, name string) ([]string, error)
 	lookupIP  func(ctx context.Context, host string) ([]net.IP, error)
 	dom       *customDomains // serving custom domains (domains_serve.go)
+	// links is the shape of VPS links and linkProxy carries their visits
+	// (links.go); nil: no links.
+	links     *linkPattern
+	linkProxy *httputil.ReverseProxy
 	// stopping is closed when the control plane starts to stop (shutdown.go):
 	// loops start no new round, and held agent syncs are answered at once.
 	stopping chan struct{}
@@ -249,6 +264,9 @@ func New(cfg Config) (*Server, error) {
 		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },
 		copies:      copies}
 	s.setupDomains()
+	if err := s.setupLinks(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -316,6 +334,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/workloads/{name}", s.member(s.handleDeleteWorkload))
 	mux.HandleFunc("POST /v1/users/admin", s.admin(s.handleMakeAdmin))
 	s.webRoutes(mux)
+	if s.links != nil {
+		return s.linkRouter(mux) // VPS links by their host (links.go)
+	}
 	return mux
 }
 
@@ -798,6 +819,8 @@ func (s *Server) prepareWorkload(spec workloadSpec, commits map[string]string) (
 	switch {
 	case !nameRe.MatchString(req.Name):
 		return none, 400, errors.New("name must be lowercase letters, digits and dashes (it becomes the app's address)")
+	case s.links != nil && linkLikeName.MatchString(req.Name):
+		return none, 400, errors.New("a name like 8000-box is kept for VPS links: start it with a letter")
 	case src == nil && req.Image == "":
 		return none, 400, errors.New("image is required")
 	case src == nil && !imageRe.MatchString(req.Image):

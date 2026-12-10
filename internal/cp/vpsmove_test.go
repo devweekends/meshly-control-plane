@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,66 @@ func TestVPSPlannedMoveCalledOff(t *testing.T) {
 	g.s.assignOnce()
 	if v := g.view(); v.Machine != "laptop-2" || v.Copies.MovingTo != "" {
 		t.Fatalf("offline while moving: %+v", v)
+	}
+}
+
+// A machine's owner moves its VPSs away before switching it off (decision
+// 0041): each becomes a planned move to a machine with room, after a warning
+// its programs read in their metadata; the VPS's owner can start it at once;
+// when the warning time is up, its machine drains it.
+func TestVPSWarnedMove(t *testing.T) {
+	g := newStayRig(t)
+	a := g.machine("laptop-1")
+	g.create()
+	g.running(a, 1)
+	g.copy(a, 1)
+	g.machine("laptop-2")
+	dave := newDesktop(t, g.base)
+	signup(t, dave, "dave@example.com", roleProvider, "")
+	if code := dave.do("POST", "/api/v1/machines/"+a.id+"/move-vps", nil, nil); code != 404 {
+		t.Fatalf("someone else's machine: %d", code)
+	}
+	var out struct {
+		VPS []moveResult `json:"vps"`
+	}
+	if code := g.bob.do("POST", "/api/v1/machines/"+a.id+"/move-vps", nil, &out); code != 200 || len(out.VPS) != 1 ||
+		out.VPS[0].To != "laptop-2" || out.VPS[0].At < nowMS()+moveWarning.Milliseconds()-5000 {
+		t.Fatalf("move away: %d %+v", code, out)
+	}
+	at := out.VPS[0].At
+	sp, _ := vpsSpecOf(g.running(a, 1), "box")
+	var meta vpsMetadata
+	json.Unmarshal(sp.Metadata, &meta)
+	if sp.Drain || meta.Maintenance == nil || meta.Maintenance.Kind != "planned_move" ||
+		meta.Maintenance.At != time.UnixMilli(at).UTC().Format(time.RFC3339) {
+		t.Fatalf("before its time: drain %v, metadata %s", sp.Drain, sp.Metadata)
+	}
+	if c := g.view().Copies; c.MovingTo != "laptop-2" || c.MoveStartsAt != at {
+		t.Fatalf("its page: %+v", c)
+	}
+	if g.events("asked by the owner of laptop-1") != 1 || g.events("bob@example.com") != 0 {
+		t.Fatal("its activity should say the machine's owner asked, not who they are")
+	}
+	out.VPS = nil
+	if g.bob.do("POST", "/api/v1/machines/"+a.id+"/move-vps", nil, &out); len(out.VPS) != 1 || out.VPS[0].Why != "it is moving already" {
+		t.Fatalf("asked twice: %+v", out)
+	}
+	// Its owner starts it now.
+	if code := g.carol.do("POST", "/api/v1/vps/box/move", nil, nil); code != 200 {
+		t.Fatalf("move now: %d", code)
+	}
+	if sp, _ := vpsSpecOf(g.running(a, 1), "box"); !sp.Drain {
+		t.Fatalf("not drained when its owner said now: %+v", sp)
+	}
+	// Called off, asked again, and this time its time comes.
+	g.carol.do("DELETE", "/api/v1/vps/box/move", nil, nil)
+	g.bob.do("POST", "/api/v1/machines/"+a.id+"/move-vps", nil, nil)
+	if sp, _ := vpsSpecOf(g.running(a, 1), "box"); sp.Drain {
+		t.Fatal("drained before its time")
+	}
+	g.s.db.Exec(`UPDATE vps SET move_at = ? WHERE id = ?`, nowMS()-1000, g.id)
+	g.s.finishMoves(nowMS())
+	if sp, _ := vpsSpecOf(g.running(a, 1), "box"); !sp.Drain {
+		t.Fatalf("not drained when its time came: %+v", sp)
 	}
 }

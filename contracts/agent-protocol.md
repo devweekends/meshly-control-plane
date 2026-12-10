@@ -77,12 +77,30 @@ Request (`SyncRequest`):
   `vps_set_aside` (the agent checks whose a VPS disk it finds is and sets an
   older placement's aside, [decision 0023](../docs/decisions/0023-vps-stays-put-newest-disk-wins.md):
   only then may a VPS come back to a machine that keeps an older disk of it),
+  `vps_systemd` (Podman on cgroup v2: a VPS whose disk has systemd starts with
+  it first, [decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)),
+  `vps_can` (what the agent can do for a VPS: `rescue`, `setup`, `metadata`,
+  [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md),
+  `snapshot`, [decision 0039](../docs/decisions/0039-vps-snapshots.md),
+  and `grow`, [decision 0038](../docs/decisions/0038-vps-resize.md); an
+  agent that predates one doesn't list it, and ignores it),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
   answer's `vps` and `vps_remove`, state one of creating, running, stopped,
   failed, removed (removed: listed in `vps_remove` and gone, disk included).
   `drained`, `drained_seq`: see `drain` in the answer's `vps`.
+  `boot` (`systemd` or `basic`, while it has a container), `failed_units`
+  (systemd's failed services since it last started), `note` (why it boots
+  basic, such as systemd failing to install) and `doing` (`installing
+  systemd`, while it does: it is reported creating meanwhile), [decision
+  0035](../docs/decisions/0035-vps-boots-like-a-server.md).
+  `listening`: `[{port, loopback?}]`, the TCP ports programs in a running VPS
+  listen on, read from its network namespace (`loopback`: on localhost
+  only), [decision 0036](../docs/decisions/0036-vps-links-and-domains.md).
+  `setup` (`waiting`, `running`, `done` or `failed`; absent while not known)
+  and `setup_exit`: how its setup script went, [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md);
+  `boot` is `rescue` in rescue mode.
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -90,7 +108,7 @@ Request (`SyncRequest`):
 - `runtime_error`: set after 3 failed checks of Podman (about 9 s): the machine
   becomes unhealthy and its apps move.
 - `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
-- `samples[]`: metrics every 5 s: device, the platform's share (`*`), each container.
+- `samples[]`: metrics every 5 s: device, the platform's share (`*`), each app container (by instance id) and each running VPS (by VPS id).
   A copy that serves a tunnel adds `traffic` when visitors asked it anything since
   the last reading: `{requests, errors, client_errors, ms_sum, timed, buckets}`,
   where `errors` are 5xx answers plus connections the app refused, `ms_sum` adds up
@@ -146,7 +164,27 @@ Answer (`SyncResponse`), always the full desired state:
   its owner moves it to another machine. The agent stops it and keeps it
   stopped, closes its disk, sends one last copy (starting the hub's write log
   over if the disk had one), and reports it `drained` with that copy's number
-  as `drained_seq`; the control plane then moves it.
+  as `drained_seq`; the control plane then moves it. `startup`
+  ([decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)): a
+  command its owner wants kept running, put in place inside it after each start
+  and whenever it changes. `systemd` goes up each time its owner asks to turn
+  systemd on: the agent stops it, installs systemd into its disk and makes its
+  container again with systemd first, once per increase (as for `restart`, not
+  one asked before the agent started). [Decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md):
+  `rescue`, start it with none of its own programs (its container is made
+  again whenever this differs from its `fyp.vpsboot` label); `setup`, a
+  script run once per change before the startup command; `metadata`, JSON
+  the agent writes to `<state>/vps/<id>/meta/metadata.json`, which the
+  container mounts read-only at `/run/meshly`. A planned move with a warning
+  ([decision 0041](../docs/decisions/0041-vps-moved-away-before-switch-off.md))
+  shows in `metadata` as `maintenance` first; `drain` comes when it starts. A change of `cpu_milli` or
+  `mem_mb` ([decision 0038](../docs/decisions/0038-vps-resize.md)) is
+  applied to the running container in place (`podman update`); a bigger
+  `disk_mb` grows its disk while it runs, through the device it is mounted
+  from (`vps_can` lists `grow`). `copy_now`
+  ([decision 0039](../docs/decisions/0039-vps-snapshots.md)), while a
+  snapshot waits: the agent sends a copy at once, once per increase, and
+  its copy record (and an unchanged one) carries `now`, the request it answers.
 - `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
   older disk of it set aside). Each stays listed until the agent reports it
   removed. A VPS listed in `vps` is never in it; an agent ignores one that is.
@@ -241,15 +279,30 @@ never serves a stale copy.
 
 A VPS ([decision 0020](../docs/decisions/0020-vps-first-version.md)) is a
 Podman system container `fyp-vps-<id>`, labelled `fyp.vps=<id>`,
-`fyp.vpsmachine=<machine>` and `fyp.vpsgen=<generation>`, and never
-`fyp.machine`: the app reconciler, the owner guard and leaving (which remove
-app containers) never see it. It is made with the same limits as apps (CPU,
-memory equal to swap, `--cpu-shares 2`, `--oom-score-adj 1000`,
-`no-new-privileges`), 4096 processes, a network of its own
-(`fyp-vpsnet-<id>`, `isolate=true`) and, where the host allows,
-`--userns=auto:size=65536` (root inside is nobody outside) and `--init`. When
-the runtime refuses one of those two, the agent drops it from then on and logs
-why.
+`fyp.vpsmachine=<machine>`, `fyp.vpsgen=<generation>` and `fyp.vpsboot`
+(`systemd` or `basic`), and never `fyp.machine`: the app reconciler, the owner
+guard and leaving (which remove app containers) never see it. It is made with
+the same limits as apps (CPU, memory equal to swap, `--cpu-shares 2`,
+`--oom-score-adj 1000`) but without `no-new-privileges` (sudo needs setuid),
+4096 processes, a network of its own (`fyp-vpsnet-<id>`, `isolate=true`) and,
+where the host allows, `--userns=auto:size=65536` (root inside is nobody
+outside). When the runtime refuses that, the agent drops it from then on and
+logs why.
+
+How it boots ([decision 0035](../docs/decisions/0035-vps-boots-like-a-server.md)):
+with systemd first (`--systemd=always`, the disk's
+`/usr/lib/systemd/systemd` as its command, `/tmp` a tmpfs of a quarter of its
+memory, the disk's `/var/log/journal` bound in, and a boot id of its own from
+`<state>/vps/<id>/boot_id`, new at each start) when its disk has systemd and
+the machine reports `vps_systemd`; otherwise basic, under `--init`, with
+Meshly's init (rc.local, `/etc/meshly/boot.d`, cron, the startup command). A
+new disk gets systemd right after it is filled (`apt-get install
+--no-install-recommends systemd systemd-sysv dbus libpam-systemd cron` in a
+one-off container `fyp-vpsprep-<id>` on it); when that fails it boots basic.
+After each start the agent puts the startup command in place with `podman
+exec` (`/etc/meshly/startup.sh`, run by `meshly-startup.service` or by
+`/etc/meshly/run-startup`). It stops a VPS within 30 s; a reboot is a stop and
+a start.
 
 Its disk ([decision 0021](../docs/decisions/0021-vps-copies.md)) is an ext4
 image of `disk_mb` (`<store>/<id>/disk.img`), mounted at
@@ -371,9 +424,10 @@ yamux pings every 20 s and gives a stuck write 30 s (its 10 s default would end
 the session during a home uplink's burst).
 
 The control plane opens a stream per session. It sends one JSON line
-`{"op": "pty"|"ssh", "vps": ID, "cols"?, "rows"?, "who"?}`; the agent answers
-one line, `{"ok": true}` or `{"ok": false, "error": …}` (it doesn't keep that
-VPS, the owner paused, or it isn't running), within 20 s. Then:
+`{"op": "pty"|"ssh"|"port", "vps": ID, "cols"?, "rows"?, "who"?, "port"?}`;
+the agent answers one line, `{"ok": true}` or `{"ok": false, "error": …}` (it
+doesn't keep that VPS, the owner paused, or it isn't running), within 20 s.
+An agent that predates an op answers `unknown session kind <op>`. Then:
 
 - `pty`: terminal frames, each a 4-byte big-endian length (type byte
   included), a type byte and the payload: 0 data, 1 resize `{"cols","rows"}`,
@@ -385,7 +439,17 @@ VPS, the owner paused, or it isn't running), within 20 s. Then:
   that keeps the VPS has the same key), and lets in the keys the desired state lists for it, read again
   at each login. Sessions: a shell or command (with or without a terminal),
   `env` LANG and LC_* only, and the sftp subsystem when the VPS has
-  sftp-server. No port forwarding.
+  sftp-server. `direct-tcpip` channels (`ssh -L`) only to the VPS's own
+  loopback (`localhost`, 127.0.0.0/8, `::1`), connected as for `port`;
+  anything else is refused (`administratively prohibited`). No remote
+  forwarding (`-R`).
+- `port` ([decision 0036](../docs/decisions/0036-vps-links-and-domains.md)):
+  a TCP connection to `port` on the VPS's own loopback, made from inside its
+  network namespace (127.0.0.1, then ::1), for a visitor of one of its
+  links. The agent answers `{"ok": true}` only once connected, then copies
+  bytes both ways until either side ends. A refusal's error is fixed words
+  (`nothing answers on port N inside NAME`), never an address. Never
+  connects anywhere on the machine itself.
 
 Every session is `podman exec` into the container, marked with
 `MESHLY_SESSION`. Its program runs under a wrapper that writes its exit code

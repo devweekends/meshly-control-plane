@@ -8,6 +8,8 @@
 //     as opposed to the WSL virtual machine the agent runs in
 package proto
 
+import "encoding/json"
+
 // Mode is still sent to agents: agents built before Meshly became the only
 // product turn the owner's protection on only when they see it.
 const ModeMeshly = "meshly"
@@ -173,7 +175,24 @@ type HostReport struct {
 	// the machine the labs role: it runs lab sessions and nothing else, and
 	// its owner earns credits for them as for apps.
 	LabsShare bool `json:"labs_share,omitempty"`
+	// VPSSystemd (decision 0035): this machine can start a VPS with systemd
+	// as its first program (Podman on cgroup v2). Elsewhere a VPS whose disk
+	// has systemd still starts, with Meshly's own init instead.
+	VPSSystemd bool `json:"vps_systemd,omitempty"`
+	// VPSCan lists what this agent can do for a VPS beyond the first
+	// version: VPSCanRescue, VPSCanSetup, VPSCanMetadata (decision 0037).
+	// An agent that predates a feature doesn't list it, and ignores it.
+	VPSCan []string `json:"vps_can,omitempty"`
 }
+
+// What an agent can do for a VPS (HostReport.VPSCan).
+const (
+	VPSCanRescue   = "rescue"   // Spec.Rescue
+	VPSCanSetup    = "setup"    // Spec.Setup
+	VPSCanMetadata = "metadata" // Spec.Metadata, as /run/meshly/metadata.json
+	VPSCanSnapshot = "snapshot" // Spec.CopyNow and VPSCopy.Now (decision 0039)
+	VPSCanGrow     = "grow"     // a bigger Spec.DiskMB grows its disk while it runs (decision 0038)
+)
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
 // Meshly's containers together, anything else one instance.
@@ -306,7 +325,47 @@ type VPSSpec struct {
 	// and reports it drained; the control plane then moves it, and nothing
 	// is lost. It isn't started again while Drain is set.
 	Drain bool `json:"drain,omitempty"`
+	// Startup (decision 0035) is a command its owner wants kept running:
+	// started when the VPS starts, started again whenever it stops. The
+	// machine writes it into the disk as /etc/meshly/startup.sh, run by the
+	// meshly-startup service (systemd) or by Meshly's own init (basic).
+	Startup string `json:"startup,omitempty"`
+	// Systemd goes up each time its owner asks to turn systemd on for a disk
+	// that has none: the machine installs it once per increase, then starts
+	// the VPS with systemd as its first program.
+	Systemd int64 `json:"systemd,omitempty"`
+	// Rescue (decision 0037): its owner starts it in rescue mode. None of its
+	// own programs start (no systemd, rc.local, cron, setup script or startup
+	// command), so a VPS that a change broke can be reached and fixed. Its
+	// container is made again when this changes.
+	Rescue bool `json:"rescue,omitempty"`
+	// Setup is a script its owner wants run once, as root: the first time
+	// the VPS starts after it was set or changed, before its startup command.
+	// The machine writes it into the disk as /etc/meshly/setup.sh.
+	Setup string `json:"setup,omitempty"`
+	// Metadata is what the VPS can read about itself, as
+	// /run/meshly/metadata.json (read-only; made by the control plane).
+	Metadata json.RawMessage `json:"metadata,omitempty"`
+	// CopyNow (decision 0039) is set while a snapshot waits for a copy: the
+	// machine sends one at once, not at its usual time, once per increase,
+	// and says which request it answers (VPSCopy.Now).
+	CopyNow int64 `json:"copy_now,omitempty"`
 }
+
+// How a VPS's container is started (decision 0035), in its report.
+const (
+	BootSystemd = "systemd" // systemd is its first program: enabled services start by themselves
+	BootBasic   = "basic"   // Meshly's own small init: rc.local, cron and the startup command
+	BootRescue  = "rescue"  // nothing of its own starts (decision 0037)
+)
+
+// The state of a VPS's setup script (VPSReport.Setup, decision 0037).
+const (
+	SetupWaiting = "waiting" // set, not run yet: at its next start
+	SetupRunning = "running"
+	SetupDone    = "done"   // finished with exit code 0
+	SetupFailed  = "failed" // finished with another code (VPSReport.SetupExit)
+)
 
 // Disk modes a VPS report gives (decision 0022).
 const (
@@ -345,6 +404,10 @@ type VPSCopy struct {
 	// clean stop, or there is no log). The hub forgets any record past it.
 	// Such a copy is never sent as Unchanged.
 	LogReset bool `json:"log_reset,omitempty"`
+	// Now is the Spec.CopyNow this copy answers (decision 0039): its photo
+	// was taken after the request, so a snapshot waiting for it can hold it.
+	// Unchanged copies carry it too: the newest copy still matches the disk.
+	Now int64 `json:"now,omitempty"`
 }
 
 // VPSLogPath is where an agent sends a batch of its write log (POST, with
@@ -424,7 +487,27 @@ type VPSReport struct {
 	// DrainedSeq holds everything it saved.
 	Drained    bool  `json:"drained,omitempty"`
 	DrainedSeq int64 `json:"drained_seq,omitempty"`
+	// Boot (decision 0035) is how its container was started: BootSystemd or
+	// BootBasic. FailedUnits are the systemd services that failed since it
+	// last started. Note says why it runs basic when it might not, such as
+	// systemd failing to install; it doesn't stop the VPS.
+	Boot        string   `json:"boot,omitempty"`
+	FailedUnits []string `json:"failed_units,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	// Doing is what its machine is doing to it right now, for its page:
+	// DoingSystemd while systemd is installed (it is stopped meanwhile).
+	Doing string `json:"doing,omitempty"`
+	// Listening are the TCP ports programs in it listen on, while it runs
+	// (decision 0036): what its owner may give a link.
+	Listening []ListenPort `json:"listening,omitempty"`
+	// Setup is the state of its setup script (Setup*: "" with none, or not
+	// known yet), and SetupExit the code it finished with (decision 0037).
+	Setup     string `json:"setup,omitempty"`
+	SetupExit int    `json:"setup_exit,omitempty"`
 }
+
+// DoingSystemd: its machine is installing systemd into its disk (decision 0035).
+const DoingSystemd = "installing systemd"
 
 // The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the
 // control plane opens one stream per terminal or SSH session. A stream starts
@@ -439,6 +522,9 @@ const (
 	// (internal/labguest), carried byte for byte: the control plane speaks
 	// the guest's protocol (exec, pty) through it.
 	TunnelLab = "lab"
+	// TunnelPort is a TCP connection to Port inside the VPS, on its own
+	// loopback (decision 0036): a visitor of one of its links.
+	TunnelPort = "port"
 )
 
 type TunnelOpen struct {
@@ -450,6 +536,7 @@ type TunnelOpen struct {
 	// Lab and Machine name a lab session and one of its machines (op "lab").
 	Lab     string `json:"lab,omitempty"`
 	Machine string `json:"machine,omitempty"`
+	Port    int    `json:"port,omitempty"`
 }
 
 type TunnelReply struct {

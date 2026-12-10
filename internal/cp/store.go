@@ -203,8 +203,15 @@ CREATE TABLE IF NOT EXISTS domains(
   cert_until BIGINT NOT NULL DEFAULT 0, cert_error TEXT NOT NULL DEFAULT '', cert_tried_at BIGINT NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS domains_verified_host ON domains(host) WHERE status = 'verified';
-CREATE UNIQUE INDEX IF NOT EXISTS domains_claim ON domains(host, workload_id);
 CREATE INDEX IF NOT EXISTS domains_workload ON domains(workload_id);
+-- A claim for a shared port of a VPS (vpsdomains.go, decision 0036) names the
+-- VPS and its port instead of an app: its workload_id is ''. Each app or VPS
+-- claims a host once.
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS vps_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE domains ADD COLUMN IF NOT EXISTS vps_port INTEGER NOT NULL DEFAULT 0;
+DROP INDEX IF EXISTS domains_claim;
+CREATE UNIQUE INDEX IF NOT EXISTS domains_claim_of ON domains(host, workload_id, vps_id);
+CREATE INDEX IF NOT EXISTS domains_vps ON domains(vps_id) WHERE vps_id <> '';
 -- Certificates and the ACME account key for custom domains (autocert's cache),
 -- sealed with the secrets key when there is one.
 CREATE TABLE IF NOT EXISTS certs(key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at BIGINT NOT NULL);
@@ -314,6 +321,55 @@ ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_store_error TEXT NOT NULL DEFA
 -- vps_set_aside: its agent sets an older placement's disk aside before making
 -- a VPS again (decision 0023): a VPS may come back to it.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_set_aside BOOLEAN NOT NULL DEFAULT FALSE;
+-- How a VPS boots (decision 0035): startup is the command its owner wants
+-- kept running; systemd_seq goes up each time they ask to turn systemd on.
+-- What its machine last said: boot (systemd or basic), failed_units (systemd's
+-- failed services, comma-separated) and boot_note (why it boots basic when it
+-- could have systemd). vps_systemd: the machine can start a VPS with systemd.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS startup TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS systemd_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS boot TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS failed_units TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS boot_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS doing TEXT NOT NULL DEFAULT '';
+-- VPS links (decision 0036): the ports a VPS's owner shares, each with a link
+-- (dev: it is a dev server, sent localhost as its host); listening, the ports
+-- its programs listen on, as its machine last said (JSON).
+CREATE TABLE IF NOT EXISTS vps_ports(
+  vps_id TEXT NOT NULL, port INTEGER NOT NULL, dev BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (vps_id, port));
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS listening TEXT NOT NULL DEFAULT '';
+-- Inside a VPS (decision 0037): rescue, its owner starts it in rescue mode;
+-- setup, a script run once per change; setup_state and setup_exit, how it
+-- went, as its machine last said. machines.vps_can: what a machine's agent
+-- can do for a VPS (comma-separated, proto.VPSCan*).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS rescue BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS setup_exit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_can TEXT NOT NULL DEFAULT '';
+-- Snapshots (decision 0039): a VPS's disk as it was at one moment, to roll it
+-- back to. Its machine is asked for a copy at once (vps.copy_now goes up);
+-- the copy that answers is pinned: its full map is kept here, and its packs
+-- are never marked unused while the snapshot is kept. state: pending
+-- (waiting for that copy), ready or failed. daily: taken by the daily
+-- schedule (vps.daily_snapshots), which keeps the last 7.
+CREATE TABLE IF NOT EXISTS vps_snapshots(
+  id TEXT PRIMARY KEY, vps_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', daily BOOLEAN NOT NULL DEFAULT FALSE,
+  state TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '', copy_now BIGINT NOT NULL,
+  seq BIGINT NOT NULL DEFAULT 0, blocks INTEGER NOT NULL DEFAULT 0, manifest BYTEA,
+  created_by TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, taken_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_snapshots_vps ON vps_snapshots(vps_id);
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS copy_now BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS daily_snapshots BOOLEAN NOT NULL DEFAULT FALSE;
+-- A planned move that starts later (decision 0041): its machine drains it
+-- once move_at has passed; until then programs inside are warned (metadata).
+-- 0: it starts at once (or has started).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_at BIGINT NOT NULL DEFAULT 0;
+-- Who may open a shared port's link (decision 0042): comma-separated CIDR
+-- ranges; '' for anyone.
+ALTER TABLE vps_ports ADD COLUMN IF NOT EXISTS allow TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
