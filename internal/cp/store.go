@@ -190,6 +190,12 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_due BIGINT NOT NULL DEFAULT 0
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_max_ms BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_note TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS workloads_job ON workloads(job_id, created_at) WHERE job_id <> '';
+-- What each deployed image was built for (arch.go): its platforms as its
+-- registry listed them at deploy, e.g. linux/amd64,linux/arm64/v8. A machine
+-- that isn't x86 (a Mac's ARM VM) takes only images with a build for its CPU.
+CREATE TABLE IF NOT EXISTS image_platforms(
+  image TEXT NOT NULL, digest TEXT NOT NULL, platforms TEXT NOT NULL, read_at BIGINT NOT NULL,
+  PRIMARY KEY (image, digest));
 -- Custom domains (domains.go): a claim of a hostname for an app. status is
 -- pending (waiting for the TXT record), verified (proven: serves the app) or
 -- taken (another app verified this host first). Only one claim per host can be

@@ -429,6 +429,7 @@ func (s *Server) readImage(ctx context.Context, what, image, digest string) (*im
 		log.Printf("%s: %s refused: built only for %s", what, image, strings.Join(info.Platforms, ", "))
 		return nil, errors.New(info.problem())
 	}
+	s.notePlatforms(image, digest, info.Platforms) // which machines' CPUs can run it (arch.go)
 	return &info, nil
 }
 
