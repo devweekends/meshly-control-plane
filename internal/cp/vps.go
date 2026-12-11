@@ -199,7 +199,8 @@ FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, 
 	var fit []vpsTarget
 	for _, m := range scanMachines(rows) {
 		in, ok := infos[m.ID]
-		if !ok || m.orgID != v.orgID || m.FreeCPUMilli < v.cpu || m.FreeMemMB < v.mem || m.RuntimeError != "" {
+		// A VPS's disk is an x86 system: an ARM machine (a Mac's VM) can't boot it.
+		if !ok || m.orgID != v.orgID || m.FreeCPUMilli < v.cpu || m.FreeMemMB < v.mem || m.RuntimeError != "" || !m.x86() {
 			continue
 		}
 		if in.oldGen >= 0 && !in.setAside {

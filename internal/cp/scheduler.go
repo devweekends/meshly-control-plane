@@ -24,6 +24,7 @@ import (
 
 type workloadRow struct {
 	id, name, kind, state, owner, mode, orgID string
+	image                                     string
 	replicas, retries, cpu, mem               int
 	digest                                    string // the build new copies run ("" = the tag)
 	rolloutAt                                 int64  // a redeploy is replacing copies (rollout.go)
@@ -130,7 +131,7 @@ func (s *Server) assignLoop() { s.loop(5*time.Second, s.assign, s.assignOnce) }
 
 func (s *Server) assignOnce() {
 	rows, err := s.db.Query(`SELECT id, name, kind, state, owner, mode, COALESCE(org_id, ''), replicas, retries, cpu_milli, mem_mb,
-  digest, rollout_at FROM workloads WHERE state IN ('active','queued') ORDER BY created_at`)
+  digest, rollout_at, image FROM workloads WHERE state IN ('active','queued') ORDER BY created_at`)
 	if err != nil {
 		log.Printf("scheduler: %v", err)
 		return
@@ -139,7 +140,7 @@ func (s *Server) assignOnce() {
 	for rows.Next() {
 		var w workloadRow
 		rows.Scan(&w.id, &w.name, &w.kind, &w.state, &w.owner, &w.mode, &w.orgID, &w.replicas, &w.retries, &w.cpu, &w.mem,
-			&w.digest, &w.rolloutAt)
+			&w.digest, &w.rolloutAt, &w.image)
 		ws = append(ws, w)
 	}
 	rows.Close()
@@ -290,10 +291,21 @@ func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (
 		all = append(all, c)
 	}
 	var fit []candidate
+	var platforms []string
+	platformsRead := false
 	for _, c := range all {
-		if c.mineHere == 0 && c.failedHere == 0 && c.FreeCPUMilli >= w.cpu && c.FreeMemMB >= w.mem && strategy.Eligible(w, c) {
-			fit = append(fit, c)
+		if c.mineHere != 0 || c.failedHere != 0 || c.FreeCPUMilli < w.cpu || c.FreeMemMB < w.mem || !strategy.Eligible(w, c) {
+			continue
 		}
+		if !c.x86() { // a Mac's ARM VM: only a build for its CPU (arch.go)
+			if !platformsRead {
+				platforms, platformsRead = imagePlatforms(tx, w.image, w.digest), true
+			}
+			if !runsOn(platforms, c.arch) {
+				continue
+			}
+		}
+		fit = append(fit, c)
 	}
 	if len(fit) == 0 {
 		return candidate{}, false

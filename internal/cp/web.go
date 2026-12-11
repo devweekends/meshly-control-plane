@@ -38,8 +38,9 @@ var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "a
 
 // downloads are the files the control plane hands out from DownloadDir.
 var downloads = map[string]string{
-	"Meshly.zip":         "the desktop app for Windows laptops",
-	"meshly-linux-amd64": "the CLI for Linux servers",
+	"Meshly.zip":           "the desktop app for Windows laptops",
+	"meshly-desktop-macos": "the desktop app for Macs with Apple chips (install.sh sets it up)",
+	"meshly-linux-amd64":   "the CLI for Linux servers",
 	// meshly on people's own computers: login and ssh to their VPSs.
 	"meshly-macos-arm64":       "the CLI for Macs with Apple chips",
 	"meshly-macos-amd64":       "the CLI for Intel Macs",
