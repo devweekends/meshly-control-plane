@@ -32,7 +32,7 @@ if [ "$(uname -s)" = Darwin ]; then
     "$brew" install lima
   fi
   app="$HOME/Applications/Meshly.app"
-  say "installing the Meshly app in $app…"
+  say "installing the Meshly app in ${app}…"
   tmp=$(mktemp)
   curl -fsSL "$SERVER/download/meshly-desktop-macos" -o "$tmp" || die "could not download Meshly from $SERVER"
   mkdir -p "$app/Contents/MacOS"
