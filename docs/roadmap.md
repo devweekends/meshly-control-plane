@@ -48,6 +48,8 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 - A standby removed because the owner needed memory is placed on the same machine again (12 times in 4 days for one app): the scheduler skips a machine where a copy failed, not one where it was removed.
 - Request numbers for HTTP/2 without TLS, and for apps on machines whose agent is older than 2026-11-22.
 
+**Resetting a forgotten password, and limits on guessing passwords: built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)): a link and a code by email (Resend), the same answer whether or not an account exists, every session ended and the email confirmed after a reset, passwords from data breaches refused, and growing waits after wrong passwords and codes. Live once `meshlycloud.com` is verified in Resend and the key is on the server ([operations](operations.md#email-and-password-resets)); the per-address limits need `CLIENT_IP_HEADER` there too. Next: confirm the email at sign-up with the same codes (then Google can join a password account without the password step), and two-step sign-in, which a reset will also ask for.
+
 **The meshly command signs in in the browser, and Linux joins with one line: built 2026-11-23** ([0034](decisions/0034-sign-in-a-terminal-in-the-browser.md)). Next: serve the CLI and the installer from `get.meshlycloud.com` (Cloudflare R2), with versions, checksums and `meshly update`; Homebrew, Scoop and an apt repository after.
 
 **The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
@@ -66,7 +68,7 @@ These protect the people already on the platform. The first group was verified o
 | A machine can write metric samples for another machine's copy | Check that the copy belongs to the machine |
 | A forged first `X-Forwarded-For` entry is recorded as the machine's IP | Take the real client IP from the trusted proxy only |
 | A leaked organization server key gets real secrets with no approval | Admin approval for new servers; token rotation with reuse detection |
-| No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys |
+| No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys. **Sign-in, reset codes and reset emails built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)); keys and deploys still to do |
 | `/v1/*` is public behind one fixed token | Close it |
 | Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
 | All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |

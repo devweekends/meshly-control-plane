@@ -60,10 +60,13 @@ paths:
       description: >-
         With a pending sign-in for this account's email (the password step, /login?link=…), the right password also
         joins that Google or GitHub account to it. An account made with Google or GitHub that has no password yet
-        answers 401 saying so.
+        answers 401 saying so. After 5 wrong passwords for an email from one address (30 from anywhere, 100 for one
+        address across emails, all in an hour) the next try waits 30 seconds, doubling up to 15 minutes, and is
+        answered 429 with Retry-After before the password is checked (decision 0043).
       responses:
         "200": { $ref: "#/components/responses/Session" }
         "401": { $ref: "#/components/responses/Error" }
+        "429": { description: too many wrong passwords; Retry-After says how long to wait }
   /api/v1/auth/logout:
     post:
       tags: [accounts]
@@ -77,7 +80,66 @@ paths:
         "200":
           content:
             application/json:
-              schema: { type: object, properties: { google: { type: boolean }, github: { type: boolean } } }
+              schema:
+                type: object
+                properties:
+                  google: { type: boolean }
+                  github: { type: boolean }
+                  reset: { type: boolean, description: "this server sends email, so a forgotten password can be reset (decision 0043)" }
+  /api/v1/password/forgot:
+    post:
+      tags: [accounts]
+      summary: Email a reset link and code for a forgotten password (decision 0043)
+      description: >-
+        The same answer for every valid address, whether or not an account uses it: the email (a reset; "you sign
+        in with Google", with a way to set a password; or "no account uses this address") goes in the background.
+        Past the limits (1 a minute, 3 in 15 minutes and 10 a day per address, 20 an hour per visitor) the answer
+        is the same and nothing is sent. The link and the code work once, for 10 minutes; a new request ends the
+        older ones.
+      security: []
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string } } } } }
+      responses:
+        "200": { description: "{sent: true, resend_after: 60}" }
+        "400": { description: not an email address }
+        "503": { description: this server sends no email }
+  /api/v1/password/code:
+    post:
+      tags: [accounts]
+      summary: Swap the emailed 6-digit code for a link token
+      description: A wrong code counts against the guessing limits (429 with Retry-After past them); the fifth ends the request.
+      security: []
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { email: { type: string }, code: { type: string, example: "123 456" } } } } }
+      responses:
+        "200": { description: "{token}: use it as /reset#token=… would" }
+        "400": { description: wrong, used or expired }
+        "429": { description: too many wrong codes; Retry-After says how long to wait }
+  /api/v1/password/look:
+    post:
+      tags: [accounts]
+      summary: Whose password a link token sets, without using it up
+      security: []
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { token: { type: string } } } } }
+      responses:
+        "200": { description: "{email, has_password, expires}" }
+        "404": { description: expired or already used }
+  /api/v1/password/reset:
+    post:
+      tags: [accounts]
+      summary: Set the new password with a link token
+      description: >-
+        8 to 200 characters, not the current one, and not known from data breaches. Ends every session of the
+        account, confirms its email, emails the owner that it changed, and signs this client in (a cookie for the
+        web app, a token for the desktop app and the CLI).
+      security: []
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { token: { type: string }, password: { type: string } } } } }
+      responses:
+        "200": { description: "{user, token?}: as log-in answers" }
+        "400": { description: the password is refused; the error says why }
+        "404": { description: expired or already used }
   /api/v1/auth/{provider}/start:
     get:
       tags: [accounts]
@@ -162,6 +224,9 @@ paths:
     put:
       tags: [accounts]
       summary: Set a first password, or change it (current needed); a change ends the account's other sessions
+      description: >-
+        The new password must not be the current one or known from data breaches. Either way the owner gets an email,
+        and a password reset under way ends. Wrong current passwords count against the sign-in limits (429).
       requestBody:
         content:
           application/json:
@@ -173,6 +238,7 @@ paths:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SigninMethods" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "403": { description: The current password is not right }
+        "429": { description: too many wrong passwords; Retry-After says how long to wait }
   /api/v1/orgs:
     get:
       tags: [admin]

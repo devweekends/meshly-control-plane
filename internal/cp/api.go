@@ -79,6 +79,12 @@ type Config struct {
 	// Signing in with Google (signin.go): both, or neither and the button is
 	// hidden. Signing in with GitHub uses the GitHub App above.
 	GoogleClientID, GoogleClientSecret string
+	// Email (mail.go, decision 0043): Resend's API key and the sender, such
+	// as "Meshly <no-reply@meshlycloud.com>", whose domain Resend has verified.
+	// No key: no email, and no password resets. MailLog writes emails to the
+	// log instead, for development only.
+	ResendKey, MailFrom, MailReplyTo string
+	MailLog                          bool
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
@@ -143,6 +149,14 @@ type Server struct {
 	google   *googleSignIn // signing in with Google (signin.go); nil: off
 	// signinKey signs the short-lived cookies of a sign-in with Google or GitHub.
 	signinKey []byte
+	// mailer sends email (mail.go); nil: none. mailSlots bounds sends in flight.
+	mailer    mailer
+	mailSlots chan struct{}
+	// resetKey keys reset codes and the email keys of limits (passwordreset.go).
+	resetKey []byte
+	// breached says whether a password is known from data breaches
+	// (throttle.go); tests put a fake here.
+	breached func(ctx context.Context, pw string) bool
 	// githubLimit keeps one person from asking for their repositories non-stop.
 	githubLimit *egressLimiter
 	// defaultBranchOf and repoOf read a repository before it is built
@@ -259,6 +273,8 @@ func New(cfg Config) (*Server, error) {
 		commitOf:   gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
 		google: google, signinKey: newSigninKey(cfg.PikoSecret),
+		mailer: newMailer(cfg), mailSlots: make(chan struct{}, mailSlots), resetKey: newResetKey(cfg.PikoSecret),
+		breached:    pwnedCheck(&http.Client{Timeout: 5 * time.Second}),
 		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}},
 		lookupTXT:   resolver.LookupTXT,
 		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },

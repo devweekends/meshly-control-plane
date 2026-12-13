@@ -9,7 +9,7 @@ Only Taimoor deploys to the live server.
 | Machine | What | Notes |
 |---|---|---|
 | Main server (`multivendor`) | Everything below | AWS, Sydney (`ap-southeast-2`), t3.small, 30 GB, Amazon Linux 2023. SSH as `ec2-user` with `multivendor-key.pem` |
-| `meshly-builder` | Builds apps from source | AWS, same zone, c7i-flex.large, Docker + Railpack + BuildKit. **Costs about $0.11 an hour, so keep it stopped when idle.** Its public IP changes on every start |
+| `meshly-builder` | Builds apps from source | AWS, same zone, Docker + Railpack + BuildKit. **t3.micro (2 vCPU, 1 GB) and stopped since 2026-11-29**, after 22 idle days running as a c7i-flex.large (~$0.11 an hour). Builds wait in the queue while it is stopped, and big apps (Next.js, Rails) may run out of memory at this size: change the type back for those. Its public IP changes on every start |
 | `meshly-amd-1`, `meshly-amd-2` | Community capacity | Oracle Cloud Always Free, 1 GB, Oracle Linux 9, Mumbai. SSH as `opc` with `meshly-oci` |
 
 The main server's security group decides who can reach SSH. If SSH times out, check that your current IP is allowed; home ISPs change it.
@@ -101,6 +101,34 @@ sudo journalctl -u meshly-cp -n 50 --no-pager | grep -i "google"
 ```
 
 Sign-ins under way use a key made from `PIKO_SECRET`. Changing that secret only makes people who are halfway through a sign-in start again.
+
+## Email and password resets
+
+The control plane emails people who forgot their password, through Resend ([0043](decisions/0043-reset-a-forgotten-password.md)). Without a key, **Forgot password?** is hidden and nothing else changes.
+
+1. **Verify the domain in Resend.** Under **Domains**, add `meshlycloud.com`. Resend lists the DNS records it needs: SPF (TXT and MX on a `send` name) and DKIM (TXT `resend._domainkey`). The Cloudflare admin adds them exactly as listed; TXT and MX records are never proxied. Also add DMARC, which Gmail and Yahoo expect: TXT `_dmarc` = `v=DMARC1; p=none;`, tightened to `p=quarantine` once mail flows well. Then press **Verify** in Resend. Until it says Verified, Resend refuses to send from the domain, and the log says so.
+2. **Make a key that can only send.** Under **API Keys**, create one with **Sending access**, limited to `meshlycloud.com`. Revoke any key that was ever pasted into a chat, a ticket or a file.
+3. **Put it on the main server** without showing it:
+
+   ```bash
+   sudo bash -c 'read -rsp "Resend API key: " k; echo; { echo "RESEND_API_KEY=$k"; echo "MAIL_FROM=Meshly <no-reply@meshlycloud.com>"; } >> /etc/meshly/meshly.env'
+   ```
+
+   ```bash
+   sudo systemctl restart meshly-cp
+   ```
+
+   `MAIL_REPLY_TO=support@meshlycloud.com` sends replies there once that mailbox exists.
+4. **Give the control plane visitors' real addresses**, or the limits per address are off and only the limits per email count. That is the same setup as VPS link allow-lists ([0042](decisions/0042-vps-link-allow-lists.md): step 4 under **Before turning on VPS links**, below), plus `proxy_set_header X-Real-IP $remote_addr;` in the dashboard's `location /`, not only the links'. Without that line, a visitor could send their own `X-Real-IP`. Then `CLIENT_IP_HEADER=X-Real-IP` in `meshly.env`. It was not set on the live server (checked 2026-12-13).
+5. **Check it.** The log says how email is sent, and each email's kind and masked address:
+
+   ```bash
+   sudo journalctl -u meshly-cp -n 200 --no-pager | grep -i "email"
+   ```
+
+   Then use **Forgot password?** with your own address. If a reset never arrives, the log has Resend's reason, for example a domain that isn't verified.
+
+Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
 
 ## Addresses
 

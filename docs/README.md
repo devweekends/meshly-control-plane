@@ -86,6 +86,7 @@ Date · Status: Fixed | Open
 | [0032](decisions/0032-see-the-ports-an-app-listens-on.md) | See the ports an app really listens on, and move it to one | Accepted |
 | [0033](decisions/0033-the-cli-is-called-meshly.md) | The CLI is called meshly | Accepted |
 | [0034](decisions/0034-sign-in-a-terminal-in-the-browser.md) | Sign in a terminal in the browser, and join Linux with one line | Accepted |
+| [0043](decisions/0043-reset-a-forgotten-password.md) | Reset a forgotten password, and limit password guessing | Accepted |
 
 ## Incidents
 

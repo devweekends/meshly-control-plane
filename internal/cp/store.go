@@ -432,6 +432,24 @@ CREATE TABLE IF NOT EXISTS lab_tickets(
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT '';
+-- password_resets: a request to reset a forgotten password (passwordreset.go,
+-- decision 0043). email_key stands for the address (keyed hash), so requests
+-- for addresses with no account (kind 'none', no user) hold no address. Only
+-- the link token's hash and the code's keyed hash are kept; a row is used at
+-- used_at, and kept 48 hours for the daily limits.
+CREATE TABLE IF NOT EXISTS password_resets(
+  id TEXT PRIMARY KEY, email_key TEXT NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  ip TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL DEFAULT '',
+  tries INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS password_resets_email ON password_resets(email_key, created_at);
+CREATE INDEX IF NOT EXISTS password_resets_ip ON password_resets(ip, created_at);
+CREATE INDEX IF NOT EXISTS password_resets_created ON password_resets(created_at);
+CREATE INDEX IF NOT EXISTS password_resets_token ON password_resets(token_hash) WHERE token_hash <> '';
+-- auth_failures: wrong passwords and reset codes, one row each, kept an hour
+-- (throttle.go): past a key's allowance, the next try waits.
+CREATE TABLE IF NOT EXISTS auth_failures(key TEXT NOT NULL, at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key, at);
+CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

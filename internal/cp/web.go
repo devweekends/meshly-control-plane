@@ -83,6 +83,11 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/auth/signup", jsonWrites(s.handleSignup))
 	api("POST /api/v1/auth/login", jsonWrites(s.handleLogin))
 	api("POST /api/v1/auth/logout", jsonWrites(s.handleLogout))
+	// A forgotten password (passwordreset.go, decision 0043)
+	api("POST /api/v1/password/forgot", jsonWrites(s.handleForgot))
+	api("POST /api/v1/password/code", jsonWrites(s.handleResetCode))
+	api("POST /api/v1/password/look", jsonWrites(s.handleResetLook))
+	api("POST /api/v1/password/reset", jsonWrites(s.handleReset))
 	// Signing in with Google or GitHub (signin.go). GitHub comes back through
 	// the GitHub App's callback, /api/v1/github/callback.
 	api("GET /api/v1/auth/providers", s.handleProviders)
