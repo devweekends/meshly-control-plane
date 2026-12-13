@@ -59,6 +59,7 @@ func main() {
 	// them with a TXT record, and the listeners below serve them over HTTPS.
 	flag.StringVar(&c.ClientIPHeader, "client-ip-header", envOr("CLIENT_IP_HEADER", ""), "the header the proxy in front sets to a visitor's address, replacing any the visitor sent, e.g. X-Real-IP (env CLIENT_IP_HEADER; empty = VPS links can't be limited to some addresses, decision 0042)")
 	flag.StringVar(&c.VPSLinkURL, "vps-link-url", envOr("VPS_LINK_URL", ""), "a shared VPS port's link, with {port} and {name} in its host, e.g. https://{port}-{name}.meshlycloud.com/ (env VPS_LINK_URL; empty = no links, decision 0036)")
+	flag.StringVar(&c.VPSEgress, "vps-egress", envOr("VPS_EGRESS", "optin"), "whose VPSs send all their internet traffic through a gateway once one is set up: optin (their owners choose), community (every community-cloud VPS too) or all (env VPS_EGRESS, decision 0043)")
 	flag.StringVar(&c.DomainsTarget, "domains-target", envOr("DOMAINS_TARGET", ""), "the name people point a custom domain's CNAME at, e.g. custom.meshlycloud.com (env DOMAINS_TARGET; empty = custom domains off)")
 	flag.StringVar(&c.DomainsHTTPS, "domains-https", envOr("DOMAINS_HTTPS", ""), "the HTTPS listener for custom domains, e.g. :443 (env DOMAINS_HTTPS; empty = none)")
 	flag.StringVar(&c.DomainsHTTP, "domains-http", envOr("DOMAINS_HTTP", ""), "a plain HTTP listener for custom domains, e.g. :80: answers Let's Encrypt's HTTP-01 challenges and redirects the rest to HTTPS (env DOMAINS_HTTP; empty = none)")

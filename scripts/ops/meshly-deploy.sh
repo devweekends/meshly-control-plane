@@ -112,8 +112,9 @@ PY
 # them against the commit and their checksums. A bundle holds the control
 # plane, COMMIT, SHA256SUMS, and what providers download: Meshly.zip, the
 # agent, the lab tools (labs-linux-*.tar.gz), and the CLI for each system,
-# named meshly-* (or ccloud-*, its name before 2026-11-23, decision 0033).
-# Any other name is refused.
+# named meshly-* (or ccloud-*, its name before 2026-11-23, decision 0033), as
+# is Meshly's gateway (meshly-gateway-amd64 and -arm64, decision 0043). Any
+# other name is refused.
 unbundle() {
   local zip=$1 dir=$2 sha=$3
   python3 - "$zip" "$dir" <<'PY' || return 1

@@ -370,6 +370,49 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_at BIGINT NOT NULL DEFAULT 0;
 -- ranges; '' for anyone.
 ALTER TABLE vps_ports ADD COLUMN IF NOT EXISTS allow TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
+-- A fixed place on the network (decision 0043). gateways: servers Meshly
+-- rents that carry VPSs' private network, their fixed outgoing address and
+-- their own public addresses, over WireGuard. endpoint: where VPSs' tunnels
+-- reach it (host:port); egress_ip: the address VPSs' traffic leaves from;
+-- public_key: its WireGuard key, as it last said; version goes up whenever
+-- what it should do changes, applied is the one it last did, error why that
+-- failed; addresses: those on its internet-facing interface, as it last said.
+CREATE TABLE IF NOT EXISTS gateways(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, region TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL,
+  egress_ip TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL, public_key TEXT NOT NULL DEFAULT '',
+  version BIGINT NOT NULL DEFAULT 1, applied BIGINT NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  addresses TEXT NOT NULL DEFAULT '', last_seen BIGINT NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL);
+-- Public addresses bought for VPSs, each held by one gateway. local_ip: the
+-- address as it is on the gateway's interface when the provider translates
+-- it (AWS's Elastic IPs: the private address it points to); '' for the same.
+-- vps_id: the VPS it is given to ('' while free).
+CREATE TABLE IF NOT EXISTS gateway_ips(
+  ip TEXT PRIMARY KEY, gateway_id TEXT NOT NULL, local_ip TEXT NOT NULL DEFAULT '',
+  vps_id TEXT NOT NULL DEFAULT '', given_at BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL);
+-- Private networks: one /22 of 100.64.0.0/10 for each owner (org:ID, an
+-- organization's; user:ID, a person's in the community cloud), carried by
+-- one gateway. idx n is the /22 at 100.64.0.0 + n*1024; 0 is the gateways'.
+CREATE TABLE IF NOT EXISTS vps_networks(
+  owner TEXT PRIMARY KEY, idx INTEGER NOT NULL UNIQUE, gateway_id TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL);
+-- net_mode: '' (none), private (its network only) or egress (all its traffic
+-- through the gateway too); net_ip, its private address, kept for its life;
+-- net_owner, its network; wg_key, the WireGuard key its placement wg_gen
+-- made; net_error, why its machine couldn't connect it; net_handshake, when
+-- its gateway last heard from it.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_gen BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_handshake BIGINT NOT NULL DEFAULT 0;
+-- Who had which address when (private or public): what an abuse report
+-- about an address and a time needs. end_at 0: still.
+CREATE TABLE IF NOT EXISTS vps_address_history(
+  ip TEXT NOT NULL, kind TEXT NOT NULL, vps_id TEXT NOT NULL, vps_name TEXT NOT NULL, owner_id TEXT NOT NULL,
+  start_at BIGINT NOT NULL, end_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vps_address_history_ip ON vps_address_history(ip, start_at);
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,

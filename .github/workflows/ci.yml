@@ -99,7 +99,7 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build what ships
         run: |
-          for c in controlplane agent meshly; do
+          for c in controlplane agent meshly gateway; do
             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/$c
           done
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/meshly-desktop
