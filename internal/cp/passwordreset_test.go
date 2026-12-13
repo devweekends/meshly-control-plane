@@ -314,7 +314,9 @@ func TestSigninWaitsAfterWrongPasswords(t *testing.T) {
 		}
 	}
 	// The sixth try waits, even with the right password: a waiting try learns nothing.
-	if code, msg := login(attacker, "long enough"); code != 429 || !strings.Contains(msg, "30 seconds") {
+	// The wait is counted from the fifth failure, so a slow machine (CI, -race)
+	// may already be a few seconds into it.
+	if code, msg := login(attacker, "long enough"); code != 429 || !regexp.MustCompile(`try again in (2\d|30) seconds`).MatchString(msg) {
 		t.Fatalf("after five wrong passwords: %d %q", code, msg)
 	}
 	// The owner, elsewhere, isn't held up by someone else's guesses.
@@ -326,7 +328,7 @@ func TestSigninWaitsAfterWrongPasswords(t *testing.T) {
 	if code, _ := login(attacker, "guess"); code != 401 {
 		t.Fatalf("after the wait: %d", code)
 	}
-	if code, msg := login(attacker, "long enough"); code != 429 || !strings.Contains(msg, "1 minute") {
+	if code, msg := login(attacker, "long enough"); code != 429 || !regexp.MustCompile(`try again in (1 minute|5\d seconds)`).MatchString(msg) {
 		t.Fatalf("the next wait: %d %q", code, msg)
 	}
 	// A right password, once allowed, clears that address's failures.
@@ -402,6 +404,23 @@ func TestBrowserOf(t *testing.T) {
 	} {
 		if got := browserOf(ua); got != want {
 			t.Errorf("%q: %q, want %q", ua, got, want)
+		}
+	}
+}
+
+func TestWaitWords(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0:                                     "1 second",
+		300 * time.Millisecond:                "1 second",
+		1500 * time.Millisecond:               "2 seconds",
+		29*time.Second + 200*time.Millisecond: "30 seconds",
+		30 * time.Second:                      "30 seconds",
+		59*time.Second + time.Millisecond:     "1 minute",
+		61 * time.Second:                      "2 minutes",
+		15 * time.Minute:                      "15 minutes",
+	} {
+		if got := waitWords(d); got != want {
+			t.Errorf("waitWords(%v) = %q, want %q", d, got, want)
 		}
 	}
 }

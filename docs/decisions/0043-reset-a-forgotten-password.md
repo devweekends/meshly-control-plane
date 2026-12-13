@@ -65,6 +65,7 @@ Someone who forgot their password had no way back in: the platform admin had to 
 
   So guesses from elsewhere don't hold up the owner. Without a trusted visitor address there is only the email key, which allows 10.
 - **What a try learns:** a try that must wait is refused (429, `Retry-After`) before the password is checked, so it learns nothing. An unknown email counts like a wrong password.
+- **What the wait says:** "try again in 30 seconds", rounded up to the second (and to the minute past one minute), as is `Retry-After`, so a try made when it says is never early. Changed 2026-12-13 from rounding to the nearest second ([incident](../incidents/2026-12-13-signin-wait-test-failed-in-ci.md)).
 - **Never locked:** resetting the password always works and clears the waits. Google and GitHub sign-ins aren't limited.
 
 **What is stored** (table `password_resets`):

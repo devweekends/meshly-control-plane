@@ -83,15 +83,22 @@ func (s *Server) forgive(prefix string) {
 
 // tooMany answers 429 with how long to wait.
 func tooMany(w http.ResponseWriter, wait time.Duration, what string) {
-	secs := int(wait.Round(time.Second) / time.Second)
-	w.Header().Set("Retry-After", fmt.Sprint(max(secs, 1)))
+	w.Header().Set("Retry-After", fmt.Sprint(int(upToSecond(wait)/time.Second)))
 	fail(w, 429, what+": try again in "+waitWords(wait))
 }
 
-// waitWords: "40 seconds", "2 minutes".
+// upToSecond rounds a wait up, so a try made when it says is never early:
+// 29.2 seconds left is "30 seconds". At least 1 second.
+func upToSecond(d time.Duration) time.Duration {
+	return max((d+time.Second-1)/time.Second*time.Second, time.Second)
+}
+
+// waitWords: "40 seconds", "2 minutes", rounded up.
 func waitWords(d time.Duration) string {
-	if d = d.Round(time.Second); d < time.Minute {
-		return fmt.Sprintf("%d seconds", max(int(d/time.Second), 1))
+	if d = upToSecond(d); d == time.Second {
+		return "1 second"
+	} else if d < time.Minute {
+		return fmt.Sprintf("%d seconds", int(d/time.Second))
 	}
 	m := int((d + time.Minute - 1) / time.Minute)
 	if m == 1 {
