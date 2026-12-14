@@ -116,3 +116,7 @@ Date · Status: Fixed | Open
 | 2026-11-18 | [A Windows laptop could not be shared](incidents/2026-11-18-laptop-could-not-share.md) | Fixed |
 | 2026-11-19 | [A VPS paused a minute after its write log started: its own lag figures stopped every sync](incidents/2026-11-19-write-log-figures-stopped-every-sync.md) | Fixed |
 | 2026-11-20 | [A VPS moved to nowhere and couldn't go back](incidents/2026-11-20-vps-moved-to-nowhere.md) | Fixed |
+| 2026-11-30 | [Three VPSs couldn't start again: a sandboxed service kept their old disks' devices](incidents/2026-11-30-vps-device-kept-by-polkitd.md) | Fixed |
+| 2026-12-11 | [VPSs failed to start on machines with user ids for containers](incidents/2026-12-11-vps-userns-mtab-eoverflow.md) | Fixed |
+| 2026-12-13 | [The password reset didn't deploy: a sign-in test was too strict about time](incidents/2026-12-13-signin-wait-test-failed-in-ci.md) | Fixed |
+| 2026-12-14 | [A VPS link test failed in CI: an SSH greeting raced the visit](incidents/2026-12-14-link-test-ssh-greeting-raced-the-visit.md) | Fixed |
