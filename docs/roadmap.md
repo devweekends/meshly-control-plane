@@ -211,7 +211,7 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **26. Compose import and templates.** Both produce plans. Compose translates only the allowed fields and never runs the user's file as it is: `privileged`, `network_mode: host` and host folders would break out of our limits.
 
-**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Until then every machine and the builder are x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0026](decisions/0026-read-images-before-deploying.md)). With Arm machines, the scheduler would place each copy by the platforms its image is built for, which the control plane already reads.
+**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Since the Mac port (2026-12-11), Macs with Apple chips share from an ARM VM (`linux/arm64`), and the scheduler places a copy there only when its image also has an ARM build (read from its registry). The builder, VPSs and every other machine are still x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0026](decisions/0026-read-images-before-deploying.md)).
 
 **Later, for laptop owners:** Meshly starts at Windows sign-in, so a shared laptop shares again after a restart without opening the app ([0027](decisions/0027-keep-wsl-awake.md) keeps Ubuntu running only once Meshly has been opened).
 
