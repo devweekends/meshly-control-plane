@@ -2,12 +2,17 @@ package cp
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -429,5 +434,277 @@ func TestLabRunTime(t *testing.T) {
 	b, _ = json.Marshal(labExecResult{ExecResult: labguest.ExecResult{Output: "ok"}})
 	if strings.Contains(string(b), "not_run") {
 		t.Fatalf("a run that ran says not_run: %s", b)
+	}
+}
+
+// labRegistry is a registry for lab images: what each is built for (nil: its
+// registry can't be reached). It counts what it is asked, and fails the test
+// when asked about an image it doesn't list: nothing should ask about those.
+type labRegistry struct {
+	t     *testing.T
+	mu    sync.Mutex
+	built map[string][]string
+	asked int
+}
+
+func (f *labRegistry) ask(image string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	p, ok := f.built[image]
+	switch {
+	case !ok:
+		f.t.Errorf("the registry was asked about %s", image)
+		return nil, errors.New("no such image")
+	case p == nil:
+		return nil, errors.New("the registry can't be reached")
+	}
+	return p, nil
+}
+
+// digestOf is a digest of the image's name and builds: a tag pushed again
+// with other builds points to another digest.
+func (f *labRegistry) digestOf(_ context.Context, image string) (string, error) {
+	p, err := f.ask(image)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(image + " " + strings.Join(p, ",")))
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func (f *labRegistry) imageInfoOf(_ context.Context, image, _ string) (imageInfo, error) {
+	p, err := f.ask(image)
+	return imageInfo{Platforms: p, Amd64: runsOn(p, "amd64")}, err
+}
+
+func (f *labRegistry) calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked
+}
+
+// A lab goes only to lab machines whose CPU type has a build of every one of
+// its images, read from the registry when the session is created, about once
+// a day per image; an image whose builds can't be read may run on either. When
+// both CPU types fit, a machine that isn't a Mac goes first: a Mac's labs run
+// in a VM inside its VM.
+func TestLabsPlacedByCPU(t *testing.T) {
+	s, base := newTestServer(t)
+	const (
+		both   = "docker.io/library/both:1"
+		x86    = "docker.io/library/x86:1"
+		arm    = "docker.io/library/arm:1"
+		s390x  = "docker.io/library/s390x:1"
+		broken = "docker.io/library/broken:1"
+	)
+	reg := &labRegistry{t: t, built: map[string][]string{
+		both:   {"linux/amd64", "linux/arm64/v8"},
+		x86:    {"linux/amd64"},
+		arm:    {"linux/arm64"},
+		s390x:  {"linux/s390x"},
+		broken: nil,
+	}}
+	s.digestOf, s.imageInfoOf = reg.digestOf, reg.imageInfoOf
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An x86 server with room for two 512 MB lab machines, and a Mac's VM
+	// with more room.
+	now := nowMS()
+	exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, status, last_seen, synced_at, created_at, role, labs, arch, os)
+VALUES ('m-x86', 'x86', 'x1', 4000, 1024, 'online', ?, ?, ?, 'labs', TRUE, 'amd64', 'linux'),
+  ('m-mac', 'mac', 'x2', 4000, 4096, 'online', ?, ?, ?, 'labs', TRUE, 'arm64', 'mac')`, now, now, now, now, now, now)
+	status := func(machine, to string) {
+		exec(`UPDATE machines SET status = ?, last_seen = ? WHERE id = ?`, to, nowMS(), machine)
+	}
+	endAll := func() { exec(`UPDATE lab_sessions SET state = 'ended' WHERE state IN ('starting','ready','stopped')`) }
+	var key struct{ Key string }
+	if c := labCall(t, base, "admin", "POST", "/v1/lab-keys", "", map[string]any{"name": "edorax"}, &key); c != 201 {
+		t.Fatalf("key: %d", c)
+	}
+
+	// create asks for a new lab whose machines are these (the first is main).
+	type answer struct{ ID, Error, Code, Field string }
+	n := 0
+	image := func(name string) map[string]any { return map[string]any{"image": name} }
+	create := func(machines ...map[string]any) (int, answer) {
+		t.Helper()
+		n++
+		var ms []any
+		for i, m := range machines {
+			m["name"], m["main"], m["memory_mb"] = fmt.Sprintf("m%d", i), i == 0, 512
+			ms = append(ms, m)
+		}
+		req := map[string]any{"lab": map[string]any{"slug": fmt.Sprintf("lab-%d", n)}, "learner": "u1", "machines": ms}
+		var a answer
+		return labCall(t, base, key.Key, "POST", "/labs/v1/sessions", fmt.Sprintf("idem-cpu-%d", n), req, &a), a
+	}
+	// where places the sessions waiting: the lab machine a session went to,
+	// and its CPU types.
+	where := func(id string) (machine, arches string) {
+		t.Helper()
+		s.placeLabs()
+		if err := s.db.QueryRow(`SELECT machine_id, arches FROM lab_sessions WHERE id = ?`, id).Scan(&machine, &arches); err != nil {
+			t.Fatal(err)
+		}
+		return machine, arches
+	}
+	placed := func(machines ...map[string]any) string {
+		t.Helper()
+		c, a := create(machines...)
+		if c != 201 {
+			t.Fatalf("create %v: %d %+v", machines, c, a)
+		}
+		m, _ := where(a.ID)
+		return m
+	}
+	refused := func(c int, a answer, code int, field, says string) {
+		t.Helper()
+		if c != code || a.Field != field || !strings.Contains(a.Error, says) {
+			t.Fatalf("got %d %+v, want %d at %q saying %q", c, a, code, field, says)
+		}
+	}
+
+	// Built for both: the x86 server while it has room, though the Mac has more.
+	c, a := create(image(both))
+	if c != 201 {
+		t.Fatalf("built for both: %d %+v", c, a)
+	}
+	if m, arches := where(a.ID); m != "m-x86" || arches != "amd64,arm64" {
+		t.Fatalf("built for both, x86 with room: went to %q, CPU types %q", m, arches)
+	}
+	if m := placed(image(both)); m != "m-x86" {
+		t.Fatalf("built for both, x86 with room for one more: went to %q", m)
+	}
+	if m := placed(image(both)); m != "m-mac" {
+		t.Fatalf("built for both, x86 full: went to %q", m)
+	}
+	// The registry was asked once (the tag's digest, then that build), for three sessions.
+	if got := reg.calls(); got != 2 {
+		t.Fatalf("the registry was asked %d times for three sessions of one image, want 2", got)
+	}
+	endAll()
+	status("m-x86", "offline")
+	if m := placed(image(both)); m != "m-mac" {
+		t.Fatalf("built for both, x86 offline: went to %q", m)
+	}
+	// An hour later the tag is asked again: only its digest, since what was
+	// read at a digest never changes.
+	exec(`UPDATE image_platforms SET read_at = read_at - ? WHERE image = ?`, (61 * time.Minute).Milliseconds(), both)
+	if m := placed(image(both)); m != "m-mac" || reg.calls() != 3 {
+		t.Fatalf("an hour later: went to %q, the registry asked %d times in all, want 3", m, reg.calls())
+	}
+
+	// Built only for x86: never the Mac, so no room while only the Mac is online.
+	endAll()
+	c, a = create(image(x86))
+	refused(c, a, 503, "", "may run this lab's images (amd64)")
+	if a.Code != "no_capacity" {
+		t.Fatalf("x86 only, only the Mac online: %+v", a)
+	}
+	status("m-x86", "online")
+	if m := placed(image(x86)); m != "m-x86" {
+		t.Fatalf("x86 only: went to %q", m)
+	}
+
+	// Built only for ARM: never x86.
+	endAll()
+	status("m-mac", "offline")
+	c, a = create(image(arm))
+	refused(c, a, 503, "", "(arm64)")
+	status("m-mac", "online")
+	if m := placed(image(arm)); m != "m-mac" {
+		t.Fatalf("ARM only: went to %q", m)
+	}
+
+	// An image whose builds can't be read may run on either CPU type (the lab
+	// machine checks the image before it makes the lab), and its registry
+	// isn't asked again for a while.
+	endAll()
+	status("m-x86", "offline")
+	before := reg.calls()
+	if m := placed(image(broken)); m != "m-mac" {
+		t.Fatalf("builds not read, only the Mac online: went to %q", m)
+	}
+	asked := reg.calls() - before
+	if asked == 0 {
+		t.Fatal("the registry was not asked about an image it hadn't seen")
+	}
+	endAll()
+	status("m-x86", "online")
+	if m := placed(image(broken)); m != "m-x86" {
+		t.Fatalf("builds not read, both online: went to %q", m)
+	}
+	if got := reg.calls() - before; got != asked {
+		t.Fatalf("an image whose builds couldn't be read was read again at once: %d calls, then %d", asked, got)
+	}
+
+	// edorax-labvm on a vm machine becomes the agent's own VM image, and a
+	// file:// image is an ext4 file on the lab machine: both run on either
+	// CPU type, and no registry is asked about them (the fake would fail).
+	endAll()
+	status("m-x86", "offline")
+	before = reg.calls()
+	if m := placed(map[string]any{"image": "edorax-labvm:1", "vm": true}); m != "m-mac" {
+		t.Fatalf("edorax-labvm: went to %q", m)
+	}
+	if m := placed(image("file:///var/lib/labs-dev/images/ubuntu:24.04")); m != "m-mac" {
+		t.Fatalf("a file:// image: went to %q", m)
+	}
+	if got := reg.calls(); got != before {
+		t.Fatalf("the registry was asked %d times about edorax-labvm and a file:// image", got-before)
+	}
+	status("m-x86", "online")
+
+	// An image with no build lab machines run, and machines whose images
+	// share no CPU type: refused, at the field at fault.
+	c, a = create(image(s390x))
+	refused(c, a, 400, "machines[0].image", "linux/s390x")
+	c, a = create(image(x86), image(arm))
+	refused(c, a, 400, "machines", "share no CPU type")
+
+	// A refusal is never made from what was kept: the images are read again
+	// first. Here the ARM image's tag was pushed again with an x86 build.
+	reg.mu.Lock()
+	reg.built[arm] = []string{"linux/amd64", "linux/arm64"}
+	reg.mu.Unlock()
+	if c, a = create(image(x86), image(arm)); c != 201 {
+		t.Fatalf("after the ARM image got an x86 build too: %d %+v", c, a)
+	}
+	reg.mu.Lock()
+	reg.built[arm] = []string{"linux/arm64"}
+	reg.mu.Unlock()
+	exec(`DELETE FROM image_platforms WHERE image = ?`, arm)
+
+	// An agent too old to say its CPU type is x86.
+	endAll()
+	exec(`UPDATE machines SET arch = '' WHERE id = 'm-x86'`)
+	if m := placed(image(x86)); m != "m-x86" {
+		t.Fatalf("x86 only, an agent that doesn't say its CPU: went to %q", m)
+	}
+	status("m-mac", "offline")
+	c, a = create(image(arm))
+	refused(c, a, 503, "", "(arm64)")
+	status("m-mac", "online")
+
+	// A session waits for a lab machine of its CPU types, then fails saying so.
+	endAll()
+	if c, a = create(image(x86)); c != 201 {
+		t.Fatalf("x86 only, x86 online: %d %+v", c, a)
+	}
+	status("m-x86", "offline")
+	if m, arches := where(a.ID); m != "" || arches != "amd64" {
+		t.Fatalf("x86 only, x86 offline before placing: went to %q, CPU types %q", m, arches)
+	}
+	exec(`UPDATE lab_sessions SET created_at = ? WHERE id = ?`, nowMS()-labPlaceWait.Milliseconds()-1000, a.ID)
+	s.placeLabs()
+	var state, why string
+	s.db.QueryRow(`SELECT state, error FROM lab_sessions WHERE id = ?`, a.ID).Scan(&state, &why)
+	if state != "failed" || why != "no lab machine that may run its images (amd64) had room for it" {
+		t.Fatalf("waited too long: %s %q", state, why)
 	}
 }

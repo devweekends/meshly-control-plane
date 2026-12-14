@@ -2,6 +2,7 @@ package cp
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -113,6 +114,28 @@ func TestRunsOn(t *testing.T) {
 	} {
 		if got := runsOn(c.platforms, c.arch); got != c.want {
 			t.Errorf("runsOn(%v, %s) = %v", c.platforms, c.arch, got)
+		}
+	}
+}
+
+// A lab image's CPU types are the lab machines' (amd64, arm64) it has a
+// build for, in labArchList's order; others count for nothing.
+func TestArchesFor(t *testing.T) {
+	for _, c := range []struct {
+		platforms []string
+		want      string
+	}{
+		{[]string{"linux/amd64", "linux/arm64/v8"}, "amd64,arm64"},
+		{[]string{"linux/arm64/v8", "linux/amd64", "unknown/unknown"}, "amd64,arm64"},
+		{[]string{"linux/amd64"}, "amd64"},
+		{[]string{"linux/arm64"}, "arm64"},
+		{[]string{"linux/x86_64"}, "amd64"},
+		{[]string{"linux/aarch64", "linux/x86_64"}, "amd64,arm64"},
+		{[]string{"linux/arm/v7", "linux/s390x", "windows/amd64", "darwin/arm64"}, ""},
+		{nil, ""},
+	} {
+		if got := strings.Join(archesFor(c.platforms), ","); got != c.want {
+			t.Errorf("archesFor(%v) = %q, want %q", c.platforms, got, c.want)
 		}
 	}
 }
