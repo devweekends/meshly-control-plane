@@ -148,7 +148,7 @@ Off until someone with `sudo` on the main server sets them up. Then every push t
 
 How it works:
 
-1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, with their checksums and the commit, and keeps them for a day as the artifact `meshly-release` (about 30 MB).
+1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, the lab tools for both CPUs included (from the `labs-kernel` job's kernels), with their checksums and the commit. It keeps them for a day as the artifact `meshly-release`.
 2. On the main server, a timer runs [`meshly-deploy`](../scripts/ops/meshly-deploy.sh) every minute. It asks GitHub for the tip of `dev` and CI's newest run on it, and deploys only when that run passed, is for the tip, and the tip isn't live yet.
 3. It checks the download against GitHub's digest and the files against their checksums. It dumps the database to `/var/backups/meshly` (the last 5 are kept), keeps the live control plane and downloads as `controlplane.prev` and `download.prev`, installs the new control plane and restarts `meshly-cp`.
 4. If the new control plane doesn't answer `/login` within 30 seconds, or systemd has to restart it in the 5 seconds after, the old one goes back and that commit is never deployed by itself again. Otherwise the new downloads go in too.
@@ -212,9 +212,9 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, the lab tools `labs-linux-amd64.tar.gz` when the build had them, and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent for each CPU, `agent-linux-amd64` and `agent-linux-arm64`; the Mac app, `meshly-desktop-macos`; the lab tools `labs-linux-amd64.tar.gz` and `labs-linux-arm64.tar.gz` when the build had them; and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
 
-The lab tools need the x86-64 lab kernel: build it once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` (CONFIG is Firecracker's `microvm-kernel-ci-x86_64-6.1.config` at v1.18.0; CI's `labs-kernel` job does the same and keeps it in its cache), then run `package-provider.sh` with `LABS_KERNEL=vmlinux`. Without it the package has no lab tools and says so: machines it sets up can't share with Edorax's labs. A ccloud file the server doesn't have simply isn't offered on the VPS page.
+The lab tools need a lab kernel for each CPU: x86-64 for Linux servers and Windows laptops, ARM for Macs. Build them once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` and `ARCH=arm64 scripts/labs-kernel/build.sh CONFIG_ARM Image`. CONFIG and CONFIG_ARM are Firecracker's `microvm-kernel-ci-x86_64-6.1.config` and `microvm-kernel-ci-aarch64-6.1.config` at v1.18.0. On an x86 machine the ARM build needs `gcc-aarch64-linux-gnu`. CI's `labs-kernel` job builds both and keeps each in its cache. Then run `package-provider.sh` with `LABS_KERNEL=vmlinux LABS_KERNEL_ARM64=Image` (`labs-tools.sh` refuses a kernel built for the other CPU). Without one, the package has no lab tools for that CPU and says so: without the x86-64 kernel, Linux servers and Windows laptops can't share with Edorax's labs; without the ARM one, Macs can't. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
 Then, on the main server:
 
@@ -224,13 +224,14 @@ cd ~/cc-upload && sudo bash update.sh
 
 [`update.sh`](../scripts/ops/update.sh) keeps the old binary as `controlplane.old-<time>`, restarts the service, and puts the old one back if the new one doesn't answer within 15 seconds. It then copies the downloads and deletes `~/cc-upload`, so a leftover `~/cc-upload` means an update hasn't been applied.
 
-**Only the desktop app.** When only `cmd/meshly-desktop` or `packaging/` changed, replace just `Meshly.zip` and leave the control plane alone. Build it from a clean commit, as above. If the agent didn't change, put the live zip's `agent/meshly-agent` in it, so laptops get exactly the agent they already run. Upload it to `~` on the main server, then:
+**Only the desktop apps.** When only `cmd/meshly-desktop` or `packaging/` changed, replace just the desktop apps, `Meshly.zip` for Windows and `meshly-desktop-macos` for Macs (the Mac app carries `packaging/agent`'s scripts inside it), and leave the control plane alone. Build them from a clean commit, as above. If the agent didn't change, put the live zip's `agent/meshly-agent` in the new zip, so laptops get exactly the agent they already run. Upload both to `~` on the main server, then:
 
 ```bash
 sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/Meshly.zip /opt/meshly/download/Meshly.zip && rm ~/Meshly.zip
+sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/meshly-desktop-macos /opt/meshly/download/meshly-desktop-macos && rm ~/meshly-desktop-macos
 ```
 
-The old one stays next to it as `Meshly.zip.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
+The old ones stay next to them as `Meshly.zip.old-<time>` and `meshly-desktop-macos.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
 
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 
@@ -339,6 +340,8 @@ An agent restart or upgrade doesn't touch running VPSs: the kernel holds their d
 A wildcard DNS record (`*.meshlycloud.com`, proxied) and Cloudflare's free certificate already cover these names, because each is one label under the domain. Every visit goes through this server: watch its bandwidth.
 
 To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
+
+**Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
 
 **Roll back by hand:**
 

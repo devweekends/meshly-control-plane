@@ -139,7 +139,11 @@ type DeviceReport struct {
 	CPUBusyPct float64 `json:"cpu_busy_pct"`
 	MemTotalMB int     `json:"mem_total_mb"`
 	MemAvailMB int     `json:"mem_avail_mb"`
-	At         int64   `json:"at"` // when it was measured (ms)
+	// DiskFreeMB is the free space on the computer's disk that holds the
+	// agent's machine (on a Mac, the volume Meshly's VM grows on), which the
+	// agent can't see from inside it. 0: not measured.
+	DiskFreeMB int   `json:"disk_free_mb,omitempty"`
+	At         int64 `json:"at"` // when it was measured (ms)
 }
 
 // HostReport comes from the agent's host reporter on every sync.
@@ -606,11 +610,13 @@ type LocalStatus struct {
 // LocalLabs is whether this machine runs Edorax's lab sessions, as its owner
 // sees it.
 type LocalLabs struct {
-	Share    bool   `json:"share"`             // the owner lets lab sessions run here
-	Possible bool   `json:"possible"`          // this machine can run them: KVM and the lab tools
-	Problem  string `json:"problem,omitempty"` // why it can't
-	Running  int    `json:"running"`           // lab sessions switched on here now
-	MemMB    int    `json:"mem_mb"`            // the memory their machines hold
+	Share    bool   `json:"share"`              // the owner lets lab sessions run here
+	Possible bool   `json:"possible"`           // this machine can run them: KVM and the lab tools
+	Problem  string `json:"problem,omitempty"`  // why it can't
+	NoTools  bool   `json:"no_tools,omitempty"` // the lab tools aren't installed: setting the machine up again installs them
+	Waiting  string `json:"waiting,omitempty"`  // why no new lab session comes here now, though it can run them (the owner's disk)
+	Running  int    `json:"running"`            // lab sessions switched on here now
+	MemMB    int    `json:"mem_mb"`             // the memory their machines hold
 }
 
 // LocalInstance is what runs here, as the laptop's owner sees it: sizes and

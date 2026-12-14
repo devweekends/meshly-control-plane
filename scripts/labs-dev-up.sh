@@ -1,9 +1,10 @@
 #!/bin/bash
 # A control plane and one lab machine on this Linux machine, for working on
 # labs (contracts/labs-api.yaml): run it inside a Linux machine or VM with
-# KVM (on a Mac with an M3 or later: a Lima VM with nested
-# virtualization). Both run as transient systemd services; the last line printed
-# is a Labs API service key. Then, on any machine that reaches port 9080:
+# KVM (on a Mac with an M3 or later and macOS 15 or later: a Lima VM with
+# nested virtualization, like the one the Meshly app makes). Both run as
+# transient systemd services; the last line printed is a Labs API service key.
+# Then, on any machine that reaches port 9080:
 #
 #   node sdk/labs-js/examples/try-labs.mjs "$PWD/sdk/labs-js/dist" cck_...
 #
