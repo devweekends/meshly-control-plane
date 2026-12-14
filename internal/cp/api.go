@@ -79,6 +79,12 @@ type Config struct {
 	// Signing in with Google (signin.go): both, or neither and the button is
 	// hidden. Signing in with GitHub uses the GitHub App above.
 	GoogleClientID, GoogleClientSecret string
+	// Email (mail.go, decision 0043): Resend's API key and the sender, such
+	// as "Meshly <no-reply@meshlycloud.com>", whose domain Resend has verified.
+	// No key: no email, and no password resets. MailLog writes emails to the
+	// log instead, for development only.
+	ResendKey, MailFrom, MailReplyTo string
+	MailLog                          bool
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
@@ -105,7 +111,7 @@ type Config struct {
 	ClientIPHeader string
 	// VPSEgress says whose VPSs send all their internet traffic through a
 	// gateway, leaving from its address instead of the provider's home
-	// (decision 0043): optin (or empty), those whose owners turn it on;
+	// (decision 0044): optin (or empty), those whose owners turn it on;
 	// community, every VPS in the community cloud as well; all, every VPS.
 	// It applies once a gateway is set up.
 	VPSEgress string
@@ -149,6 +155,14 @@ type Server struct {
 	google   *googleSignIn // signing in with Google (signin.go); nil: off
 	// signinKey signs the short-lived cookies of a sign-in with Google or GitHub.
 	signinKey []byte
+	// mailer sends email (mail.go); nil: none. mailSlots bounds sends in flight.
+	mailer    mailer
+	mailSlots chan struct{}
+	// resetKey keys reset codes and the email keys of limits (passwordreset.go).
+	resetKey []byte
+	// breached says whether a password is known from data breaches
+	// (throttle.go); tests put a fake here.
+	breached func(ctx context.Context, pw string) bool
 	// githubLimit keeps one person from asking for their repositories non-stop.
 	githubLimit *egressLimiter
 	// defaultBranchOf and repoOf read a repository before it is built
@@ -265,6 +279,8 @@ func New(cfg Config) (*Server, error) {
 		commitOf:   gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
 		google: google, signinKey: newSigninKey(cfg.PikoSecret),
+		mailer: newMailer(cfg), mailSlots: make(chan struct{}, mailSlots), resetKey: newResetKey(cfg.PikoSecret),
+		breached:    pwnedCheck(&http.Client{Timeout: 5 * time.Second}),
 		githubLimit: &egressLimiter{rate: githubListRate, burst: githubListBurst, buckets: map[string]*bucket{}},
 		lookupTXT:   resolver.LookupTXT,
 		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },
@@ -304,7 +320,7 @@ func (s *Server) Handler() http.Handler {
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /agent/v1/sync", s.handleSync)
-	mux.HandleFunc("POST "+proto.GatewaySyncPath, s.handleGatewaySync) // gateways (gateways.go, decision 0043)
+	mux.HandleFunc("POST "+proto.GatewaySyncPath, s.handleGatewaySync) // gateways (gateways.go, decision 0044)
 	mux.HandleFunc("GET "+proto.TunnelPath, s.handleAgentTunnel)
 	// VPS copies (vpscopies.go): packs up, copies kept, and what a restore downloads.
 	mux.HandleFunc("PUT /agent/v1/vps/{id}/packs/{pack}", s.handleVPSPutPack)

@@ -106,7 +106,9 @@ setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.
   --proxy.http.read-timeout 10m --proxy.http.write-timeout 1h --proxy.timeout 1h > $W/piko.log 2>&1 < /dev/null &
 # VPS copies go to a folder, or to S3 with VPS_COPIES=s3://… and its
 # VPS_COPIES_* variables set (docs/operations.md has a local test server).
-DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 VL_URL=http://127.0.0.1:9428 \
+# Emails (a password reset's link and code) are written to cp.log, unless
+# RESEND_API_KEY is set; MAIL_LOG= (empty) turns that off.
+MAIL_LOG=${MAIL_LOG-1} DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 VL_URL=http://127.0.0.1:9428 \
   REGISTRY_URL=http://127.0.0.1:5000 REGISTRY_HOST=127.0.0.1:9080 PIKO_SECRET=$SECRET VPS_COPIES=${VPS_COPIES:-$W/copies} \
   PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $W/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
   -tunnel-url http://127.0.0.1:9001 -meter-every 20s -app-url 'http://{name}.apps.localhost:9100/' > $W/cp.log 2>&1 < /dev/null &

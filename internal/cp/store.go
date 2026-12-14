@@ -190,6 +190,12 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_due BIGINT NOT NULL DEFAULT 0
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_max_ms BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS run_note TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS workloads_job ON workloads(job_id, created_at) WHERE job_id <> '';
+-- What each deployed image was built for (arch.go): its platforms as its
+-- registry listed them at deploy, e.g. linux/amd64,linux/arm64/v8. A machine
+-- that isn't x86 (a Mac's ARM VM) takes only images with a build for its CPU.
+CREATE TABLE IF NOT EXISTS image_platforms(
+  image TEXT NOT NULL, digest TEXT NOT NULL, platforms TEXT NOT NULL, read_at BIGINT NOT NULL,
+  PRIMARY KEY (image, digest));
 -- Custom domains (domains.go): a claim of a hostname for an app. status is
 -- pending (waiting for the TXT record), verified (proven: serves the app) or
 -- taken (another app verified this host first). Only one claim per host can be
@@ -370,7 +376,7 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_at BIGINT NOT NULL DEFAULT 0;
 -- ranges; '' for anyone.
 ALTER TABLE vps_ports ADD COLUMN IF NOT EXISTS allow TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS vps_systemd BOOLEAN NOT NULL DEFAULT FALSE;
--- A fixed place on the network (decision 0043). gateways: servers Meshly
+-- A fixed place on the network (decision 0044). gateways: servers Meshly
 -- rents that carry VPSs' private network, their fixed outgoing address and
 -- their own public addresses, over WireGuard. endpoint: where VPSs' tunnels
 -- reach it (host:port); egress_ip: the address VPSs' traffic leaves from;
@@ -469,6 +475,24 @@ CREATE TABLE IF NOT EXISTS lab_tickets(
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT '';
+-- password_resets: a request to reset a forgotten password (passwordreset.go,
+-- decision 0043). email_key stands for the address (keyed hash), so requests
+-- for addresses with no account (kind 'none', no user) hold no address. Only
+-- the link token's hash and the code's keyed hash are kept; a row is used at
+-- used_at, and kept 48 hours for the daily limits.
+CREATE TABLE IF NOT EXISTS password_resets(
+  id TEXT PRIMARY KEY, email_key TEXT NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  ip TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL DEFAULT '',
+  tries INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS password_resets_email ON password_resets(email_key, created_at);
+CREATE INDEX IF NOT EXISTS password_resets_ip ON password_resets(ip, created_at);
+CREATE INDEX IF NOT EXISTS password_resets_created ON password_resets(created_at);
+CREATE INDEX IF NOT EXISTS password_resets_token ON password_resets(token_hash) WHERE token_hash <> '';
+-- auth_failures: wrong passwords and reset codes, one row each, kept an hour
+-- (throttle.go): past a key's allowance, the next try waits.
+CREATE TABLE IF NOT EXISTS auth_failures(key TEXT NOT NULL, at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key, at);
+CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

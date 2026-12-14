@@ -175,7 +175,8 @@ func (s *Server) assignBuilds() {
 		var id, wname, machine string
 		if tx.QueryRow(`SELECT b.id, w.name FROM builds b JOIN workloads w ON w.id = b.workload_id
 WHERE b.status = 'queued' ORDER BY b.created_at LIMIT 1 FOR UPDATE OF b SKIP LOCKED`).Scan(&id, &wname) != nil ||
-			tx.QueryRow(`SELECT id FROM machines m WHERE role = 'builder' AND status = 'online'
+			// x86 builders only: what they build must run on x86 machines (arch.go).
+			tx.QueryRow(`SELECT id FROM machines m WHERE role = 'builder' AND status = 'online' AND m.arch IN ('', 'amd64')
 AND NOT EXISTS (SELECT 1 FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = m.id AND b.status = 'building')
 ORDER BY last_seen DESC LIMIT 1`).Scan(&machine) != nil {
 			tx.Rollback()

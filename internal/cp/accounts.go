@@ -186,8 +186,8 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	case !plainText(c.Name, 60):
 		fail(w, 400, "enter your name (up to 60 characters)")
 		return
-	case !viaProvider && (len(c.Password) < 8 || len(c.Password) > 200):
-		fail(w, 400, "use a password of 8 to 200 characters")
+	case !viaProvider && s.newPasswordProblem(r.Context(), c.Password, "") != "":
+		fail(w, 400, s.newPasswordProblem(r.Context(), c.Password, ""))
 		return
 	case viaProvider && s.signinOwner(pending.Provider, pending.Subject) != "":
 		fail(w, 409, "this account already signs in to Meshly: log in instead")
@@ -264,6 +264,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &c) {
 		return
 	}
+	// Guessing limits (throttle.go): checked before the password, so a try
+	// that must wait learns nothing; a wrong password and an unknown email
+	// count the same.
+	now := time.Now()
+	keys := signinKeys("login", s.emailKey(c.Email), s.limitIP(r))
+	if wait := s.waitFor(keys, now); wait > 0 {
+		tooMany(w, wait, "too many wrong passwords: reset your password, or wait")
+		return
+	}
 	var hash string
 	u, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+`, u.pass_hash FROM users u LEFT JOIN orgs o ON o.id = u.org_id
 WHERE u.email = ?`, normEmail(c.Email)), &hash)
@@ -277,9 +286,11 @@ WHERE u.email = ?`, normEmail(c.Email)), &hash)
 		return
 	}
 	if err != nil || !passwordMatches(hash, c.Password) {
+		s.failed(keys, now)
 		fail(w, 401, "wrong email or password")
 		return
 	}
+	s.forgive(keys[0].key) // this address's own failures; the others' stay
 	// The password step of a Google or GitHub sign-in (signin.go): with the
 	// account's password given, the provider that vouched for its email joins it.
 	if p, ok := s.pendingOf(r); ok && p.Email == u.Email {

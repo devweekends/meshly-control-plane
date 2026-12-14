@@ -192,7 +192,7 @@ const (
 	VPSCanMetadata = "metadata" // Spec.Metadata, as /run/meshly/metadata.json
 	VPSCanSnapshot = "snapshot" // Spec.CopyNow and VPSCopy.Now (decision 0039)
 	VPSCanGrow     = "grow"     // a bigger Spec.DiskMB grows its disk while it runs (decision 0038)
-	VPSCanNet      = "net"      // Spec.Net: a WireGuard tunnel to a gateway (decision 0043)
+	VPSCanNet      = "net"      // Spec.Net: a WireGuard tunnel to a gateway (decision 0044)
 )
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -351,12 +351,12 @@ type VPSSpec struct {
 	// machine sends one at once, not at its usual time, once per increase,
 	// and says which request it answers (VPSCopy.Now).
 	CopyNow int64 `json:"copy_now,omitempty"`
-	// Net (decision 0043) is its place on Meshly's private network, reached
+	// Net (decision 0044) is its place on Meshly's private network, reached
 	// through a gateway over WireGuard; nil without one.
 	Net *VPSNet `json:"net,omitempty"`
 }
 
-// VPSNet is how a VPS reaches Meshly's private network (decision 0043). Its
+// VPSNet is how a VPS reaches Meshly's private network (decision 0044). Its
 // machine gives it a tunnel interface, meshly0, holding Address, with a
 // WireGuard key of this placement's own (reported as VPSReport.WGKey: the
 // private key never leaves the machine), whose one peer is the gateway.
@@ -529,7 +529,7 @@ type VPSReport struct {
 	Setup     string `json:"setup,omitempty"`
 	SetupExit int    `json:"setup_exit,omitempty"`
 	// WGKey is the WireGuard public key of this placement's tunnel (decision
-	// 0043), made on its machine when it first needs one; NetError why its
+	// 0044), made on its machine when it first needs one; NetError why its
 	// tunnel isn't up ("" when it is, or it has none).
 	WGKey    string `json:"wg_key,omitempty"`
 	NetError string `json:"net_error,omitempty"`

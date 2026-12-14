@@ -1,4 +1,4 @@
-# 0043. A VPS's own place on the network: a private address, a fixed way out and a public address, through Meshly's gateways
+# 0044. A VPS's own place on the network: a private address, a fixed way out and a public address, through Meshly's gateways
 
 Status: Accepted · 2026-12-11 · Builds on [0020](0020-vps-first-version.md), [0036](0036-vps-links-and-domains.md) · Research: [Making Meshly VPS work like EC2](../../reports/Making%20Meshly%20VPS%20work%20like%20EC2.md) (phase 4: items 18, 16, 17 and 10)
 

@@ -84,7 +84,7 @@ Request (`SyncRequest`):
   `snapshot`, [decision 0039](../docs/decisions/0039-vps-snapshots.md),
   `grow`, [decision 0038](../docs/decisions/0038-vps-resize.md), and `net`:
   `wg` is installed and the kernel makes WireGuard interfaces, asked again
-  every 10 minutes, [decision 0043](../docs/decisions/0043-vps-network-through-gateways.md);
+  every 10 minutes, [decision 0044](../docs/decisions/0044-vps-network-through-gateways.md);
   an agent that predates one doesn't list it, and ignores it),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
@@ -104,7 +104,7 @@ Request (`SyncRequest`):
   and `setup_exit`: how its setup script went, [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md);
   `boot` is `rescue` in rescue mode.
   `wg_key` (a VPS with `net`): the WireGuard public key of this placement's
-  tunnel; `net_error`: why the tunnel couldn't be made, [decision 0043](../docs/decisions/0043-vps-network-through-gateways.md).
+  tunnel; `net_error`: why the tunnel couldn't be made, [decision 0044](../docs/decisions/0044-vps-network-through-gateways.md).
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -189,7 +189,7 @@ Answer (`SyncResponse`), always the full desired state:
   ([decision 0039](../docs/decisions/0039-vps-snapshots.md)), while a
   snapshot waits: the agent sends a copy at once, once per increase, and
   its copy record (and an unchanged one) carries `now`, the request it answers.
-  `net` ([decision 0043](../docs/decisions/0043-vps-network-through-gateways.md)):
+  `net` ([decision 0044](../docs/decisions/0044-vps-network-through-gateways.md)):
   `{address, network, gateway, gateway_key, egress?, mtu?}`, its tunnel to a
   gateway. The agent makes the tunnel once the VPS runs: a WireGuard interface
   made in the machine's own namespace with this placement's key
@@ -484,7 +484,7 @@ as sshd does on a dropped connection.
 
 ## Gateways: `POST /gateway/v1/sync` (Bearer gateway token)
 
-A gateway ([decision 0043](../docs/decisions/0043-vps-network-through-gateways.md))
+A gateway ([decision 0044](../docs/decisions/0044-vps-network-through-gateways.md))
 is a server Meshly rents, running `meshly-gateway` (installed by
 `/install-gateway.sh` with the token from Admin → Gateways, kept in
 `/etc/meshly-gateway/gateway.env`; the control plane keeps only its hash). An
@@ -526,7 +526,7 @@ The gateway applies a state whole, in this order:
 
 It applies again every 10 minutes, and at once when its interface or table is
 gone. When it stops, what it did stays in place. The rules themselves are in
-decision 0043.
+decision 0044.
 
 ## Lab sessions (machines with the `labs` role)
 

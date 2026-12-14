@@ -20,7 +20,7 @@ import (
 	"fyp/internal/wgkey"
 )
 
-// Gateways (decision 0043): servers Meshly rents near its providers that give
+// Gateways (decision 0044): servers Meshly rents near its providers that give
 // VPSs a fixed place on the network, over WireGuard:
 //
 //   - a private network for each owner (an organization, or a person in the

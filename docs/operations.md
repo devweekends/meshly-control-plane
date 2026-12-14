@@ -9,7 +9,7 @@ Only Taimoor deploys to the live server.
 | Machine | What | Notes |
 |---|---|---|
 | Main server (`multivendor`) | Everything below | AWS, Sydney (`ap-southeast-2`), t3.small, 30 GB, Amazon Linux 2023. SSH as `ec2-user` with `multivendor-key.pem` |
-| `meshly-builder` | Builds apps from source | AWS, same zone, c7i-flex.large, Docker + Railpack + BuildKit. **Costs about $0.11 an hour, so keep it stopped when idle.** Its public IP changes on every start |
+| `meshly-builder` | Builds apps from source | AWS, same zone, Docker + Railpack + BuildKit. **t3.micro (2 vCPU, 1 GB) and stopped since 2026-11-29**, after 22 idle days running as a c7i-flex.large (~$0.11 an hour). Builds wait in the queue while it is stopped, and big apps (Next.js, Rails) may run out of memory at this size: change the type back for those. Its public IP changes on every start |
 | `meshly-amd-1`, `meshly-amd-2` | Community capacity | Oracle Cloud Always Free, 1 GB, Oracle Linux 9, Mumbai. SSH as `opc` with `meshly-oci` |
 
 The main server's security group decides who can reach SSH. If SSH times out, check that your current IP is allowed; home ISPs change it.
@@ -101,6 +101,34 @@ sudo journalctl -u meshly-cp -n 50 --no-pager | grep -i "google"
 ```
 
 Sign-ins under way use a key made from `PIKO_SECRET`. Changing that secret only makes people who are halfway through a sign-in start again.
+
+## Email and password resets
+
+The control plane emails people who forgot their password, through Resend ([0043](decisions/0043-reset-a-forgotten-password.md)). Without a key, **Forgot password?** is hidden and nothing else changes.
+
+1. **Verify the domain in Resend.** Under **Domains**, add `meshlycloud.com`. Resend lists the DNS records it needs: SPF (TXT and MX on a `send` name) and DKIM (TXT `resend._domainkey`). The Cloudflare admin adds them exactly as listed; TXT and MX records are never proxied. Also add DMARC, which Gmail and Yahoo expect: TXT `_dmarc` = `v=DMARC1; p=none;`, tightened to `p=quarantine` once mail flows well. Then press **Verify** in Resend. Until it says Verified, Resend refuses to send from the domain, and the log says so.
+2. **Make a key that can only send.** Under **API Keys**, create one with **Sending access**, limited to `meshlycloud.com`. Revoke any key that was ever pasted into a chat, a ticket or a file.
+3. **Put it on the main server** without showing it:
+
+   ```bash
+   sudo bash -c 'read -rsp "Resend API key: " k; echo; { echo "RESEND_API_KEY=$k"; echo "MAIL_FROM=Meshly <no-reply@meshlycloud.com>"; } >> /etc/meshly/meshly.env'
+   ```
+
+   ```bash
+   sudo systemctl restart meshly-cp
+   ```
+
+   `MAIL_REPLY_TO=support@meshlycloud.com` sends replies there once that mailbox exists.
+4. **Give the control plane visitors' real addresses**, or the limits per address are off and only the limits per email count. That is the same setup as VPS link allow-lists ([0042](decisions/0042-vps-link-allow-lists.md): step 4 under **Before turning on VPS links**, below), plus `proxy_set_header X-Real-IP $remote_addr;` in the dashboard's `location /`, not only the links'. Without that line, a visitor could send their own `X-Real-IP`. Then `CLIENT_IP_HEADER=X-Real-IP` in `meshly.env`. It was not set on the live server (checked 2026-12-13).
+5. **Check it.** The log says how email is sent, and each email's kind and masked address:
+
+   ```bash
+   sudo journalctl -u meshly-cp -n 200 --no-pager | grep -i "email"
+   ```
+
+   Then use **Forgot password?** with your own address. If a reset never arrives, the log has Resend's reason, for example a domain that isn't verified.
+
+Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
 
 ## Addresses
 
@@ -256,7 +284,7 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
 
    Cloudflare's Free plan takes bodies up to 100 MB.
 4. **Providers need xfsprogs** (`apt install xfsprogs` / `dnf install xfsprogs`) for their VPS disk store; a machine without it reports `vps_store_error` and gets no VPSs. The agent makes `vps-store.xfs` (sparse, `-vps-store-gb`, default 200) in its state folder when that folder isn't on XFS.
-   They also need `nftables` for the guardrails around VPS networks: without `nft`, VPSs still run, and the agent logs `the guardrails around VPS networks aren't in place`. To see them: `sudo nft list table inet meshly_vps_<machine id, with _ for ->`. And a range of user ids for VPSs' own user namespaces: `meshly join` and the laptop installer add `containers:2147483647:2147483648` to `/etc/subuid` and `/etc/subgid`; on a machine that joined before 2026-11-30, add the line to both files by hand, then restart the agent. VPSs made after that get a user namespace; running ones keep theirs until they are made again.
+   They also need `nftables` for the guardrails around VPS networks: without `nft`, VPSs still run, and the agent logs `the guardrails around VPS networks aren't in place`. To see them: `sudo nft list table inet meshly_vps_<machine id, with _ for ->`. And a range of user ids for VPSs' own user namespaces: `meshly join` and the laptop installer add `containers:2147483647:2147483648` to `/etc/subuid` and `/etc/subgid`; on a machine that joined before 2026-11-30, add the line to both files by hand, then restart the agent. VPSs made after that get a user namespace; running ones keep theirs until they are made again. Agents from before 2026-12-11 couldn't start VPSs with the line (`creating /etc/mtab symlink: value too large for defined data type`, or `Permission denied` on `vps-root`): update the agent first ([incident](incidents/2026-12-11-vps-userns-mtab-eoverflow.md)). Where the runtime still refuses user namespaces, the agent logs `vps: no user namespaces for containers here` and runs VPSs without one.
 
 5. **The write log** ([0022](decisions/0022-vps-write-log.md)) needs nothing on the server beyond 3. On providers the agent serves VPS disks through NBD where it can (root and the `nbd` module, which it loads; WSL2's kernel has it); `-vps-write-log=false` keeps the photos-only way. Its log says `VPS disks are served through NBD` or why not.
 
@@ -336,7 +364,7 @@ VPSs on the machine keep running through an agent restart (checked on the local 
 
 **From the agent of 2026-12-01 on** ([0037](decisions/0037-vps-rescue-setup-metadata.md)): setup scripts, rescue mode and `/run/meshly/metadata.json`. The control plane refuses rescue mode on a machine whose agent doesn't list it (`vps_can`). A container made by an older agent gets the metadata mount when it is next made. The same agent resizes a VPS in place ([0038](decisions/0038-vps-resize.md)); an older one applies a new size only when it next makes the container. It also grows a VPS's disk while it runs; that needs `resize2fs` and `losetup` on the provider (e2fsprogs and util-linux, in every distribution's base), and an older agent is refused. It also sends a copy at once when a snapshot asks ([0039](decisions/0039-vps-snapshots.md)); snapshots of a VPS on an older agent are refused. Snapshots live with the copies (`VPS_COPIES`): their packs stay in the bucket while they are kept, so the bucket grows with them.
 
-**From the agent of 2026-12-11 on** ([0043](decisions/0043-vps-network-through-gateways.md)): VPSs' tunnels to Meshly's gateways.
+**From the agent of 2026-12-11 on** ([0044](decisions/0044-vps-network-through-gateways.md)): VPSs' tunnels to Meshly's gateways.
 
 - **It needs `wireguard-tools`** on the machine: `apt install wireguard-tools`, or `dnf install wireguard-tools`.
 - **Where it comes from:** `meshly join` and the desktop app's installer add it. A laptop that was set up before gets it in the background the next time its agent starts, and the agent notices within 10 minutes, with no restart.
@@ -375,7 +403,7 @@ While it is stopped, builds wait in the queue. Its agent only dials out, so the 
 
 ## Gateways
 
-Gateways ([0043](decisions/0043-vps-network-through-gateways.md)) carry VPSs' private network, their fixed outgoing address and their own public addresses. Until one runs, each VPS's **Network** tab says the private network isn't set up, and nothing changes for anyone. Add each gateway to [What runs where](#what-runs-where) once it exists.
+Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' private network, their fixed outgoing address and their own public addresses. Until one runs, each VPS's **Network** tab says the private network isn't set up, and nothing changes for anyone. Add each gateway to [What runs where](#what-runs-where) once it exists.
 
 ### Before strangers use one
 

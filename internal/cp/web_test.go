@@ -62,6 +62,8 @@ func newTestServerWith(t *testing.T, edit func(*Config)) (*Server, string) {
 	s.imageInfoOf = func(context.Context, string, string) (imageInfo, error) {
 		return imageInfo{}, errors.New("no registry in tests")
 	}
+	// No Have I Been Pwned in tests: one known password stands for a leaked one.
+	s.breached = func(_ context.Context, pw string) bool { return pw == leakedPassword }
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { ts.Close(); s.Close() })
 	return s, ts.URL
@@ -75,7 +77,8 @@ type client struct {
 	base   string
 	c      *http.Client
 	token  string
-	native bool // desktop app or CLI
+	native bool              // desktop app or CLI
+	header map[string]string // sent with every request, such as X-Real-IP
 }
 
 func newWeb(t *testing.T, base string) *client {
@@ -93,6 +96,9 @@ func (cl *client) do(method, path string, in, out any) int {
 	body, _ := json.Marshal(in)
 	req, _ := http.NewRequest(method, cl.base+path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range cl.header {
+		req.Header.Set(k, v)
+	}
 	if cl.native {
 		req.Header.Set(clientHeader, "desktop")
 		if cl.token != "" {

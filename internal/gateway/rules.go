@@ -1,4 +1,4 @@
-// Package gateway is Meshly's gateway (decision 0043): a server Meshly rents
+// Package gateway is Meshly's gateway (decision 0044): a server Meshly rents
 // near its providers, a WireGuard hub that gives VPSs their private network,
 // a fixed outgoing address and public addresses of their own. It asks the
 // control plane what to do (proto.GatewaySyncPath) and does it with wg(8),

@@ -1,4 +1,4 @@
-// Package wgkey makes and checks WireGuard keys (decision 0043). A private
+// Package wgkey makes and checks WireGuard keys (decision 0044). A private
 // key is 32 random bytes, clamped as Curve25519 wants; its public key is the
 // curve's base point multiplied by it. Both are written in base64, as wg(8)
 // writes them.

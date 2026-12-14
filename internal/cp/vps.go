@@ -174,7 +174,7 @@ func vpsTargets(q querier, v vpsPlace, exclude string, now int64) ([]vpsTarget, 
 		room     int
 		setAside bool
 		oldGen   int64 // the generation of the older disk it keeps; -1: none
-		net      bool  // its agent can make a VPS's tunnel to a gateway (decision 0043)
+		net      bool  // its agent can make a VPS's tunnel to a gateway (decision 0044)
 	}
 	infos := map[string]info{}
 	// A VPS on a private network goes, when it can, where its tunnel can be made.
@@ -204,7 +204,8 @@ FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, 
 	var fit []vpsTarget
 	for _, m := range scanMachines(rows) {
 		in, ok := infos[m.ID]
-		if !ok || m.orgID != v.orgID || m.FreeCPUMilli < v.cpu || m.FreeMemMB < v.mem || m.RuntimeError != "" {
+		// A VPS's disk is an x86 system: an ARM machine (a Mac's VM) can't boot it.
+		if !ok || m.orgID != v.orgID || m.FreeCPUMilli < v.cpu || m.FreeMemMB < v.mem || m.RuntimeError != "" || !m.x86() {
 			continue
 		}
 		if in.oldGen >= 0 && !in.setAside {
@@ -375,7 +376,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		return nil, nil, err
 	}
 	links := s.machineLinks(machineID)
-	nets := s.machineNets(machineID) // decision 0043 (vpsnet.go)
+	nets := s.machineNets(machineID) // decision 0044 (vpsnet.go)
 	for i := range keep {
 		keep[i].Keys = s.sshKeysOf(owners[keep[i].ID])
 		if s.copies != nil {
@@ -458,7 +459,7 @@ FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
 		}
 		applyBoot(tx, rep, boot, failedUnits, bootNote, now)
 		applySetup(tx, rep, setupState, setupExit, now)
-		if gw := applyNet(tx, rep, generation, now); gw != "" { // decision 0043 (gateways.go)
+		if gw := applyNet(tx, rep, generation, now); gw != "" { // decision 0044 (gateways.go)
 			gateways = append(gateways, gw)
 		}
 		if rep.Doing != doing {
@@ -673,7 +674,7 @@ type vpsView struct {
 	Boot          bootInfo       `json:"boot"`
 	Ports         *portsInfo     `json:"ports,omitempty"`     // its page only (links.go)
 	Snapshots     *snapshotsInfo `json:"snapshots,omitempty"` // its page only (vpssnapshots.go)
-	Network       *netInfo       `json:"network,omitempty"`   // its page only (vpsnet.go, decision 0043)
+	Network       *netInfo       `json:"network,omitempty"`   // its page only (vpsnet.go, decision 0044)
 	SSH           *sshInfo       `json:"ssh,omitempty"`
 	Events        []vpsEntry     `json:"events,omitempty"`
 }
@@ -1126,7 +1127,7 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 		}
 	}
 	// Its links and custom domains go with it (decision 0036), and its
-	// addresses (decision 0043).
+	// addresses (decision 0044).
 	tx.Exec(`DELETE FROM vps_ports WHERE vps_id = ?`, v.id)
 	gateway := leaveNetwork(tx, v.id, now)
 	hosts, err := deleteVPSClaims(tx, v.id, 0)

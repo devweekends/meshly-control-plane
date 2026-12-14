@@ -113,7 +113,7 @@ PY
 # plane, COMMIT, SHA256SUMS, and what providers download: Meshly.zip, the
 # agent, the lab tools (labs-linux-*.tar.gz), and the CLI for each system,
 # named meshly-* (or ccloud-*, its name before 2026-11-23, decision 0033), as
-# is Meshly's gateway (meshly-gateway-amd64 and -arm64, decision 0043). Any
+# is Meshly's gateway (meshly-gateway-amd64 and -arm64, decision 0044). Any
 # other name is refused.
 unbundle() {
   local zip=$1 dir=$2 sha=$3

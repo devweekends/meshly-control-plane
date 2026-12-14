@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs Meshly's gateway (decision 0043) on a server Meshly rents: the
+# Installs Meshly's gateway (decision 0044) on a server Meshly rents: the
 # WireGuard hub that gives VPSs their private network, a fixed outgoing
 # address and public addresses of their own. Run it as root on a fresh Ubuntu
 # or Debian server (nothing else on it: the gateway keeps its own firewall),

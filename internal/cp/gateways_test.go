@@ -54,7 +54,7 @@ func newPub(t *testing.T) string {
 	return pub
 }
 
-// Gateways (decision 0043): the platform admin adds one and its token
+// Gateways (decision 0044): the platform admin adds one and its token
 // installs it; once it has said its key, VPS owners turn their networks on.
 // Each owner's VPSs share a /22 and keep their addresses; a machine hears
 // its VPSs' tunnels, and a gateway lists a VPS only with its current

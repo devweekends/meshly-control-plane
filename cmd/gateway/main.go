@@ -1,4 +1,4 @@
-// Command gateway is Meshly's gateway (decision 0043): a WireGuard hub on a
+// Command gateway is Meshly's gateway (decision 0044): a WireGuard hub on a
 // server Meshly rents, which gives VPSs their private network, a fixed
 // outgoing address and public addresses of their own. install-gateway.sh
 // (served by the control plane) installs it as a systemd service.

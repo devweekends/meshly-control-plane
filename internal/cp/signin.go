@@ -370,7 +370,8 @@ func signinBack(w http.ResponseWriter, r *http.Request, f signinFlow, note strin
 
 // handleProviders says which buttons the sign-in pages show.
 func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]bool{providerGoogle: s.google != nil, providerGitHub: s.app != nil})
+	// reset: this server sends email, so a forgotten password can be reset.
+	writeJSON(w, 200, map[string]bool{providerGoogle: s.google != nil, providerGitHub: s.app != nil, "reset": s.mailer != nil})
 }
 
 // handleSigninStart sends someone to a provider. ?link=1 adds it to the
@@ -661,7 +662,9 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request, u account)
 
 // handleSetPassword sets a first password (an account made with Google or
 // GitHub needs one for the desktop app and the CLI) or changes it. Changing it
-// ends the account's other sessions.
+// ends the account's other sessions and any reset under way, and either way an
+// email tells the owner (decision 0043). Wrong current passwords count against
+// the same limits as signing in.
 func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u account) {
 	var req struct {
 		Current  string `json:"current"`
@@ -670,17 +673,26 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if len(req.Password) < 8 || len(req.Password) > 200 {
-		fail(w, 400, "use a password of 8 to 200 characters")
-		return
-	}
-	var old string
-	if err := s.db.QueryRow(`SELECT pass_hash FROM users WHERE id = ?`, u.ID).Scan(&old); err != nil {
+	var old, name string
+	if err := s.db.QueryRow(`SELECT pass_hash, name FROM users WHERE id = ?`, u.ID).Scan(&old, &name); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	if old != "" && !passwordMatches(old, req.Current) {
-		fail(w, 403, "your current password is not right")
+	now := time.Now()
+	keys := signinKeys("login", s.emailKey(u.Email), s.limitIP(r))
+	if old != "" {
+		if wait := s.waitFor(keys, now); wait > 0 {
+			tooMany(w, wait, "too many wrong passwords")
+			return
+		}
+		if !passwordMatches(old, req.Current) {
+			s.failed(keys, now)
+			fail(w, 403, "your current password is not right")
+			return
+		}
+	}
+	if p := s.newPasswordProblem(r.Context(), req.Password, old); p != "" {
+		fail(w, 400, p)
 		return
 	}
 	hash, err := hashPassword(req.Password)
@@ -695,6 +707,8 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 	if old != "" {
 		s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, u.ID, hashToken(sessionToken(r)))
 	}
+	s.db.Exec(`UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at = 0`, now.UnixMilli(), u.ID)
+	s.sendMail(s.changedMail(u.Email, name, old == "", false, r, now))
 	log.Printf("accounts: %s set a password", u.Email)
 	writeJSON(w, 200, s.signinsOf(u.ID))
 }

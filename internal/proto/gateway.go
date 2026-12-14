@@ -1,6 +1,6 @@
 package proto
 
-// Gateways (decision 0043): servers Meshly runs that carry VPSs' private
+// Gateways (decision 0044): servers Meshly runs that carry VPSs' private
 // network, their fixed outgoing address and their own public addresses,
 // over WireGuard. A gateway asks the control plane what to do (POST
 // GatewaySyncPath, with its token as a Bearer) and does it: one WireGuard
