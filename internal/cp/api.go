@@ -109,6 +109,12 @@ type Config struct {
 	// then can a VPS link be limited to some addresses (decision 0042);
 	// empty: off.
 	ClientIPHeader string
+	// VPSEgress says whose VPSs send all their internet traffic through a
+	// gateway, leaving from its address instead of the provider's home
+	// (decision 0044): optin (or empty), those whose owners turn it on;
+	// community, every VPS in the community cloud as well; all, every VPS.
+	// It applies once a gateway is set up.
+	VPSEgress string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration
@@ -317,6 +323,7 @@ func (s *Server) Handler() http.Handler {
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /agent/v1/sync", s.handleSync)
+	mux.HandleFunc("POST "+proto.GatewaySyncPath, s.handleGatewaySync) // gateways (gateways.go, decision 0044)
 	mux.HandleFunc("GET "+proto.TunnelPath, s.handleAgentTunnel)
 	// VPS copies (vpscopies.go): packs up, copies kept, and what a restore downloads.
 	mux.HandleFunc("PUT /agent/v1/vps/{id}/packs/{pack}", s.handleVPSPutPack)
@@ -617,8 +624,11 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 			changed = true
 		}
 	}
-	if len(req.VPS) > 0 && applyVPS(tx, machineID, req.VPS, now) {
-		changed = true
+	var gateways []string // gateways whose peers changed (gateways.go)
+	if len(req.VPS) > 0 {
+		var vpsChanged bool
+		vpsChanged, gateways = applyVPS(tx, machineID, req.VPS, now)
+		changed = changed || vpsChanged
 	}
 	if len(req.Labs) > 0 {
 		applyLabs(tx, machineID, req.Labs)
@@ -663,6 +673,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	for _, g := range gateways {
+		s.waits.wake(gatewayWait(g))
 	}
 	if s.logs != nil {
 		s.logs.add(history)

@@ -67,7 +67,11 @@ func TestLinkErrorText(t *testing.T) {
 		"nothing answers on port 5173 inside box": "Nothing answers on port 5173 of box",
 		"unknown session kind port":               "This site's machine needs an update",
 		`net/http: HTTP/1.x transport connection broken: malformed HTTP response "SSH-2.0-OpenSSH_9.6"`: "Port 5173 of box isn't a website",
-		"its machine has no tunnel open right now: try again in a few seconds":                          "This site can't be reached right now",
+		// The same SSH server, when its greeting arrives before the visit
+		// is sent (CI saw this on 2026-12-14).
+		"readLoopPeekFailLocked: %!w(<nil>)":                                                  "Port 5173 of box isn't a website",
+		"readLoopPeekFailLocked: read tcp 127.0.0.1:1->127.0.0.1:2: connection reset by peer": "This site can't be reached right now",
+		"its machine has no tunnel open right now: try again in a few seconds":                "This site can't be reached right now",
 	} {
 		if title, _ := linkErrorText(tg, why); title != want {
 			t.Errorf("%q: %q, want %q", why, title, want)
