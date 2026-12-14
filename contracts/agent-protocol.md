@@ -469,14 +469,25 @@ has the lab tools and `/dev/kvm` opens. The tools are the `-labs-firecracker`,
 Firecracker's `jailer` beside `firecracker` (or `-labs-jailer`) and Podman,
 since every lab machine runs jailed; the installers put them there (`meshly join` downloads `labs-linux-ARCH.tar.gz` from
 the control plane when the machine has KVM; the Meshly app's
-`install-agent.sh` takes it from Meshly.zip; both check its SHA256SUMS). The
+`install-agent.sh` takes it from Meshly.zip on Windows, and downloads it from
+the control plane in a Mac's VM; both check its SHA256SUMS). In a Mac's VM,
+`/dev/kvm` comes from nested virtualization: Apple M3 or later, macOS 15 or
+later, Lima 1.0 or later. The
 agent opens its lab disk store only once the owner shares the machine with
 labs, so a machine that never does sets nothing up. Its host report then says `"labs": true` (or `false` with
-`labs_error`), always with `arch` (`amd64`, `arm64`). Lab sessions go only to
+`labs_error`), always with `arch` (`amd64`, `arm64`; an agent too old to
+report it counts as `amd64`). Lab sessions go only to
 machines with the `labs` role that report `labs`, while memory is left in
 the machine's offer: an organization's sessions to its own servers first
 (nobody pays there), then to community machines, never to another
-organization's.
+organization's. Next, machines that are not Macs go before Macs (`os`
+`mac`): a Mac's lab machines run nested in its VM, and are slower. A session
+goes only to lab machines whose CPU type (`amd64`, or `arm64` such as a Mac's
+VM) has a build of every machine's image, read from the registry when the
+session is created; an image whose builds can't be read may run on either,
+and `edorax-labvm` on `vm` machines runs on both. Before it makes a lab, the
+agent checks that the image is built for its own CPU, and fails the session
+with that reason when it isn't.
 
 The `labs` role is the owner's choice, not the admin's: the host report says
 `"labs_share": true` while the owner shares the machine with labs (the
@@ -518,6 +529,7 @@ The sync answer lists every session the machine keeps, in `labs`:
 - More machines (up to five): each boots from a reflink copy of its image's disk, on the session's own network: a bridge (`cclb…`) with one TAP device (`cclt…`) per machine, in a network namespace of the session's own (`cclab-…`, each TAP owned by its machine's user; not jailed, on the host, with the host's firewall off for it), and no way out. Machine N gets `10.66.0.N+2` through the kernel's `ip=` and every machine's name through `labs.hosts=`. Setup runs on the other machines first, in order, then on the main one; then the boot scripts.
 - `vm: true` (Docker, systemd and storage labs): the image `edorax-labvm` becomes `-labs-vm-image` (default `ubuntu:24.04`), `-labs-vm-packages` are added (default: systemd, udev, LVM, parted, Docker's engine with compose and buildx, and the tools those labs use; systemd must be one), the images in `-labs-vm-images` (default: the six Edorax's Docker labs use) are saved into the disk, and the machine boots its systemd. The disk is booted once after it is made (a `vmdisk` template): Docker loads the saved images, and the boot's journal and machine id are cleared. Before the setup and on every start, the agent waits for the boot to finish and has systemd start Docker's engine (and loads any images still saved). Its disk gets an `/etc/fstab` line for the root disk when the image has none, as a cloud image has. A copy restored from its snapshot keeps the snapshot's machine id: its journal is kept under that id.
 - Templates are kept within `-labs-store-gb` (default 20): before a template is made, the least recently used others go, never one being made or used in the last 10 minutes. When the store is an image file, the space they freed is trimmed, so the file shrinks on the machine's disk.
+- The owner's own disk: when the desktop app reports its free space (`disk_free_mb`, a Mac's, where the VM grows), labs leave 10 GB of it free. Below that, idle templates go (once a minute at most), no template is made, and the host report says `labs: false` with the reason in `labs_error`, so the control plane sends no new session here; sessions already here go on. A figure more than 5 minutes old doesn't count.
 
 The sync request reports each listed session in `labs`:
 `{"id", "generation", "state": "preparing"|"ready"|"stopped"|"failed", "step"?, "percent"?, "detail"?, "error"?}`.
@@ -540,4 +552,4 @@ above). The agent keeps its tunnel while it keeps a VPS or a lab session.
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
 | `POST /local/pause` / `resume` | stop and start sharing |
 | `POST /local/labs` | `{share}`: run lab sessions here and no apps, or stop; `share: true` is refused (409, with why) when the machine can't run labs |
-| `POST /local/device` | the whole computer's CPU and memory (Windows) |
+| `POST /local/device` | the whole computer's CPU and memory (Windows, Macs), and the free space on its own disk (`disk_free_mb`, Macs) |
