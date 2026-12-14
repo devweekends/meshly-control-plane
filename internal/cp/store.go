@@ -193,6 +193,8 @@ CREATE INDEX IF NOT EXISTS workloads_job ON workloads(job_id, created_at) WHERE 
 -- What each deployed image was built for (arch.go): its platforms as its
 -- registry listed them at deploy, e.g. linux/amd64,linux/arm64/v8. A machine
 -- that isn't x86 (a Mac's ARM VM) takes only images with a build for its CPU.
+-- Lab images are kept here too, read when a lab session is created (labs.go);
+-- read_at then also says when the name's tag was last seen pointing here.
 CREATE TABLE IF NOT EXISTS image_platforms(
   image TEXT NOT NULL, digest TEXT NOT NULL, platforms TEXT NOT NULL, read_at BIGINT NOT NULL,
   PRIMARY KEY (image, digest));
@@ -458,6 +460,10 @@ CREATE TABLE IF NOT EXISTS lab_sessions(
 -- stopping: stopped through the API, and its machine hasn't said its machines
 -- have stopped yet (a start waits for that, labs.go handleLabPower).
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS stopping BOOLEAN NOT NULL DEFAULT false;
+-- arches: the CPU types (Go's names, comma-separated) whose lab machines can
+-- run every machine of the session, read from its images when it was created.
+-- Sessions made before it count as x86 only, as they ran.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS arches TEXT NOT NULL DEFAULT 'amd64';
 CREATE INDEX IF NOT EXISTS lab_sessions_machine ON lab_sessions(machine_id);
 -- A lab session holds at most one open lease (labs.go, syncLabLeases).
 CREATE UNIQUE INDEX IF NOT EXISTS leases_lab_open ON leases(instance_id) WHERE role = 'lab' AND end_at = 0;

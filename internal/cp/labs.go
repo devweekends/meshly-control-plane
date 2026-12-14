@@ -8,7 +8,7 @@ package cp
 // the sessions, places them, and carries checks and terminals through the
 // agent's tunnel to the guest agent in the machine (internal/labguest).
 //
-//	placeLabs    a starting session gets a lab machine with room
+//	placeLabs    a starting session gets a lab machine with room, of a CPU type its images run on
 //	desiredLabs  a machine's sessions, in its sync answer
 //	applyLabs    what the agent says: preparing, ready, stopped, failed
 //	reapLabs     expiry, idle stop, sessions on machines that went offline
@@ -17,6 +17,7 @@ package cp
 // baking images ahead of time (a lab's first session makes its template).
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +50,8 @@ const (
 	labIdemKeep     = 24 * time.Hour
 	labOfflineGrace = 2 * time.Minute  // a session's machine offline this long: the session failed
 	labStopConfirm  = 60 * time.Second // a start waits this long at most for the machine to confirm a stop
+	labImagesRead   = 10 * time.Second // a create reads what all its lab's images are built for within this
+	labMissKeep     = 10 * time.Minute // an image whose builds couldn't be read isn't read again for this long
 )
 
 var (
@@ -472,6 +476,13 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 		writeJSON(w, 200, l.view())
 		return
 	}
+	// The CPU types whose lab machines can run every machine of the lab,
+	// before anything else changes: an image nothing here can run is refused.
+	arches, field, msg := s.labArches(r.Context(), machines)
+	if field != "" {
+		labFailField(w, 400, "invalid_request", msg, field)
+		return
+	}
 	// One lab at a time for this learner, when asked: their sessions of other
 	// labs end first, so the room their machines held goes to this one.
 	if req.Exclusive {
@@ -490,8 +501,8 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	if _, ok := s.labMachineWithRoom(mem, key.org); !ok {
-		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine has room for this lab right now")
+	if _, ok := s.labMachineWithRoom(mem, key.org, arches); !ok {
+		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
 	}
 	limit, idle := 3600, 1200
@@ -503,9 +514,9 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	}
 	spec, _ := json.Marshal(machines)
 	id := newLabID()
-	_, err = s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, lab_version, payer_id, spec, mem_mb, state, progress,
-  idle_seconds, created_at, expires_at, last_active_at) VALUES (?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?)`,
-		id, nullStr(key.org), req.Learner, req.Lab.Slug, req.Lab.Version, key.payer, string(spec), mem, idle, now, now+int64(limit)*1000, now)
+	_, err = s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, lab_version, payer_id, spec, mem_mb, arches, state, progress,
+  idle_seconds, created_at, expires_at, last_active_at) VALUES (?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?)`,
+		id, nullStr(key.org), req.Learner, req.Lab.Slug, req.Lab.Version, key.payer, string(spec), mem, arches, idle, now, now+int64(limit)*1000, now)
 	if err != nil {
 		// Two creates raced for the same learner and lab: answer the winner.
 		if l, err2 := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions
@@ -953,48 +964,157 @@ func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id stri
 
 // --- placement, desired state, reports, reaping
 
+// labImageArches is the CPU types (labArchList's) lab machines can run m's
+// image on, and the platforms its registry says it is built for, when that
+// was read. Two kinds need no registry and run on both: a file:// image (an
+// ext4 file the lab machine's owner put there, for development) and
+// edorax-labvm on a vm machine, which the agent replaces with its own VM
+// image (Ubuntu by default, built for both CPU types; internal/agent/labs.go,
+// prepared). Any other is read at most once an hour by name (image_platforms,
+// unless fresh), else at the digest its tag points to. An image whose builds
+// can't be read may run on either CPU type, and isn't read again for
+// labMissKeep (unless fresh): the lab
+// machine checks the image's CPU before it makes the lab, and fails the
+// session with a clear error when it has no build for its own. Keeping such
+// an image on amd64 would refuse every lab while only Macs have room and the
+// registry is slow.
+func (s *Server) labImageArches(ctx context.Context, m proto.LabMachineSpec, fresh bool) ([]string, []string) {
+	last := m.Image[strings.LastIndex(m.Image, "/")+1:]
+	if strings.HasPrefix(m.Image, "file://") || (m.VM && strings.HasPrefix(last, "edorax-labvm")) {
+		return labArchList, nil
+	}
+	var platforms []string
+	if !fresh {
+		platforms = recentPlatforms(s.db, m.Image, nowMS())
+	}
+	if platforms == nil {
+		if at, ok := s.labMiss.Load(m.Image); ok && !fresh && nowMS()-at.(int64) < labMissKeep.Milliseconds() {
+			return labArchList, nil
+		}
+		miss := func(what string, err error) ([]string, []string) {
+			// Only the registry's own failure is kept: not running out of the
+			// lab's time (another image's registry took it) or a request gone.
+			if ctx.Err() == nil {
+				s.labMiss.Store(m.Image, nowMS())
+			}
+			log.Printf("labs: could not %s %s (%v): it may run on any lab machine, which checks its CPU first", what, m.Image, err)
+			return labArchList, nil
+		}
+		digest, err := s.digestOf(ctx, m.Image)
+		if err != nil {
+			return miss("pin to a digest", err)
+		}
+		if platforms = imagePlatforms(s.db, m.Image, digest); platforms == nil {
+			info, err := s.imageInfoOf(ctx, m.Image, digest)
+			if err != nil {
+				return miss("read what is built for", err)
+			}
+			platforms = info.Platforms
+		}
+		// Kept, or kept again: the tag points to this build now, so the next
+		// sessions of the lab ask the registry nothing for an hour.
+		s.notePlatforms(m.Image, digest, platforms)
+	}
+	if len(platforms) == 0 {
+		return labArchList, nil
+	}
+	return archesFor(platforms), platforms
+}
+
+// labArches is the CPU types, comma-separated, whose lab machines can run
+// every machine of a lab: all of a session's machines run on one lab machine.
+// When there are none, it says which field is at fault and why. Reading the
+// images takes labImagesRead at most, for the whole lab. A lab is refused
+// only from what its images' registries say now: what was kept may be from
+// before a tag got the build it lacked.
+func (s *Server) labArches(ctx context.Context, machines []proto.LabMachineSpec) (arches, field, msg string) {
+	ctx, cancel := context.WithTimeout(ctx, labImagesRead)
+	defer cancel()
+	if arches, field, msg = s.labArchesOf(ctx, machines, false); field != "" {
+		arches, field, msg = s.labArchesOf(ctx, machines, true)
+	}
+	return arches, field, msg
+}
+
+// labArchesOf is labArches from what was kept, or (fresh) from the registries.
+func (s *Server) labArchesOf(ctx context.Context, machines []proto.LabMachineSpec, fresh bool) (arches, field, msg string) {
+	common := labArchList
+	var each []string
+	for i, m := range machines {
+		can, platforms := s.labImageArches(ctx, m, fresh)
+		if len(can) == 0 {
+			return "", fmt.Sprintf("machines[%d].image", i),
+				"this image is built only for " + strings.Join(platforms, ", ") + ": lab machines need a linux/amd64 or linux/arm64 build"
+		}
+		var both []string
+		for _, a := range common {
+			if slices.Contains(can, a) {
+				both = append(both, a)
+			}
+		}
+		common = both
+		each = append(each, m.Name+": "+strings.Join(can, " and "))
+	}
+	if len(common) == 0 {
+		return "", "machines", "the machines' images share no CPU type (" + strings.Join(each, "; ") +
+			"): a session's machines run on one lab machine, so their images all need a build for amd64, or all for arm64"
+	}
+	return strings.Join(common, ","), "", ""
+}
+
+// labCPUs names a session's CPU types (arches, comma-separated) in messages:
+// the types its lab machine may have, not a claim about the images' builds
+// (an image whose builds can't be read may run on either).
+func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or ") }
+
 // labMachineWithRoom is an online lab machine with memory for mem MB more
-// that may run org's sessions: one of the organization's own servers (first:
-// nobody pays there), or a community machine whose owner shares it with labs
-// (org "" gets community machines only). Another organization's never.
-func (s *Server) labMachineWithRoom(mem int, org string) (string, bool) {
+// that may run org's sessions, of a CPU type in arches (comma-separated; an
+// agent too old to say is amd64): one of the organization's own servers
+// (first: nobody pays there), or a community machine whose owner shares it
+// with labs (org "" gets community machines only). Another organization's
+// never. Then a machine that isn't a Mac goes first: a Mac's lab machines run
+// in a VM inside its VM, and are slower. Then the one with the most room.
+func (s *Server) labMachineWithRoom(mem int, org, arches string) (string, bool) {
 	var id string
 	err := s.db.QueryRow(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)
+  AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
-ORDER BY m.org_id IS NULL, m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
+ORDER BY m.org_id IS NULL, m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 1`, proto.RoleLabs, org, mem).Scan(&id)
+LIMIT 1`, proto.RoleLabs, org, arches, mem).Scan(&id)
 	return id, err == nil
 }
 
-// placeLabs gives each starting session without a machine the lab machine
-// with the most room, and fails those nobody had room for in time.
+// placeLabs gives each starting session without a machine a lab machine of a
+// CPU type its images run on (labMachineWithRoom), and fails those nobody
+// had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, created_at FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org string
-		mem     int
-		created int64
+		id, org, arches string
+		mem             int
+		created         int64
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.created)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org)
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches)
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
-				s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = 'no lab machine had room for it' WHERE id = ? AND machine_id = ''`, w.id)
+				s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = ? WHERE id = ? AND machine_id = ''`,
+					"no lab machine that may run its images ("+labCPUs(w.arches)+") had room for it", w.id)
 			}
 			continue
 		}

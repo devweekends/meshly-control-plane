@@ -46,16 +46,18 @@ var downloads = map[string]string{
 	"meshly-macos-amd64":       "the CLI for Intel Macs",
 	"meshly-windows-amd64.exe": "the CLI for Windows",
 	"agent-linux-amd64":        "the agent the CLI installs",
-	"agent-linux-arm64":        "the agent the CLI installs, on ARM servers",
+	"agent-linux-arm64":        "the agent for ARM Linux: the Mac app's VM downloads it at setup",
 	// A gateway's program (decision 0044): install-gateway.sh fetches it. Its
 	// files are named as the live server's meshly-deploy accepts
 	// (meshly-WORD-WORD), so a release carrying them installs there as is.
 	"meshly-gateway-amd64": "Meshly's gateway, for x86-64 servers (Linux)",
 	"meshly-gateway-arm64": "Meshly's gateway, for ARM servers (Linux)",
-	// The lab tools the CLI and the desktop app install (scripts/labs-tools.sh),
-	// so that a machine with KVM may share with Edorax's labs.
+	// The lab tools (scripts/labs-tools.sh), so that a machine with KVM may
+	// share with Edorax's labs: the CLI installs the x86-64 ones on Linux
+	// servers (Meshly.zip carries them for Windows laptops), and the Mac
+	// app's VM downloads the ARM ones.
 	"labs-linux-amd64.tar.gz": "the lab tools for x86-64 machines",
-	"labs-linux-arm64.tar.gz": "the lab tools for ARM machines",
+	"labs-linux-arm64.tar.gz": "the lab tools for ARM: the Mac app's VM downloads them",
 }
 
 // The CLI was called ccloud until 2026-11-23 (decision 0033). A release may

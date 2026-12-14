@@ -144,7 +144,10 @@ type Server struct {
 	// imageInfoOf reads what an image at a digest is built for and the ports
 	// it declares, kept by digest (imageinspect.go); tests put a fake here.
 	imageInfoOf func(ctx context.Context, image, digest string) (imageInfo, error)
-	imageLimit  *egressLimiter // the deploy form's image look-ups, per person
+	// labMiss is when (ms) each lab image's builds last couldn't be read: a
+	// create doesn't wait on its registry again for labMissKeep (labs.go).
+	labMiss    sync.Map
+	imageLimit *egressLimiter // the deploy form's image look-ups, per person
 	// commitOf asks GitHub which commit a branch points to (builds.go); tests
 	// put a fake here.
 	commitOf func(ctx context.Context, owner, repo, ref string) (string, error)
