@@ -177,8 +177,24 @@ VALUES ('m-lab', 'lab-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE)`, no
 		t.Fatalf("terminal: %d %+v", c, term)
 	}
 	ticket := term.URL[strings.Index(term.URL, "ticket="):]
-	if c := labCall(t, base, "", "GET", "/labs/v1/terminal?"+ticket, "", nil, &e); c != 403 || e.Code != "forbidden" {
+	if c := labCall(t, base, "", "GET", "/labs/v1/terminal?"+ticket, "", nil, &e); c != 403 || e.Code != "forbidden" || !strings.Contains(e.Error, "no Origin header") {
 		t.Fatalf("terminal from no origin, the key allows edorax.com only: %d %+v", c, e)
+	}
+	{ // another page: the refusal names its origin, so the platform knows what to add
+		var again struct{ URL string }
+		labCall(t, base, key.Key, "POST", "/labs/v1/sessions/"+sess.ID+"/terminals", "", map[string]any{}, &again)
+		req, _ := http.NewRequest("GET", base+"/labs/v1/terminal?"+again.URL[strings.Index(again.URL, "ticket="):], nil)
+		req.Header.Set("Origin", "http://localhost:3000")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refused labErr
+		json.NewDecoder(res.Body).Decode(&refused)
+		res.Body.Close()
+		if res.StatusCode != 403 || !strings.Contains(refused.Error, `"http://localhost:3000"`) {
+			t.Fatalf("terminal from another page: %d %+v", res.StatusCode, refused)
+		}
 	}
 	if c := labCall(t, base, "", "GET", "/labs/v1/terminal?"+ticket, "", nil, &e); c != 403 {
 		t.Fatalf("a used ticket: %d %+v", c, e)
