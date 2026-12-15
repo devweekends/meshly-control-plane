@@ -865,7 +865,16 @@ RETURNING session_id, machine, term_cols, term_rows, origins`, now, hash, now).S
 			ok = ok || strings.EqualFold(o, a)
 		}
 		if !ok {
-			labFail(w, http.StatusForbidden, "forbidden", "this page may not open the lab's terminal")
+			// Name the origin refused (not the ones allowed), so the platform
+			// can tell which page to add to its key's origins.
+			why := "a request with no Origin header may not open the lab's terminal: open it from a page the service key lists"
+			if o != "" {
+				if len(o) > 200 {
+					o = o[:200]
+				}
+				why = fmt.Sprintf("this page (origin %q) may not open the lab's terminal: the service key does not list that origin", o)
+			}
+			labFail(w, http.StatusForbidden, "forbidden", why)
 			return
 		}
 	}
