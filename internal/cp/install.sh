@@ -49,7 +49,8 @@ PLIST
   codesign --force --sign - "$app" >/dev/null 2>&1 || true
   # A Meshly already running in the background keeps the old version: stop it.
   pkill -f "$app/Contents/MacOS/Meshly" 2>/dev/null || true
-  say "opening Meshly (it shows in your browser; open it again from Applications)"
+  say "opening Meshly in your browser: create your account there, and it sets this Mac up and starts sharing"
+  say "(to open it again later: Meshly in your Applications folder)"
   open "$app"
   exit 0
 fi
