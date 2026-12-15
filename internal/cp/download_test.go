@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,5 +45,30 @@ func TestCLIDownloadsUnderEitherName(t *testing.T) {
 	alice.do("GET", "/api/v1/me", nil, &me)
 	if !me.Downloads["meshly-linux-amd64"] || !me.Downloads["meshly-macos-arm64"] || me.Downloads["meshly-windows-amd64.exe"] {
 		t.Fatalf("what the dashboard offers: %v", me.Downloads)
+	}
+}
+
+// /download is the download page, one of the dashboard's pages; the files are
+// under /download/. The page asks for the Windows app's size with HEAD.
+func TestDownloadPageBesideTheFiles(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "Meshly.zip"), []byte("zip bytes"), 0o644)
+	_, base := newTestServerWith(t, func(c *Config) { c.DownloadDir = dir })
+	resp, err := http.Get(base + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") || !strings.Contains(string(b), `id="root"`) {
+		t.Fatalf("/download: %d %s\n%.200s", resp.StatusCode, resp.Header.Get("Content-Type"), b)
+	}
+	head, err := http.Head(base + "/download/Meshly.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head.Body.Close()
+	if head.StatusCode != 200 || head.ContentLength != int64(len("zip bytes")) {
+		t.Fatalf("HEAD /download/Meshly.zip: %d, length %d", head.StatusCode, head.ContentLength)
 	}
 }
