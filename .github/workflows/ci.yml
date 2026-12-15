@@ -58,7 +58,7 @@ jobs:
   go:
     name: Go format, vet, tests and builds
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine
@@ -99,7 +99,9 @@ jobs:
           # The Mac's desktop app: its macOS files are left out above.
           GOOS=darwin GOARCH=arm64 go vet ./cmd/meshly-desktop/ ./packaging/...
       - name: Test
-        run: go test -race -count=1 ./...
+        # internal/cp takes 5 to 8.5 minutes here with -race, close to go
+        # test's own 10 minute limit: a slow runner went over it on dev.
+        run: go test -race -count=1 -timeout 20m ./...
       - name: Build what ships
         run: |
           for c in controlplane agent meshly gateway; do
