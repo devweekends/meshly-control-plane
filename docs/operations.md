@@ -238,9 +238,9 @@ New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT E
 **Before the first control plane with VPSs** (2026-11-15, [0020](decisions/0020-vps-first-version.md)): nginx must pass WebSocket upgrades to the control plane for the agents' tunnels (`/agent/v1/tunnel`) and for VPS sessions (`/api/v1/vps/{name}/terminal`, `/api/v1/vps/{name}/ssh`), with timeouts long enough for a session. In the dashboard's `server` block of `conf.d/meshlycloud.conf`, ahead of the catch-all `location /`:
 
 ```nginx
-# The agents' own tunnels and VPS sessions: WebSockets to the control plane,
-# kept open as long as a session lasts (both ends ping every 20-25 s).
-location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
+# The agents' own tunnels, VPS sessions and lab terminals: WebSockets to the
+# control plane, kept open as long as a session lasts (both ends ping every 20-25 s).
+location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh)|labs/v1/terminal)$ {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -255,6 +255,8 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
 ```
 
 `sudo nginx -t && sudo systemctl reload nginx`. Without it the dashboard's terminal says it can't connect and `meshly ssh` gets a 400, but nothing else breaks. Cloudflare passes WebSockets on its Free plan. Not yet tried on the live server.
+
+**Lab terminals** (2026-12-15). The same rule carries learners' lab terminals (`/labs/v1/terminal`, which the browser opens with a one-time ticket). It was added on the live server on 2026-12-15, when the first lab ran there: before that, lab sessions started and their checks ran, but every terminal got a 400, because nginx sent the request on without its upgrade headers. A client that sends no `Origin` header gets a 403 from the control plane when the service key lists origins: that is by design. Any new WebSocket path needs adding to this rule.
 
 **Before turning on VPS copies** (2026-11-16, [0021](decisions/0021-vps-copies.md)). Copies are off until the control plane has `VPS_COPIES`; VPSs then stay on their machines as in 0020. To turn them on:
 
