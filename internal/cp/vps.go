@@ -174,10 +174,15 @@ func vpsTargets(q querier, v vpsPlace, exclude string, now int64) ([]vpsTarget, 
 		room     int
 		setAside bool
 		oldGen   int64 // the generation of the older disk it keeps; -1: none
+		net      bool  // its agent can make a VPS's tunnel to a gateway (decision 0044)
 	}
 	infos := map[string]info{}
+	// A VPS on a private network goes, when it can, where its tunnel can be made.
+	var onNet bool
+	q.QueryRow(`SELECT net_ip <> '' FROM vps WHERE id = ?`, v.id).Scan(&onNet)
 	rr, err := q.Query(`SELECT m.id, m.vps_room_mb - COALESCE((SELECT SUM(v.disk_mb) FROM vps v WHERE v.machine_id = m.id AND v.state = 'creating'), 0),
-  m.vps_set_aside, COALESCE((SELECT l.generation FROM vps_leftovers l WHERE l.vps_id = ? AND l.machine_id = m.id), -1)
+  m.vps_set_aside, COALESCE((SELECT l.generation FROM vps_leftovers l WHERE l.vps_id = ? AND l.machine_id = m.id), -1),
+  (',' || m.vps_can || ',') LIKE '%,net,%'
 FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, exclude)
 	if err != nil {
 		return nil, err
@@ -185,7 +190,7 @@ FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, 
 	for rr.Next() {
 		var id string
 		var in info
-		if err := rr.Scan(&id, &in.room, &in.setAside, &in.oldGen); err != nil {
+		if err := rr.Scan(&id, &in.room, &in.setAside, &in.oldGen, &in.net); err != nil {
 			rr.Close()
 			return nil, err
 		}
@@ -217,6 +222,9 @@ FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, 
 	sort.SliceStable(fit, func(i, j int) bool {
 		if fit[i].holds != fit[j].holds {
 			return fit[i].holds
+		}
+		if ni, nj := infos[fit[i].ID].net, infos[fit[j].ID].net; onNet && ni != nj {
+			return ni
 		}
 		ri, rj := fit[i].reliability(now), fit[j].reliability(now)
 		if ri != rj {
@@ -368,6 +376,7 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		return nil, nil, err
 	}
 	links := s.machineLinks(machineID)
+	nets := s.machineNets(machineID) // decision 0044 (vpsnet.go)
 	for i := range keep {
 		keep[i].Keys = s.sshKeysOf(owners[keep[i].ID])
 		if s.copies != nil {
@@ -378,6 +387,9 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		meta := metas[keep[i].ID]
 		if l := links[keep[i].ID]; l != nil {
 			meta.Links = l
+		}
+		if n, ok := nets[keep[i].ID]; ok {
+			keep[i].Net, meta.Network = n.spec, n.meta
 		}
 		keep[i].Metadata, _ = json.Marshal(meta)
 	}
@@ -409,9 +421,9 @@ func (s *Server) sshKeysOf(userID string) []string {
 
 // applyVPS records what the agent says about its VPSs, inside the sync's
 // transaction. A report about another machine's VPS, or an older placement, is
-// ignored. It says whether the machine's desired state changed.
-func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) bool {
-	changed := false
+// ignored. It says whether the machine's desired state changed, and the
+// gateways whose peers did (to wake once it commits).
+func applyVPS(tx *sql.Tx, machineID string, reps []proto.VPSReport, now int64) (changed bool, gateways []string) {
 	for _, rep := range reps {
 		// An old disk left here when its VPS moved away, now removed.
 		if rep.State == proto.VPSRemoved {
@@ -447,6 +459,9 @@ FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
 		}
 		applyBoot(tx, rep, boot, failedUnits, bootNote, now)
 		applySetup(tx, rep, setupState, setupExit, now)
+		if gw := applyNet(tx, rep, generation, now); gw != "" { // decision 0044 (gateways.go)
+			gateways = append(gateways, gw)
+		}
 		if rep.Doing != doing {
 			tx.Exec(`UPDATE vps SET doing = ? WHERE id = ?`, rep.Doing, rep.ID)
 		}
@@ -490,7 +505,7 @@ FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
 			tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, rep.ID)
 		}
 	}
-	return changed
+	return changed, gateways
 }
 
 // applyBoot records how a VPS boots, as its machine says (decision 0035), and
@@ -659,6 +674,7 @@ type vpsView struct {
 	Boot          bootInfo       `json:"boot"`
 	Ports         *portsInfo     `json:"ports,omitempty"`     // its page only (links.go)
 	Snapshots     *snapshotsInfo `json:"snapshots,omitempty"` // its page only (vpssnapshots.go)
+	Network       *netInfo       `json:"network,omitempty"`   // its page only (vpsnet.go, decision 0044)
 	SSH           *sshInfo       `json:"ssh,omitempty"`
 	Events        []vpsEntry     `json:"events,omitempty"`
 }
@@ -815,6 +831,7 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	out.Ports = &ports
 	snaps := s.snapshotsOf(v)
 	out.Snapshots = &snaps
+	out.Network = s.netOf(v)
 	alias := vpsHostAlias(v.name)
 	info := &sshInfo{Command: "meshly ssh " + v.name,
 		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
@@ -1109,8 +1126,10 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 			return
 		}
 	}
-	// Its links and custom domains go with it (decision 0036).
+	// Its links and custom domains go with it (decision 0036), and its
+	// addresses (decision 0044).
 	tx.Exec(`DELETE FROM vps_ports WHERE vps_id = ?`, v.id)
+	gateway := leaveNetwork(tx, v.id, now)
 	hosts, err := deleteVPSClaims(tx, v.id, 0)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -1123,6 +1142,9 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 	s.domainsFreed(hosts)
 	if v.machineID != "" {
 		s.waits.wake(v.machineID)
+	}
+	if gateway != "" {
+		s.waits.wake(gatewayWait(gateway))
 	}
 	s.kickAssigner()
 	log.Printf("vps: %s deleted by %s", v.name, u.Email)

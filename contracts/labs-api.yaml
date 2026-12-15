@@ -28,7 +28,15 @@ info:
     Where sessions run: an organization's sessions go to its own lab servers
     first, then to community machines whose owners share them with labs (the
     desktop app's Edorax labs, meshly labs on); never to another
-    organization's. A community machine's owner earns 1 credit a minute per
+    organization's. Next, machines that are not Macs go before Macs: a Mac's
+    lab machines run nested in its VM, and are slower. A session goes only to
+    lab machines whose CPU type (amd64, or arm64 such as a Mac's VM) has a
+    build of every machine's image, read from the registry when the session
+    is created (kept an hour per image; a session is never refused from what
+    was kept). An image whose builds can't be read may run on either, and
+    the lab machine fails the session with that reason when the image has no
+    build for its CPU; edorax-labvm on vm machines runs on both.
+    A community machine's owner earns 1 credit a minute per
     256 MB a ready session holds; the key's payer pays that, or nobody when
     the key has no payer. The owner is root on their machine and could read a
     session or change what its checks return, so labs whose results must be
@@ -359,7 +367,7 @@ components:
       properties:
         name: { type: string, pattern: "^[a-z][a-z0-9-]{0,62}$", description: Its hostname, also the name other machines reach it by }
         main: { type: boolean, default: false, description: The machine terminals and runs default to }
-        image: { type: string, maxLength: 512, description: "An OCI image pinned by tag or digest (never latest), or an image id from POST /images" }
+        image: { type: string, maxLength: 512, description: "An OCI image pinned by tag or digest (never latest), or an image id from POST /images. It needs a linux/amd64 or linux/arm64 build" }
         packages: { type: array, maxItems: 100, items: { type: string, pattern: "^[a-z0-9][a-z0-9+.-]{0,99}$" } }
         build: { type: string, maxLength: 65536, description: "A bash script run as root once per image, after the packages, with network" }
         setup: { type: string, maxLength: 65536, description: Run as root once when the machine is first created }
@@ -484,7 +492,7 @@ components:
         field: { type: string, description: "The field at fault, for invalid_request, e.g. machines[1].memory_mb" }
   responses:
     BadRequest:
-      description: invalid_request
+      description: "invalid_request: field names the field at fault, e.g. machines[N].image for an image with no linux/amd64 or linux/arm64 build, or machines when the machines' images share no CPU type"
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unauthorized:
       description: unauthorized (no key, or a revoked one)
@@ -510,7 +518,7 @@ components:
         Retry-After: { schema: { type: integer }, description: Seconds }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NoCapacity:
-      description: no_capacity (no lab machine has room now)
+      description: no_capacity (no lab machine that can run the lab's images has room now)
       headers:
         Retry-After: { schema: { type: integer }, description: Seconds }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

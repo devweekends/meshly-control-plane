@@ -32,6 +32,9 @@ type vpsMetadata struct {
 	Generation  int64            `json:"generation"`
 	Links       []metaLink       `json:"links"`
 	Maintenance *metaMaintenance `json:"maintenance"`
+	// Network is its place on Meshly's private network (decision 0044); nil
+	// without one.
+	Network *metaNetwork `json:"network,omitempty"`
 }
 
 // metaLink is a shared port and its link (decision 0036).

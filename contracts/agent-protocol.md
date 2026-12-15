@@ -82,8 +82,10 @@ Request (`SyncRequest`):
   `vps_can` (what the agent can do for a VPS: `rescue`, `setup`, `metadata`,
   [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md),
   `snapshot`, [decision 0039](../docs/decisions/0039-vps-snapshots.md),
-  and `grow`, [decision 0038](../docs/decisions/0038-vps-resize.md); an
-  agent that predates one doesn't list it, and ignores it),
+  `grow`, [decision 0038](../docs/decisions/0038-vps-resize.md), and `net`:
+  `wg` is installed and the kernel makes WireGuard interfaces, asked again
+  every 10 minutes, [decision 0044](../docs/decisions/0044-vps-network-through-gateways.md);
+  an agent that predates one doesn't list it, and ignores it),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the
@@ -101,6 +103,8 @@ Request (`SyncRequest`):
   `setup` (`waiting`, `running`, `done` or `failed`; absent while not known)
   and `setup_exit`: how its setup script went, [decision 0037](../docs/decisions/0037-vps-rescue-setup-metadata.md);
   `boot` is `rescue` in rescue mode.
+  `wg_key` (a VPS with `net`): the WireGuard public key of this placement's
+  tunnel; `net_error`: why the tunnel couldn't be made, [decision 0044](../docs/decisions/0044-vps-network-through-gateways.md).
   `host_key` is the VPS's SSH host key (an authorized_keys-style line). A
   report about another generation is ignored, except removed. Nothing is
   reported until the agent has listed its VPS containers once.
@@ -185,6 +189,24 @@ Answer (`SyncResponse`), always the full desired state:
   ([decision 0039](../docs/decisions/0039-vps-snapshots.md)), while a
   snapshot waits: the agent sends a copy at once, once per increase, and
   its copy record (and an unchanged one) carries `now`, the request it answers.
+  `net` ([decision 0044](../docs/decisions/0044-vps-network-through-gateways.md)):
+  `{address, network, gateway, gateway_key, egress?, mtu?}`, its tunnel to a
+  gateway. The agent makes the tunnel once the VPS runs: a WireGuard interface
+  made in the machine's own namespace with this placement's key
+  (`<state>/vps/<id>/wg-<generation>.key`, made the first time, mode 0600; an
+  older placement's goes), with the gateway as its one peer (`endpoint` the
+  gateway, keepalive 25 s, allowed `100.64.0.0/10`, or everything with
+  `egress`). Then it moves the interface into the VPS's network namespace as
+  `meshly0`, with `address/32` and `mtu` (1380 when absent), and routes
+  `100.64.0.0/10` through it; with `egress`, the default route too. With
+  `egress`, the guardrails drop everything from the VPS's network that would
+  leave the machine, except DNS to Podman's resolver, so with the tunnel down
+  the VPS has no internet (fail closed). A tunnel in place is looked at every
+  minute, and a failed one is tried again after 30 s. When `net` changes,
+  including a new generation, the tunnel is made again. When `net` goes away,
+  `meshly0` goes and the VPS's own default route comes back. `metadata` then
+  carries `network`: `{private_ip, network, gateway, egress_ip?, public_ip?,
+  peers: [{name, private_ip}]}`.
 - `vps_remove[]`: ids of VPSs to remove for good, disk included (and any
   older disk of it set aside). Each stays listed until the agent reports it
   removed. A VPS listed in `vps` is never in it; an agent ignores one that is.
@@ -460,6 +482,52 @@ or hangs up its terminal and ends it (a terminal), after the last output has
 passed. When a session ends, its shell inside the container is sent SIGHUP,
 as sshd does on a dropped connection.
 
+## Gateways: `POST /gateway/v1/sync` (Bearer gateway token)
+
+A gateway ([decision 0044](../docs/decisions/0044-vps-network-through-gateways.md))
+is a server Meshly rents, running `meshly-gateway` (installed by
+`/install-gateway.sh` with the token from Admin → Gateways, kept in
+`/etc/meshly-gateway/gateway.env`; the control plane keeps only its hash). An
+unknown token gets 401, and the gateway tries again, waiting up to 30 s.
+
+Request (`GatewaySyncRequest`): `{have_version, public_key, listen_port,
+addresses?, peers?, error?}`.
+
+- `public_key`: its WireGuard key. The private half is made on the gateway
+  (`<state>/private.key`, mode 0600) and never sent. The gateway takes VPSs only
+  once it has reported one. Networks with no gateway go to the first gateway
+  that does, and a changed key makes every machine with a VPS on it connect
+  again.
+- `addresses`: the IPv4 addresses on its internet-facing interface.
+- `peers[]`: `{public_key, handshake, rx, tx}` from `wg show mgw0 dump`,
+  with `handshake` in unix ms. A recent handshake shows the VPS as connected on
+  its page, but only with the key of its current placement.
+- `error`: why applying the last state failed, or which VPSs it left out (a key
+  or address that isn't valid).
+
+The control plane holds the request while nothing changed, as for agents, and
+answers `GatewayState`: `{version, peers, addresses, translated?}`.
+
+- `peers[]`: `{vps, public_key, address, network, egress?, public_ip?}`, every
+  VPS on one of its networks whose machine reported a `wg_key` for its current
+  generation. `public_ip` implies `egress`.
+- `addresses`: the public addresses it holds for VPSs, in the form they take
+  on its interface.
+- `translated`: that local form → the public address, for addresses the
+  provider translates (AWS Elastic IPs).
+
+The gateway applies a state whole, in this order:
+
+1. Its interface `mgw0` (100.64.0.1/10, MTU 1380).
+2. Its nftables table `inet meshly_gw`, in one transaction.
+3. Forwarding.
+4. `wg syncconf`: one peer per VPS, allowed only its own /32, with no endpoint (VPSs call it).
+5. The addresses: it adds those it holds, and removes those it added and holds no longer, never one it didn't add.
+
+It applies again every 10 minutes, and at once when its interface or table is
+gone. When it stops, what it did stays in place. The rules themselves are in
+decision 0044.
+
 ## Lab sessions (machines with the `labs` role)
 
 A machine runs lab sessions ([labs-api.yaml](labs-api.yaml)) when its agent
@@ -469,14 +537,25 @@ has the lab tools and `/dev/kvm` opens. The tools are the `-labs-firecracker`,
 Firecracker's `jailer` beside `firecracker` (or `-labs-jailer`) and Podman,
 since every lab machine runs jailed; the installers put them there (`meshly join` downloads `labs-linux-ARCH.tar.gz` from
 the control plane when the machine has KVM; the Meshly app's
-`install-agent.sh` takes it from Meshly.zip; both check its SHA256SUMS). The
+`install-agent.sh` takes it from Meshly.zip on Windows, and downloads it from
+the control plane in a Mac's VM; both check its SHA256SUMS). In a Mac's VM,
+`/dev/kvm` comes from nested virtualization: Apple M3 or later, macOS 15 or
+later, Lima 1.0 or later. The
 agent opens its lab disk store only once the owner shares the machine with
 labs, so a machine that never does sets nothing up. Its host report then says `"labs": true` (or `false` with
-`labs_error`), always with `arch` (`amd64`, `arm64`). Lab sessions go only to
+`labs_error`), always with `arch` (`amd64`, `arm64`; an agent too old to
+report it counts as `amd64`). Lab sessions go only to
 machines with the `labs` role that report `labs`, while memory is left in
 the machine's offer: an organization's sessions to its own servers first
 (nobody pays there), then to community machines, never to another
-organization's.
+organization's. Next, machines that are not Macs go before Macs (`os`
+`mac`): a Mac's lab machines run nested in its VM, and are slower. A session
+goes only to lab machines whose CPU type (`amd64`, or `arm64` such as a Mac's
+VM) has a build of every machine's image, read from the registry when the
+session is created; an image whose builds can't be read may run on either,
+and `edorax-labvm` on `vm` machines runs on both. Before it makes a lab, the
+agent checks that the image is built for its own CPU, and fails the session
+with that reason when it isn't.
 
 The `labs` role is the owner's choice, not the admin's: the host report says
 `"labs_share": true` while the owner shares the machine with labs (the
@@ -518,6 +597,7 @@ The sync answer lists every session the machine keeps, in `labs`:
 - More machines (up to five): each boots from a reflink copy of its image's disk, on the session's own network: a bridge (`cclb…`) with one TAP device (`cclt…`) per machine, in a network namespace of the session's own (`cclab-…`, each TAP owned by its machine's user; not jailed, on the host, with the host's firewall off for it), and no way out. Machine N gets `10.66.0.N+2` through the kernel's `ip=` and every machine's name through `labs.hosts=`. Setup runs on the other machines first, in order, then on the main one; then the boot scripts.
 - `vm: true` (Docker, systemd and storage labs): the image `edorax-labvm` becomes `-labs-vm-image` (default `ubuntu:24.04`), `-labs-vm-packages` are added (default: systemd, udev, LVM, parted, Docker's engine with compose and buildx, and the tools those labs use; systemd must be one), the images in `-labs-vm-images` (default: the six Edorax's Docker labs use) are saved into the disk, and the machine boots its systemd. The disk is booted once after it is made (a `vmdisk` template): Docker loads the saved images, and the boot's journal and machine id are cleared. Before the setup and on every start, the agent waits for the boot to finish and has systemd start Docker's engine (and loads any images still saved). Its disk gets an `/etc/fstab` line for the root disk when the image has none, as a cloud image has. A copy restored from its snapshot keeps the snapshot's machine id: its journal is kept under that id.
 - Templates are kept within `-labs-store-gb` (default 20): before a template is made, the least recently used others go, never one being made or used in the last 10 minutes. When the store is an image file, the space they freed is trimmed, so the file shrinks on the machine's disk.
+- The owner's own disk: when the desktop app reports its free space (`disk_free_mb`, a Mac's, where the VM grows), labs leave 10 GB of it free. Below that, idle templates go (once a minute at most), no template is made, and the host report says `labs: false` with the reason in `labs_error`, so the control plane sends no new session here; sessions already here go on. A figure more than 5 minutes old doesn't count.
 
 The sync request reports each listed session in `labs`:
 `{"id", "generation", "state": "preparing"|"ready"|"stopped"|"failed", "step"?, "percent"?, "detail"?, "error"?}`.
@@ -540,4 +620,4 @@ above). The agent keeps its tunnel while it keeps a VPS or a lab session.
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
 | `POST /local/pause` / `resume` | stop and start sharing |
 | `POST /local/labs` | `{share}`: run lab sessions here and no apps, or stop; `share: true` is refused (409, with why) when the machine can't run labs |
-| `POST /local/device` | the whole computer's CPU and memory (Windows) |
+| `POST /local/device` | the whole computer's CPU and memory (Windows, Macs), and the free space on its own disk (`disk_free_mb`, Macs) |

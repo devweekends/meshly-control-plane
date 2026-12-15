@@ -147,7 +147,8 @@ func TestInstallScript(t *testing.T) {
 	resp.Body.Close()
 	script := string(b)
 	if resp.StatusCode != 200 || !strings.HasPrefix(script, "#!/bin/sh") || strings.Contains(script, "__SERVER__") ||
-		!strings.Contains(script, `SERVER="https://cc.test"`) || strings.Contains(script, "\r") {
+		!strings.Contains(script, `SERVER="https://cc.test"`) || strings.Contains(script, "\r") ||
+		strings.Contains(script, "brew install") { // a Mac needs no Homebrew: the app gets Lima itself
 		t.Fatalf("install.sh: %d\n%.300s", resp.StatusCode, script)
 	}
 }

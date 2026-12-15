@@ -139,7 +139,11 @@ type DeviceReport struct {
 	CPUBusyPct float64 `json:"cpu_busy_pct"`
 	MemTotalMB int     `json:"mem_total_mb"`
 	MemAvailMB int     `json:"mem_avail_mb"`
-	At         int64   `json:"at"` // when it was measured (ms)
+	// DiskFreeMB is the free space on the computer's disk that holds the
+	// agent's machine (on a Mac, the volume Meshly's VM grows on), which the
+	// agent can't see from inside it. 0: not measured.
+	DiskFreeMB int   `json:"disk_free_mb,omitempty"`
+	At         int64 `json:"at"` // when it was measured (ms)
 }
 
 // HostReport comes from the agent's host reporter on every sync.
@@ -192,6 +196,7 @@ const (
 	VPSCanMetadata = "metadata" // Spec.Metadata, as /run/meshly/metadata.json
 	VPSCanSnapshot = "snapshot" // Spec.CopyNow and VPSCopy.Now (decision 0039)
 	VPSCanGrow     = "grow"     // a bigger Spec.DiskMB grows its disk while it runs (decision 0038)
+	VPSCanNet      = "net"      // Spec.Net: a WireGuard tunnel to a gateway (decision 0044)
 )
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -350,7 +355,30 @@ type VPSSpec struct {
 	// machine sends one at once, not at its usual time, once per increase,
 	// and says which request it answers (VPSCopy.Now).
 	CopyNow int64 `json:"copy_now,omitempty"`
+	// Net (decision 0044) is its place on Meshly's private network, reached
+	// through a gateway over WireGuard; nil without one.
+	Net *VPSNet `json:"net,omitempty"`
 }
+
+// VPSNet is how a VPS reaches Meshly's private network (decision 0044). Its
+// machine gives it a tunnel interface, meshly0, holding Address, with a
+// WireGuard key of this placement's own (reported as VPSReport.WGKey: the
+// private key never leaves the machine), whose one peer is the gateway.
+type VPSNet struct {
+	Address    string `json:"address"`     // its fixed private address, e.g. 100.64.4.7
+	Network    string `json:"network"`     // its network's range, e.g. 100.64.4.0/22: reached through the tunnel
+	Gateway    string `json:"gateway"`     // the gateway's WireGuard endpoint, host:port
+	GatewayKey string `json:"gateway_key"` // the gateway's WireGuard public key (base64)
+	// Egress: all its traffic to the internet goes through the gateway, so
+	// it leaves from a fixed address. With the tunnel down, it goes nowhere
+	// (fail closed): never from the machine's own address.
+	Egress bool `json:"egress,omitempty"`
+	MTU    int  `json:"mtu,omitempty"` // the tunnel's; 0: NetMTU
+}
+
+// NetMTU is a VPS tunnel's MTU: below 1492 (PPPoE links) minus WireGuard's
+// 60-80 bytes, with room to spare.
+const NetMTU = 1380
 
 // How a VPS's container is started (decision 0035), in its report.
 const (
@@ -504,6 +532,11 @@ type VPSReport struct {
 	// known yet), and SetupExit the code it finished with (decision 0037).
 	Setup     string `json:"setup,omitempty"`
 	SetupExit int    `json:"setup_exit,omitempty"`
+	// WGKey is the WireGuard public key of this placement's tunnel (decision
+	// 0044), made on its machine when it first needs one; NetError why its
+	// tunnel isn't up ("" when it is, or it has none).
+	WGKey    string `json:"wg_key,omitempty"`
+	NetError string `json:"net_error,omitempty"`
 }
 
 // DoingSystemd: its machine is installing systemd into its disk (decision 0035).
@@ -606,11 +639,13 @@ type LocalStatus struct {
 // LocalLabs is whether this machine runs Edorax's lab sessions, as its owner
 // sees it.
 type LocalLabs struct {
-	Share    bool   `json:"share"`             // the owner lets lab sessions run here
-	Possible bool   `json:"possible"`          // this machine can run them: KVM and the lab tools
-	Problem  string `json:"problem,omitempty"` // why it can't
-	Running  int    `json:"running"`           // lab sessions switched on here now
-	MemMB    int    `json:"mem_mb"`            // the memory their machines hold
+	Share    bool   `json:"share"`              // the owner lets lab sessions run here
+	Possible bool   `json:"possible"`           // this machine can run them: KVM and the lab tools
+	Problem  string `json:"problem,omitempty"`  // why it can't
+	NoTools  bool   `json:"no_tools,omitempty"` // the lab tools aren't installed: setting the machine up again installs them
+	Waiting  string `json:"waiting,omitempty"`  // why no new lab session comes here now, though it can run them (the owner's disk)
+	Running  int    `json:"running"`            // lab sessions switched on here now
+	MemMB    int    `json:"mem_mb"`             // the memory their machines hold
 }
 
 // LocalInstance is what runs here, as the laptop's owner sees it: sizes and

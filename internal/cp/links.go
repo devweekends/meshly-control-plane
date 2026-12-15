@@ -197,7 +197,10 @@ func linkErrorText(t linkTarget, why string) (title, text string) {
 	case strings.HasPrefix(why, "unknown session kind"):
 		return "This site's machine needs an update",
 			"It runs on a Meshly VPS whose machine has an older Meshly, which can't carry links yet. It works once that machine updates."
-	case strings.Contains(why, "malformed HTTP"):
+	case strings.Contains(why, "malformed HTTP"),
+		// It spoke before the visit was sent, as SSH and mail servers greet
+		// first: Go's transport then fails its idle peek with no error.
+		strings.HasPrefix(why, "readLoopPeekFailLocked") && strings.HasSuffix(why, "(<nil>)"):
 		return fmt.Sprintf("Port %d of %s isn't a website", t.port, t.name),
 			"A program answers on that port, but not in HTTP. Links carry websites and web APIs; reach other programs, " +
 				"such as databases, with ssh -L."

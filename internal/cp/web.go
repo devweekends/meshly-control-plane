@@ -46,11 +46,18 @@ var downloads = map[string]string{
 	"meshly-macos-amd64":       "the CLI for Intel Macs",
 	"meshly-windows-amd64.exe": "the CLI for Windows",
 	"agent-linux-amd64":        "the agent the CLI installs",
-	"agent-linux-arm64":        "the agent the CLI installs, on ARM servers",
-	// The lab tools the CLI and the desktop app install (scripts/labs-tools.sh),
-	// so that a machine with KVM may share with Edorax's labs.
+	"agent-linux-arm64":        "the agent for ARM Linux: the Mac app's VM downloads it at setup",
+	// A gateway's program (decision 0044): install-gateway.sh fetches it. Its
+	// files are named as the live server's meshly-deploy accepts
+	// (meshly-WORD-WORD), so a release carrying them installs there as is.
+	"meshly-gateway-amd64": "Meshly's gateway, for x86-64 servers (Linux)",
+	"meshly-gateway-arm64": "Meshly's gateway, for ARM servers (Linux)",
+	// The lab tools (scripts/labs-tools.sh), so that a machine with KVM may
+	// share with Edorax's labs: the CLI installs the x86-64 ones on Linux
+	// servers (Meshly.zip carries them for Windows laptops), and the Mac
+	// app's VM downloads the ARM ones.
 	"labs-linux-amd64.tar.gz": "the lab tools for x86-64 machines",
-	"labs-linux-arm64.tar.gz": "the lab tools for ARM machines",
+	"labs-linux-arm64.tar.gz": "the lab tools for ARM: the Mac app's VM downloads them",
 }
 
 // The CLI was called ccloud until 2026-11-23 (decision 0033). A release may
@@ -70,6 +77,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /", s.spa())
 	mux.HandleFunc("GET /download/{file}", s.handleDownload)
 	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
+	mux.HandleFunc("GET /install-gateway.sh", s.handleGatewayInstallScript) // gateways (decision 0044)
 	api := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) }
 	// A terminal signed in in the browser (device.go): it asks and waits; the
 	// person answers on /activate.
@@ -164,6 +172,9 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/vps/{name}/ports/{port}/domains", s.signedIn(s.handleAddVPSDomain))
 	api("POST /api/v1/vps/{name}/ports/{port}/domains/{host}/verify", s.signedIn(s.handleCheckVPSDomain))
 	api("DELETE /api/v1/vps/{name}/ports/{port}/domains/{host}", s.signedIn(s.handleRemoveVPSDomain))
+	api("PUT /api/v1/vps/{name}/network", s.signedIn(s.handleVPSNetwork)) // decision 0044 (vpsnet.go)
+	api("POST /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSTakeIP))
+	api("DELETE /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSReleaseIP))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
 	api("GET /api/v1/vps/{name}/ssh", s.handleVPSSSH)
@@ -205,6 +216,14 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))
 	api("DELETE /api/v1/admin/machines/{id}", s.staffOnly(s.handleAdminRemoveMachine))
 	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
+	// Gateways: the private network, fixed outgoing and public addresses (gateways.go, decision 0044)
+	api("GET /api/v1/admin/gateways", s.adminOnly(s.handleListGateways))
+	api("POST /api/v1/admin/gateways", s.adminOnly(s.handleAddGateway))
+	api("DELETE /api/v1/admin/gateways/{id}", s.adminOnly(s.handleRemoveGateway))
+	api("POST /api/v1/admin/gateways/{id}/token", s.adminOnly(s.handleGatewayToken))
+	api("POST /api/v1/admin/gateways/{id}/ips", s.adminOnly(s.handleAddGatewayIP))
+	api("DELETE /api/v1/admin/gateways/{id}/ips/{ip}", s.adminOnly(s.handleRemoveGatewayIP))
+	api("GET /api/v1/admin/addresses", s.adminOnly(s.handleAddressHistory))
 	api("GET /api/v1/admin/builders", s.adminOnly(s.handleListBuilders))
 	api("POST /api/v1/admin/builders", s.adminOnly(s.handleAddBuilder))
 	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))

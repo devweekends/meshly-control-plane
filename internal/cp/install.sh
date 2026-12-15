@@ -9,9 +9,9 @@
 # It checks the computer, installs Podman if it is missing, installs the meshly
 # command, and runs `meshly join`: that opens your browser (or prints an
 # address and a code, for a computer with no screen) to allow the computer as
-# yours. Anything after -- goes to meshly join. On a Mac it installs Lima if it
-# is missing (with Homebrew) and the Meshly app, which shares the Mac from a
-# Linux VM. Read it before you run it:
+# yours. Anything after -- goes to meshly join. On a Mac it installs the Meshly
+# app, which shares the Mac from a Linux VM; the app gets Lima, which runs that
+# VM, itself when the Mac has none (no Homebrew needed). Read it before you run it:
 #   curl -fsSL __SERVER__/install.sh | less
 set -eu
 
@@ -25,12 +25,6 @@ if [ "$(uname -s)" = Darwin ]; then
   [ "$(id -u)" != 0 ] || die "on a Mac, run it without sudo: curl -fsSL $SERVER/install.sh | sh"
   [ "$(uname -m)" = arm64 ] || die "Meshly shares Macs with Apple chips (M1 or later); this Mac has an Intel chip"
   [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || die "Meshly needs macOS 13 (Ventura) or later"
-  if ! command -v limactl >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/limactl ]; then
-    brew=$(command -v brew || echo /opt/homebrew/bin/brew)
-    [ -x "$brew" ] || die "Meshly needs Lima (lima-vm.io) for its Linux VM: install Homebrew (brew.sh), then run this again"
-    say "installing Lima, which runs Meshly's Linux VM…"
-    "$brew" install lima
-  fi
   app="$HOME/Applications/Meshly.app"
   say "installing the Meshly app in ${app}…"
   tmp=$(mktemp)

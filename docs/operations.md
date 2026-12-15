@@ -148,7 +148,7 @@ Off until someone with `sudo` on the main server sets them up. Then every push t
 
 How it works:
 
-1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, with their checksums and the commit, and keeps them for a day as the artifact `meshly-release` (about 30 MB).
+1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, the lab tools for both CPUs included (from the `labs-kernel` job's kernels), with their checksums and the commit. It keeps them for a day as the artifact `meshly-release`.
 2. On the main server, a timer runs [`meshly-deploy`](../scripts/ops/meshly-deploy.sh) every minute. It asks GitHub for the tip of `dev` and CI's newest run on it, and deploys only when that run passed, is for the tip, and the tip isn't live yet.
 3. It checks the download against GitHub's digest and the files against their checksums. It dumps the database to `/var/backups/meshly` (the last 5 are kept), keeps the live control plane and downloads as `controlplane.prev` and `download.prev`, installs the new control plane and restarts `meshly-cp`.
 4. If the new control plane doesn't answer `/login` within 30 seconds, or systemd has to restart it in the 5 seconds after, the old one goes back and that commit is never deployed by itself again. Otherwise the new downloads go in too.
@@ -212,9 +212,9 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent, the lab tools `labs-linux-amd64.tar.gz` when the build had them, and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent for each CPU, `agent-linux-amd64` and `agent-linux-arm64`; the Mac app, `meshly-desktop-macos`; the lab tools `labs-linux-amd64.tar.gz` and `labs-linux-arm64.tar.gz` when the build had them; and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
 
-The lab tools need the x86-64 lab kernel: build it once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` (CONFIG is Firecracker's `microvm-kernel-ci-x86_64-6.1.config` at v1.18.0; CI's `labs-kernel` job does the same and keeps it in its cache), then run `package-provider.sh` with `LABS_KERNEL=vmlinux`. Without it the package has no lab tools and says so: machines it sets up can't share with Edorax's labs. A ccloud file the server doesn't have simply isn't offered on the VPS page.
+The lab tools need a lab kernel for each CPU: x86-64 for Linux servers and Windows laptops, ARM for Macs. Build them once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` and `ARCH=arm64 scripts/labs-kernel/build.sh CONFIG_ARM Image`. CONFIG and CONFIG_ARM are Firecracker's `microvm-kernel-ci-x86_64-6.1.config` and `microvm-kernel-ci-aarch64-6.1.config` at v1.18.0. On an x86 machine the ARM build needs `gcc-aarch64-linux-gnu`. CI's `labs-kernel` job builds both and keeps each in its cache. Then run `package-provider.sh` with `LABS_KERNEL=vmlinux LABS_KERNEL_ARM64=Image` (`labs-tools.sh` refuses a kernel built for the other CPU). Without one, the package has no lab tools for that CPU and says so: without the x86-64 kernel, Linux servers and Windows laptops can't share with Edorax's labs; without the ARM one, Macs can't. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
 Then, on the main server:
 
@@ -224,22 +224,23 @@ cd ~/cc-upload && sudo bash update.sh
 
 [`update.sh`](../scripts/ops/update.sh) keeps the old binary as `controlplane.old-<time>`, restarts the service, and puts the old one back if the new one doesn't answer within 15 seconds. It then copies the downloads and deletes `~/cc-upload`, so a leftover `~/cc-upload` means an update hasn't been applied.
 
-**Only the desktop app.** When only `cmd/meshly-desktop` or `packaging/` changed, replace just `Meshly.zip` and leave the control plane alone. Build it from a clean commit, as above. If the agent didn't change, put the live zip's `agent/meshly-agent` in it, so laptops get exactly the agent they already run. Upload it to `~` on the main server, then:
+**Only the desktop apps.** When only `cmd/meshly-desktop` or `packaging/` changed, replace just the desktop apps, `Meshly.zip` for Windows and `meshly-desktop-macos` for Macs (the Mac app carries `packaging/agent`'s scripts inside it), and leave the control plane alone. Build them from a clean commit, as above. If the agent didn't change, put the live zip's `agent/meshly-agent` in the new zip, so laptops get exactly the agent they already run. Upload both to `~` on the main server, then:
 
 ```bash
 sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/Meshly.zip /opt/meshly/download/Meshly.zip && rm ~/Meshly.zip
+sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/meshly-desktop-macos /opt/meshly/download/meshly-desktop-macos && rm ~/meshly-desktop-macos
 ```
 
-The old one stays next to it as `Meshly.zip.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
+The old ones stay next to them as `Meshly.zip.old-<time>` and `meshly-desktop-macos.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
 
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 
 **Before the first control plane with VPSs** (2026-11-15, [0020](decisions/0020-vps-first-version.md)): nginx must pass WebSocket upgrades to the control plane for the agents' tunnels (`/agent/v1/tunnel`) and for VPS sessions (`/api/v1/vps/{name}/terminal`, `/api/v1/vps/{name}/ssh`), with timeouts long enough for a session. In the dashboard's `server` block of `conf.d/meshlycloud.conf`, ahead of the catch-all `location /`:
 
 ```nginx
-# The agents' own tunnels and VPS sessions: WebSockets to the control plane,
-# kept open as long as a session lasts (both ends ping every 20-25 s).
-location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
+# The agents' own tunnels, VPS sessions and lab terminals: WebSockets to the
+# control plane, kept open as long as a session lasts (both ends ping every 20-25 s).
+location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh)|labs/v1/terminal)$ {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -254,6 +255,8 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh))$ {
 ```
 
 `sudo nginx -t && sudo systemctl reload nginx`. Without it the dashboard's terminal says it can't connect and `meshly ssh` gets a 400, but nothing else breaks. Cloudflare passes WebSockets on its Free plan. Not yet tried on the live server.
+
+**Lab terminals** (2026-12-15). The same rule carries learners' lab terminals (`/labs/v1/terminal`, which the browser opens with a one-time ticket). It was added on the live server on 2026-12-15, when the first lab ran there: before that, lab sessions started and their checks ran, but every terminal got a 400, because nginx sent the request on without its upgrade headers. A client that sends no `Origin` header gets a 403 from the control plane when the service key lists origins: that is by design. Any new WebSocket path needs adding to this rule.
 
 **Before turning on VPS copies** (2026-11-16, [0021](decisions/0021-vps-copies.md)). Copies are off until the control plane has `VPS_COPIES`; VPSs then stay on their machines as in 0020. To turn them on:
 
@@ -340,6 +343,8 @@ A wildcard DNS record (`*.meshlycloud.com`, proxied) and Cloudflare's free certi
 
 To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
 
+**Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
+
 **Roll back by hand:**
 
 ```bash
@@ -363,6 +368,12 @@ VPSs on the machine keep running through an agent restart (checked on the local 
 **From the agent of 2026-11-30 on** ([0035](decisions/0035-vps-boots-like-a-server.md)): new VPSs get systemd when their disk is made (an apt download from Ubuntu's or Debian's mirror, a minute or two), and boot with it on machines with cgroup v2. A VPS made before keeps its container, and boots basic, until it is made again (a move) or its owner presses **Turn on systemd**. Its startup command runs either way. To see how each boots: `podman ps -a --filter label=fyp.vps --format '{{.Names}} {{index .Labels "fyp.vpsboot"}}'` (empty: made before, basic). The same agent carries VPS links and `ssh -L` ([0036](decisions/0036-vps-links-and-domains.md)), and reports which ports programs in each VPS listen on.
 
 **From the agent of 2026-12-01 on** ([0037](decisions/0037-vps-rescue-setup-metadata.md)): setup scripts, rescue mode and `/run/meshly/metadata.json`. The control plane refuses rescue mode on a machine whose agent doesn't list it (`vps_can`). A container made by an older agent gets the metadata mount when it is next made. The same agent resizes a VPS in place ([0038](decisions/0038-vps-resize.md)); an older one applies a new size only when it next makes the container. It also grows a VPS's disk while it runs; that needs `resize2fs` and `losetup` on the provider (e2fsprogs and util-linux, in every distribution's base), and an older agent is refused. It also sends a copy at once when a snapshot asks ([0039](decisions/0039-vps-snapshots.md)); snapshots of a VPS on an older agent are refused. Snapshots live with the copies (`VPS_COPIES`): their packs stay in the bucket while they are kept, so the bucket grows with them.
+
+**From the agent of 2026-12-11 on** ([0044](decisions/0044-vps-network-through-gateways.md)): VPSs' tunnels to Meshly's gateways.
+
+- **It needs `wireguard-tools`** on the machine: `apt install wireguard-tools`, or `dnf install wireguard-tools`.
+- **Where it comes from:** `meshly join` and the desktop app's installer add it. A laptop that was set up before gets it in the background the next time its agent starts, and the agent notices within 10 minutes, with no restart.
+- **Until then:** the machine doesn't list `net` in `vps_can`, its VPSs can't join the network, and their **Network** tab says why.
 
 ## Set up from scratch
 
@@ -394,6 +405,97 @@ aws ec2 stop-instances --instance-ids "$ID"
 ```
 
 While it is stopped, builds wait in the queue. Its agent only dials out, so the changing IP doesn't matter. In Git Bash, set `MSYS_NO_PATHCONV=1` if an AWS CLI argument contains `/dev/`.
+
+## Gateways
+
+Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' private network, their fixed outgoing address and their own public addresses. Until one runs, each VPS's **Network** tab says the private network isn't set up, and nothing changes for anyone. Add each gateway to [What runs where](#what-runs-where) once it exists.
+
+### Before strangers use one
+
+1. **Measure:** a week of ping, loss and speed tests from volunteers on several internet companies (PTCL, StormFiber, Nayatel, Jazz, Zong) to the candidate sites. Check that UDP gets out of their homes: WireGuard uses UDP port 51820.
+2. **The PTA question:** whether Pakistan's regulator treats a tunnel from a home to a foreign gateway as a VPN that must be registered. Ask a lawyer.
+3. **Choose a host with flat-rate traffic.** Every byte of a VPS that sends its traffic through Meshly crosses the gateway twice. On AWS each of those bytes is billed, about ten times the flat-rate price (the research's estimate). A gateway on AWS is fine for a test.
+
+### Add one
+
+1. **Rent a small Linux server** with a fixed public IPv4 address and nothing else on it: the gateway keeps its own firewall.
+   - **System:** Ubuntu 24.04 or Debian 12, x86-64 or ARM.
+   - **Size:** 1 vCPU and 1 GB are plenty to start.
+2. **Open its ports** in the provider's firewall: UDP 51820 from anywhere, and SSH from your own address.
+3. **Name it, if you want to.** The address VPSs reach is its IP, or a name that points at it. A name must be **DNS only**: Cloudflare's proxy doesn't carry UDP.
+4. **Add it in the dashboard:** **Admin → Gateways → Add a gateway**. Give its name, where it is, and its address. Copy the install command it shows. The command holds the gateway's token, and the token is shown only then (**New token** makes another).
+5. **Run the command on the server.** It needs sudo. It:
+   - installs `wireguard-tools` and `nftables`, and checks that the kernel has WireGuard;
+   - downloads `meshly-gateway` from the control plane (`/download/meshly-gateway-amd64` or `-arm64`);
+   - saves the token in `/etc/meshly-gateway/gateway.env` (root only);
+   - turns on forwarding;
+   - keeps the journal for 90 days (at most 2 GB) for abuse reports;
+   - lets UDP 51820 through ufw if ufw is on;
+   - starts `meshly-gateway.service`.
+6. **Check it is online.** Within a minute it shows **Online** in **Admin → Gateways**.
+
+### Public addresses for VPSs
+
+- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each. Every port of a VPS with its own address is open to the internet, except mail out on port 25.
+- **Addresses the provider routes to the server** (for example Hetzner's Floating IPs): leave **Its address on the server** empty. The gateway puts the address on its interface.
+- **Addresses the provider translates**, which is how AWS's Elastic IPs work:
+  1. Give the gateway's network interface a second private IP.
+  2. Associate the Elastic IP with that private IP.
+  3. In Meshly, enter the private IP as **Its address on the server**. The gateway puts that one on its interface.
+- **The gateway's own address** can't be given to a VPS: every VPS whose traffic goes through the gateway shares it.
+- **Removing an address** takes it back from its VPS at once.
+
+### Whose traffic must go through one
+
+`VPS_EGRESS` in the main server's `meshly.env` (restart `meshly-cp` after changing it):
+
+- `optin` (the default): only VPSs whose owner chose **Meshly's internet** on their **Network** tab, and VPSs with an address of their own.
+- `community`: every community VPS, so a stranger's VPS never uses a volunteer's home address. Organizations' VPSs still choose.
+- `all`: every VPS.
+
+It applies only once a gateway runs. A forced VPS joins the network by itself.
+
+### An abuse report
+
+A complaint names an address, a time and often a port.
+
+- **A VPS's own public address:** use **Admin → Gateways → Who had an address**, with the address and the time. It gives the VPS and its owner.
+- **The gateway's own address** (shared): on the gateway, find the connection in the log. Match the complaint's destination (`DST=`) and port (`DPT=`); `SRC=` is the VPS's private address. Then look that address up in **Who had an address**.
+
+  ```bash
+  sudo journalctl -k -g 'meshly-out' --since '2026-12-11 14:00' --until '2026-12-11 14:10'
+  ```
+
+- **To stop it:** take its public address back, and tell its owner. A cut-off button isn't built yet.
+
+### Update one
+
+Run the installer again without a token. It keeps the saved token and installs the newest build:
+
+```bash
+curl -fsSL https://meshlycloud.com/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh
+```
+
+Tunnels stay up while it restarts: what it did stays in place.
+
+### When something is wrong
+
+| Look at | With |
+|---|---|
+| Its log: each state it applied, and how many VPSs | `sudo journalctl -u meshly-gateway -f` |
+| Its tunnels, and when each VPS was last heard | `sudo wg show mgw0` |
+| Its rules | `sudo nft list table inet meshly_gw` |
+| The public addresses in place | `ip -4 addr show` |
+
+A VPS that doesn't connect: its **Network** tab says why (its machine lacks `wireguard-tools`, or the tunnel's error). On its machine, `sudo nsenter --net=/proc/$(sudo podman inspect -f '{{.State.Pid}}' fyp-vps-ID)/ns/net wg show meshly0` shows its side. A handshake that never comes means UDP to port 51820 doesn't get out of that home.
+
+### Remove one
+
+**Admin → Gateways**, then the bin icon.
+
+- **Its networks** move to another gateway, if there is one. Their VPSs keep their private addresses and connect again within a minute.
+- **Its public addresses** are taken back from their VPSs.
+- **Then switch the server off:** its token no longer works.
 
 ## Prepare a 1 GB Oracle Linux 9 machine
 

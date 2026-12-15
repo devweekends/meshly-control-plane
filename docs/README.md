@@ -86,7 +86,16 @@ Date · Status: Fixed | Open
 | [0032](decisions/0032-see-the-ports-an-app-listens-on.md) | See the ports an app really listens on, and move it to one | Accepted |
 | [0033](decisions/0033-the-cli-is-called-meshly.md) | The CLI is called meshly | Accepted |
 | [0034](decisions/0034-sign-in-a-terminal-in-the-browser.md) | Sign in a terminal in the browser, and join Linux with one line | Accepted |
+| [0035](decisions/0035-vps-boots-like-a-server.md) | A VPS boots like a server: systemd first, a startup command, Meshly's own init where systemd can't run | Accepted |
+| [0036](decisions/0036-vps-links-and-domains.md) | A VPS's ports get links and domains that stay the same when it moves | Accepted |
+| [0037](decisions/0037-vps-rescue-setup-metadata.md) | Inside a VPS: rescue mode, a setup script, and a file that says what it is | Accepted |
+| [0038](decisions/0038-vps-resize.md) | A VPS changes size without a restart, and its disk grows while it runs | Accepted |
+| [0039](decisions/0039-vps-snapshots.md) | Snapshots: a VPS goes back to a moment it was saved at | Accepted |
+| [0040](decisions/0040-vps-price-per-state-and-waiting.md) | What a VPS costs in each state, and what its owner can do while it waits | Accepted |
+| [0041](decisions/0041-vps-moved-away-before-switch-off.md) | A machine's owner moves its VPSs away before switching it off, with a warning | Accepted |
+| [0042](decisions/0042-vps-link-allow-lists.md) | Who may open a VPS link: addresses the platform knows for sure | Accepted |
 | [0043](decisions/0043-reset-a-forgotten-password.md) | Reset a forgotten password, and limit password guessing | Accepted |
+| [0044](decisions/0044-vps-network-through-gateways.md) | A VPS's own place on the network: a private address, a fixed way out and a public address, through Meshly's gateways | Accepted |
 
 ## Incidents
 
@@ -107,3 +116,7 @@ Date · Status: Fixed | Open
 | 2026-11-18 | [A Windows laptop could not be shared](incidents/2026-11-18-laptop-could-not-share.md) | Fixed |
 | 2026-11-19 | [A VPS paused a minute after its write log started: its own lag figures stopped every sync](incidents/2026-11-19-write-log-figures-stopped-every-sync.md) | Fixed |
 | 2026-11-20 | [A VPS moved to nowhere and couldn't go back](incidents/2026-11-20-vps-moved-to-nowhere.md) | Fixed |
+| 2026-11-30 | [Three VPSs couldn't start again: a sandboxed service kept their old disks' devices](incidents/2026-11-30-vps-device-kept-by-polkitd.md) | Fixed |
+| 2026-12-11 | [VPSs failed to start on machines with user ids for containers](incidents/2026-12-11-vps-userns-mtab-eoverflow.md) | Fixed |
+| 2026-12-13 | [The password reset didn't deploy: a sign-in test was too strict about time](incidents/2026-12-13-signin-wait-test-failed-in-ci.md) | Fixed |
+| 2026-12-14 | [A VPS link test failed in CI: an SSH greeting raced the visit](incidents/2026-12-14-link-test-ssh-greeting-raced-the-visit.md) | Fixed |

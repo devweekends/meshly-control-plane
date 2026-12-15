@@ -3,6 +3,7 @@ package cp
 import (
 	"log"
 	"strings"
+	"time"
 )
 
 // CPU types. Machines were all x86 (linux/amd64) until Macs joined: on a Mac
@@ -17,6 +18,10 @@ import (
 // CPU type takes an image only when its platforms, as read then, include that
 // type: an image built here (our builders make x86 builds), or one whose
 // registry could not be read, stays on x86 machines.
+//
+// Lab images are read the same way when a lab session is created
+// (labImageArches, labs.go), and kept here too. A session goes only to lab
+// machines of a CPU type that every one of its images has a build for.
 
 // x86 says whether m runs x86 images: amd64, or an agent too old to say.
 func (m machineRow) x86() bool { return m.arch == "" || m.arch == "amd64" }
@@ -49,6 +54,45 @@ ON CONFLICT (image, digest) DO UPDATE SET platforms = excluded.platforms, read_a
 func imagePlatforms(q querier, image, digest string) []string {
 	var p string
 	if digest == "" || q.QueryRow(`SELECT platforms FROM image_platforms WHERE image = ? AND digest = ?`, image, digest).Scan(&p) != nil || p == "" {
+		return nil
+	}
+	return strings.Split(p, ",")
+}
+
+// labArchList is the CPU types lab machines have: x86 servers and laptops,
+// and the ARM VM of a Mac.
+var labArchList = []string{"amd64", "arm64"}
+
+// archesFor is the lab CPU types (labArchList) an image built for platforms
+// runs on. Registries spell CPU types as Go does (amd64, arm64); x86_64 and
+// aarch64, which some images' configs say, count as those, as they do in the
+// agent's own check of an image.
+func archesFor(platforms []string) []string {
+	goNames := strings.NewReplacer("linux/x86_64", "linux/amd64", "linux/aarch64", "linux/arm64")
+	named := make([]string, len(platforms))
+	for i, p := range platforms {
+		named[i] = goNames.Replace(p)
+	}
+	var out []string
+	for _, a := range labArchList {
+		if runsOn(named, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// platformsFresh is how long what an image's tag was built for is trusted
+// without asking its registry again: a lab's image is read about once an
+// hour, not at every session. A lab is never refused from it (labArches).
+const platformsFresh = time.Hour
+
+// recentPlatforms is what image, by name, was last read to be built for, if
+// that was within platformsFresh of now; nothing otherwise.
+func recentPlatforms(q querier, image string, now int64) []string {
+	var p string
+	if q.QueryRow(`SELECT platforms FROM image_platforms WHERE image = ? AND read_at > ? ORDER BY read_at DESC LIMIT 1`,
+		image, now-platformsFresh.Milliseconds()).Scan(&p) != nil || p == "" {
 		return nil
 	}
 	return strings.Split(p, ",")
