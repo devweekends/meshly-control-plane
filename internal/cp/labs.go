@@ -6,7 +6,7 @@ package cp
 // session's machine is a microVM on a machine with the labs role, which keeps
 // it as the agent's lab manager does (internal/agent/labs.go). This file keeps
 // the sessions, places them, and carries checks and terminals through the
-// agent's tunnel to the guest agent in the machine (internal/labguest).
+// agent's tunnel to the guest agent in the machine (pkg/labguest).
 //
 //	placeLabs    a starting session gets a lab machine with room, of a CPU type its images run on
 //	desiredLabs  a machine's sessions, in its sync answer

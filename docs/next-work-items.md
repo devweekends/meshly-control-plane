@@ -19,7 +19,7 @@ Eight items for collaborators to pick up. Each section says what we are building
 | 7 | Custom domains | M–L | none (needs the live server) | | Not started |
 | 8 | Cron jobs | M | 1 helps (run logs) | | Not started |
 
-Start 5 before 4. Items 2, 5 and 6 all change the agent's sync messages (`internal/proto`), and items 4 and 8 both change the scheduler, so agree on those changes before you write code.
+Start 5 before 4. Items 2, 5 and 6 all change the agent's sync messages (`pkg/proto`), and items 4 and 8 both change the scheduler, so agree on those changes before you write code.
 
 ## How it fits
 
@@ -231,7 +231,7 @@ For example, the container gets `OPENAI_API_KEY=ccs_7f3a…` and `OPENAI_BASE_UR
 - Any 2xx or 3xx answer counts as healthy, and the probe must not follow redirects to other hosts.
 - Keep the interval at 5 s or more to spare laptops' CPU.
 
-**Code:** `internal/agent/reconciler.go`, `tunnel.go`, `internal/proto`, `internal/cp/api.go` (sync handler), `scheduler.go` (prefer healthy standbys), `web.go`, `web/src`.
+**Code:** `internal/agent/reconciler.go`, `tunnel.go`, `pkg/proto`, `internal/cp/api.go` (sync handler), `scheduler.go` (prefer healthy standbys), `web.go`, `web/src`.
 
 **Done when:** a test app that starts answering 500 gets restarted and then moved. Its tunnel doesn't open until `/healthz` answers.
 

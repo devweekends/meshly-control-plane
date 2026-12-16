@@ -552,7 +552,7 @@ const (
 	TunnelPTY = "pty" // a terminal: framed (TermFrame*) data, resize and exit
 	TunnelSSH = "ssh" // an SSH connection to the agent's SSH server for this VPS
 	// TunnelLab is a connection to the guest agent in a lab session's machine
-	// (internal/labguest), carried byte for byte: the control plane speaks
+	// (pkg/labguest), carried byte for byte: the control plane speaks
 	// the guest's protocol (exec, pty) through it.
 	TunnelLab = "lab"
 	// TunnelPort is a TCP connection to Port inside the VPS, on its own

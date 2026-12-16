@@ -1,4 +1,21 @@
-# Community Cloud
+# Meshly control plane
+
+This is Meshly's control plane: the API, the database, the scheduler, the Labs API, the VPS gateway and the admin CLI. Meshly is a DevWeekends project, open source under the MIT license.
+
+Meshly's code lives in four repositories, each with its full history:
+
+| Repository | What is in it |
+| --- | --- |
+| [meshly-control-plane](https://github.com/devweekends/meshly-control-plane) (this one) | `cmd/controlplane`, `cmd/gateway`, `cmd/fyp` (admin CLI), `internal/cp`, the shared packages in `pkg/`, `contracts/`, `docs/`, research notes and operations scripts |
+| [meshly-agent](https://github.com/devweekends/meshly-agent) | the agent that runs on shared machines, the `meshly` CLI, the desktop app for Windows and Macs, the lab guest agent, the installers and the lab kernel and tools |
+| [meshly-frontend](https://github.com/devweekends/meshly-frontend) | the dashboard and landing page (React) |
+| [meshly-sdk](https://github.com/devweekends/meshly-sdk) | the JavaScript SDK for the Labs API |
+
+The packages the agent and the control plane share live here in `pkg/` (`proto`, `tunnel`, `labguest`, `vpsdisk`, `wgkey`, `gateway`), and the agent imports them from this module. The dashboard is embedded from `internal/cp/ui`, a committed build of meshly-frontend, so `go build` needs no Node. Paths below that start with `web/`, `sdk/`, `cmd/agent`, `cmd/meshly`, `cmd/meshly-desktop`, `internal/agent` or `packaging/` are now in those repositories.
+
+For now the live server is still deployed from the team's earlier repository, so CI here builds and tests but releases nothing.
+
+## The platform
 
 One platform, one API and one database for two clouds:
 
@@ -57,9 +74,9 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 | Custom domains: an app's own names (`shop.example.com`), proven with a TXT record and one owner each, served over HTTPS with Let's Encrypt certificates (for verified names only) and passed to Piko with `x-piko-endpoint` | `internal/cp/domains.go`, `internal/cp/domains_serve.go` |
 | VPSs: placement, moving when a machine is gone, SSH keys, power, billing | `internal/cp/vps.go` |
 | VPS copies: accepting them in order (fencing), restore maps, checkpoints, cleanup | `internal/cp/vpscopies.go` |
-| Disk images, the XFS reflink store, photos, changed blocks, sealed packs | `internal/vpsdisk/` |
+| Disk images, the XFS reflink store, photos, changed blocks, sealed packs | `pkg/vpsdisk/` |
 | Where copies are kept: a folder or S3 (SigV4) | `internal/objstore/` |
-| The agents' own tunnels (WebSocket + yamux) and the VPS terminal and SSH relays | `internal/cp/tunnel.go`, `internal/tunnel/` |
+| The agents' own tunnels (WebSocket + yamux) and the VPS terminal and SSH relays | `internal/cp/tunnel.go`, `pkg/tunnel/` |
 | Agent: VPS containers, their disks, terminals and the SSH server into them | `internal/agent/vps.go`, `internal/agent/sessions.go` |
 | Agent: sending copies and restoring them | `internal/agent/copies.go` |
 | Agent: VPS disks served through NBD, their write logs, sending batches | `internal/agent/diskserver.go`, `internal/agent/logship.go` |

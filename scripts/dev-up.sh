@@ -5,6 +5,7 @@
 # one in the dashboard (Provide → Add a machine → A Linux server), then start a
 # local agent here with the key from its join command.
 # Needs the cc-pg, cc-vm, cc-vl and cc-reg test containers (see README) and podman, as root in WSL.
+# The agent is built from a meshly-agent checkout next to this one, or from MESHLY_AGENT.
 # Usage: scripts/dev-up.sh                            start, or restart, keeping the data
 #        scripts/dev-up.sh agent NAME [KEY [CPU MEM]]  start a local agent; the key only the first
 #                                                     time; CPU in millicores, MEM in MB (default 2000 2048)
@@ -14,6 +15,7 @@ set -u
 cd "$(dirname "$0")/.."
 R=$(pwd)
 W=/tmp/cc-dev
+AGENT_SRC=${MESHLY_AGENT:-$R/../meshly-agent}
 # The machines' folders hold their VPS stores (a sparse file of up to 20 GB
 # each): on the real disk, since /tmp in WSL is memory. $W/agents points there.
 D=/var/lib/cc-dev
@@ -88,7 +90,7 @@ reset)
   echo "stopped, and the data is deleted"; exit 0 ;;
 agent)
   [ $# -ge 2 ] || { echo "usage: scripts/dev-up.sh agent NAME [KEY [CPU MEM]]" >&2; exit 1; }
-  agents_dir && go build -o $W/agent ./cmd/agent || exit 1
+  agents_dir && (cd "$AGENT_SRC" && go build -o $W/agent ./cmd/agent) || exit 1
   shift; agent "$@"; exit ;;
 esac
 
@@ -98,7 +100,7 @@ stop
 agents_dir && cp "$PIKO" $W/piko
 # Apps' secrets are sealed with this key: made once, deleted by reset with the data it sealed.
 [ -s $W/secrets.key ] || head -c 32 /dev/urandom | base64 > $W/secrets.key
-go build -o $W/controlplane ./cmd/controlplane && go build -o $W/agent ./cmd/agent || exit 1
+go build -o $W/controlplane ./cmd/controlplane && (cd "$AGENT_SRC" && go build -o $W/agent ./cmd/agent) || exit 1
 podman start cc-pg cc-vm cc-vl cc-reg >/dev/null 2>&1; sleep 2
 podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/null 2>&1
 setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.0.0.1:9001 --admin.bind-addr 127.0.0.1:9002 \

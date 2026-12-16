@@ -1,7 +1,7 @@
 # Agent protocol
 
 How an agent (on a provider's laptop or an organization's server) talks to the
-control plane. The Go types are in `internal/proto/proto.go`; this file is the
+control plane. The Go types are in `pkg/proto/proto.go`; this file is the
 contract both sides keep.
 
 The agent only ever dials out: one HTTPS long poll to the control plane, one
@@ -608,7 +608,7 @@ On the agent's own tunnel (above), the control plane opens a stream with
 `{"op": "lab", "lab": ID, "machine": NAME}`. After `{"ok": true}` the stream is
 joined, byte for byte, to the guest agent in that machine (vsock port 10789),
 and the control plane speaks the guest's protocol through it
-(`internal/labguest`): one JSON line per connection, `ping`, `exec` (answered
+(`pkg/labguest`): one JSON line per connection, `ping`, `exec` (answered
 with one JSON line) or `pty` (answered with one line, then the terminal frames
 above). The agent keeps its tunnel while it keeps a VPS or a lab session.
 
