@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Builds: an app's source code turned into the image its machines run.

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Scheduler: decides which machine gets each copy of a workload. It runs on

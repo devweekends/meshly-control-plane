@@ -6,7 +6,7 @@ import (
 	"log"
 	"net/http"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // A VPS's place on Meshly's private network (decision 0044; the gateways

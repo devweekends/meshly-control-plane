@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"fyp/internal/detect"
+	"github.com/devweekends/meshly-control-plane/internal/detect"
 )
 
 // Looking at a repository before anything is built (the import page): which

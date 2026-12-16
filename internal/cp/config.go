@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"fyp/internal/detect"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/internal/detect"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Changing a running app's variables and secrets.

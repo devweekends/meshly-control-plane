@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // fakeRegistry answers image checks from tags the test moves: a push.

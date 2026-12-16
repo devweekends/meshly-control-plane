@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Planned moves ([0024](../../docs/decisions/0024-vps-planned-move.md)): its

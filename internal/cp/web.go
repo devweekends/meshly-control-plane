@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // The dashboard: one React app for everyone (built into ui/ and embedded), and

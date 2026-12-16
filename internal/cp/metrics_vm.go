@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // VictoriaMetrics: readings are written in Prometheus text format to

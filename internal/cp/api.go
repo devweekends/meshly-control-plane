@@ -43,9 +43,9 @@ import (
 	"sync"
 	"time"
 
-	"fyp/internal/detect"
-	"fyp/internal/objstore"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/internal/detect"
+	"github.com/devweekends/meshly-control-plane/internal/objstore"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 type Config struct {

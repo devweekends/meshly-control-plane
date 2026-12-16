@@ -34,9 +34,9 @@ import (
 	"sync"
 	"time"
 
-	"fyp/internal/labguest"
-	"fyp/internal/proto"
-	"fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/tunnel"
 
 	"github.com/gorilla/websocket"
 )

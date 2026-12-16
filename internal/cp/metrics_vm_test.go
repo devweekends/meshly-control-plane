@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Readings written to VictoriaMetrics come back as graph points: TEST_VM_URL,

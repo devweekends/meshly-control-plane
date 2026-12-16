@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // A machine pulls only the apps it runs, a build pushes only its own app and

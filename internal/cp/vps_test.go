@@ -15,8 +15,8 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
-	"fyp/internal/proto"
-	"fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/tunnel"
 )
 
 func newSSHKey(t *testing.T) (pub string, priv ed25519.PrivateKey) {

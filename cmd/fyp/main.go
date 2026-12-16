@@ -14,7 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 var (

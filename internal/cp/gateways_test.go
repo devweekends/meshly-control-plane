@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 // gatewaySync is one sync of a gateway, as the gateway program makes it.

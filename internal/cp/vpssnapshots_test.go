@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Snapshots (decision 0039): one is taken from a copy its machine sends at

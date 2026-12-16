@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 func key(t *testing.T) string {

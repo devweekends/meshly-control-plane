@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // Snapshots (decision 0039): a VPS's disk as it was at one moment, kept to

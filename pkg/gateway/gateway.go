@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 // reapplyEvery: what the gateway should do is applied again this often even

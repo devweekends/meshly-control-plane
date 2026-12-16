@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Leases and credits. A lease is one copy of an app holding units of a

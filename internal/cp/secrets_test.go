@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // fakeAPI stands in for api.example.test: it echoes what reached it. /egress

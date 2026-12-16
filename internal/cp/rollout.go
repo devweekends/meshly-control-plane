@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Redeploy: an app's owner pushed a new build to the same tag and wants it

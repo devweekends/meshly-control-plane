@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/vpsdisk"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/vpsdisk"
 )
 
 // VPS copies ([0021](../../docs/decisions/0021-vps-copies.md)): every minute

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Request numbers (decision 0031): the agents count what visitors ask each

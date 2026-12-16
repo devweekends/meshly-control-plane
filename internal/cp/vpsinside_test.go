@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Inside a VPS (decision 0037): a setup script and a startup command given

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // A planned move (decision 0024): its owner moves a running VPS to another

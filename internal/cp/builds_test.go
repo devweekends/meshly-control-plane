@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 func setRole(cl *client, m *agentClient, role string) int {

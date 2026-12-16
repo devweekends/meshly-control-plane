@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Inside a VPS (decision 0037): rescue mode, the setup script, and the

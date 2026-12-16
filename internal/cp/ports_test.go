@@ -3,7 +3,7 @@ package cp
 import (
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Decision 0032: what a copy's app really listens on reaches its page, and a

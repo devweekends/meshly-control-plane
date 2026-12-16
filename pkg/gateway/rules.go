@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Table is the gateway's nftables table: written whole each time (nft -f).

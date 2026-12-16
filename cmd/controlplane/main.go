@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"fyp/internal/cp"
+	"github.com/devweekends/meshly-control-plane/internal/cp"
 )
 
 // envOr lets a setting come from the environment, so systemd units and scripts

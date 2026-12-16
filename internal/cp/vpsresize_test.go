@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Resizing (decision 0038): a bigger size where its machine has room, sent

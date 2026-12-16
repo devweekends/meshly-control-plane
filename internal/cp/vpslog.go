@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // VPS write log (decision 0022): between photos, a VPS's machine sends what

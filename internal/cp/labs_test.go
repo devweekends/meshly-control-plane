@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/labguest"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/labguest"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // labCall sends one request with a bearer token and decodes the answer.

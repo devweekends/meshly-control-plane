@@ -14,8 +14,8 @@ import (
 	"strings"
 	"syscall"
 
-	"fyp/internal/gateway"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/gateway"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 func main() {

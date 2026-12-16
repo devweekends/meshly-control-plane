@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"fyp/internal/detect"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/internal/detect"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // shopRepo is a repository with a backend and a frontend.

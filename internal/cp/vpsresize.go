@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Resizing a VPS (decision 0038): its owner gives it more or less CPU and

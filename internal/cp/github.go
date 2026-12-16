@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"fyp/internal/detect"
+	"github.com/devweekends/meshly-control-plane/internal/detect"
 )
 
 // GitHub, the one place that talks to it. With a token (-github-token) the

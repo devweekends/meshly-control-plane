@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 // fakeHost stands in for ip, wg and nft: it records each command, and keeps

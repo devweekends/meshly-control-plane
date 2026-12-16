@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 func exited(id string, code int, output string) proto.SyncRequest {

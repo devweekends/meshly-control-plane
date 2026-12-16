@@ -9,7 +9,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Metrics ingest: the readings agents send with each sync, one every ~5 s for

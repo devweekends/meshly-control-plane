@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"fyp/internal/jwt"
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/internal/jwt"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Route table: which public endpoint name is served by which machines. Piko

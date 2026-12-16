@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"sync"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Desired-state store: what should run on each machine, with a version number

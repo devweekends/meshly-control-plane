@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/tunnel"
 )
 
 func TestPTYRunsAShellWithResizeAndExit(t *testing.T) {

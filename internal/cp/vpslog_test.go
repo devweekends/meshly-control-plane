@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 func (a *agentClient) sendLog(vps string, gen, from, to int64, body []byte) (int, proto.VPSLogAnswer) {

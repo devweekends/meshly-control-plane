@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // VPS links (decision 0036). A port its owner shares gets a link, such as

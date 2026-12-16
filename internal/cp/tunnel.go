@@ -17,8 +17,8 @@ import (
 	"github.com/andydunstall/yamux"
 	"github.com/gorilla/websocket"
 
-	"fyp/internal/proto"
-	"fyp/internal/tunnel"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/tunnel"
 )
 
 // The agents' own tunnels (decision 0020): each agent keeps one WebSocket to

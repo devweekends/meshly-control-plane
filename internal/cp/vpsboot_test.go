@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // A VPS's CPU and memory, as its machine reports them under its id, show on

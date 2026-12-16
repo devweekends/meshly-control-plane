@@ -3,7 +3,7 @@ package cp
 import (
 	"net/http"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // How a VPS boots (decision 0035). Its machine starts it with systemd as its

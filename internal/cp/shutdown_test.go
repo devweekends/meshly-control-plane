@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // A loop runs a round at each tick or wake-up, finishes the round it is in when

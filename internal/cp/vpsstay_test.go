@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Decision 0023: a VPS moves only to a machine with room; a machine that

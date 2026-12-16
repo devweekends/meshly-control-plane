@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Tests run against PostgreSQL: TEST_DATABASE_URL, or the local test container

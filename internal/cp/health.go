@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Health checks (agent: internal/agent/health.go). Each service has one: the

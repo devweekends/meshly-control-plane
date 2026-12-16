@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // A shared VPS port answers on its owner's own domain (decision 0036): the

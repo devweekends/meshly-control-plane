@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"fyp/internal/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // machine calls of the copy endpoints, with a machine's token.

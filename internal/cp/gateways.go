@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"fyp/internal/proto"
-	"fyp/internal/wgkey"
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
+	"github.com/devweekends/meshly-control-plane/pkg/wgkey"
 )
 
 // Gateways (decision 0044): servers Meshly rents near its providers that give
