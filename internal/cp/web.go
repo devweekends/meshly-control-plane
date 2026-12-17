@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -260,9 +261,33 @@ func (s *Server) spa() http.Handler {
 				return
 			}
 		}
+		// When the dashboard is served from another host (DASHBOARD_URL, such
+		// as Vercel), its pages open there. The files above (scripts, icons)
+		// still load, for tabs opened before the move.
+		if to := s.dashboardElsewhere(r); to != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, to+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFileFS(w, r, ui, "index.html")
 	})
+}
+
+// dashboardElsewhere is where this request's page lives when DASHBOARD_URL
+// puts the dashboard on another host, or "" when it is served here. A request
+// that already arrived at that host gets the page, so a mistaken DNS record
+// can't make a loop.
+func (s *Server) dashboardElsewhere(r *http.Request) string {
+	to := s.dashboardURL()
+	if to == s.publicURL() {
+		return ""
+	}
+	u, err := url.Parse(to)
+	if err != nil || u.Host == "" || strings.EqualFold(u.Host, r.Host) {
+		return ""
+	}
+	return to
 }
 
 // handleMe tells the dashboard who is logged in, their credits, and what the
