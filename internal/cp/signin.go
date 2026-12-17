@@ -356,7 +356,7 @@ func (s *Server) providerOn(p string) bool {
 	return false
 }
 
-func (s *Server) googleCallback() string { return s.publicURL() + "/api/v1/auth/google/callback" }
+func (s *Server) googleCallback() string { return s.dashboardURL() + "/api/v1/auth/google/callback" }
 
 // signinBack ends a sign-in that did not work, on the page it started from,
 // with a note the page explains.

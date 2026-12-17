@@ -322,7 +322,7 @@ func (s *Server) askedFrom(r *http.Request, now time.Time) string {
 }
 
 func (s *Server) site() string {
-	if u, err := url.Parse(s.publicURL()); err == nil && u.Host != "" {
+	if u, err := url.Parse(s.dashboardURL()); err == nil && u.Host != "" {
 		return u.Host
 	}
 	return "Meshly"
@@ -336,7 +336,7 @@ func greeting(name string) string {
 }
 
 func (s *Server) resetMail(id, kind, email, name, token, code, providers string, r *http.Request, now time.Time) mail {
-	base, asked := s.publicURL(), s.askedFrom(r, now)
+	base, asked := s.dashboardURL(), s.askedFrom(r, now)
 	ignore := "If you didn't ask for this, ignore this email: nothing changes without it."
 	var subject string
 	var p mailParts
@@ -381,7 +381,7 @@ func (s *Server) changedMail(email, name string, first, reset bool, r *http.Requ
 	}
 	lines = append(lines, "If this was you, there's nothing to do. If it wasn't, reset your password now: someone else may have it.")
 	p := mailParts{Heading: heading, Lines: lines,
-		Button: "Reset password", Link: s.publicURL() + "/forgot?email=" + url.QueryEscape(email), Site: s.site()}
+		Button: "Reset password", Link: s.dashboardURL() + "/forgot?email=" + url.QueryEscape(email), Site: s.site()}
 	html, text := p.render()
 	return mail{ID: newID("pc"), To: email, Subject: subject, Text: text, HTML: html, Kind: "changed"}
 }

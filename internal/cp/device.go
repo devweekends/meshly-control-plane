@@ -108,7 +108,7 @@ VALUES (?,?,?,?,?,?,?,?,?,?)`, hashToken(device), code, req.Purpose, req.Name, r
 		fail(w, 500, err.Error())
 		return
 	}
-	page := s.publicURL() + "/activate"
+	page := s.dashboardURL() + "/activate"
 	writeJSON(w, 200, map[string]any{"device_code": device, "user_code": code, "verification_uri": page,
 		"verification_uri_complete": page + "?code=" + url.QueryEscape(code),
 		"interval":                  devicePollMS / 1000, "expires_in": int(deviceTTL.Seconds())})

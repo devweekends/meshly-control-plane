@@ -216,7 +216,7 @@ func (s *Server) checkSecrets(in []secretInput, env map[string]string) ([]secret
 
 // ownHost: the platform's own addresses are no API, and /egress never calls them.
 func (s *Server) ownHost(h string) bool {
-	for _, raw := range []string{s.publicURL(), strings.ReplaceAll(s.cfg.AppURL, "{name}.", "")} {
+	for _, raw := range []string{s.publicURL(), s.dashboardURL(), strings.ReplaceAll(s.cfg.AppURL, "{name}.", "")} {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
 			continue

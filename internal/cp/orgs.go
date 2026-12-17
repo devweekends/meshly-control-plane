@@ -142,8 +142,8 @@ func (s *Server) orgDetail(id string) (orgDetail, error) {
   (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
   (SELECT COUNT(*) FROM machines m WHERE m.org_id = o.id AND m.status != 'removed')
 FROM orgs o WHERE o.id = ?`, id).Scan(&d.ID, &d.Name, &maintainer, &invite, &d.Members, &d.Servers)
-	d.MaintainerURL = s.publicURL() + "/signup?invite=" + maintainer
-	d.InviteURL = s.publicURL() + "/signup?invite=" + invite
+	d.MaintainerURL = s.dashboardURL() + "/signup?invite=" + maintainer
+	d.InviteURL = s.dashboardURL() + "/signup?invite=" + invite
 	return d, err
 }
 

@@ -212,7 +212,7 @@ func (s *Server) platformHost(h string) bool {
 	if s.links != nil {
 		own = append(own, s.links.domain())
 	}
-	for _, raw := range []string{s.publicURL(), s.cfg.TunnelURL, s.cfg.RegistryHost, s.cfg.DomainsTarget} {
+	for _, raw := range []string{s.publicURL(), s.dashboardURL(), s.cfg.TunnelURL, s.cfg.RegistryHost, s.cfg.DomainsTarget} {
 		raw = strings.TrimSpace(raw)
 		if raw != "" && !strings.Contains(raw, "://") {
 			raw = "//" + raw // a bare name, such as registry.meshlycloud.com
