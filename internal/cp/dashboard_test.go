@@ -2,6 +2,7 @@ package cp
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,5 +82,86 @@ func TestDownloadsList(t *testing.T) {
 	}
 	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("Cache-Control on /api/: %q", cc)
+	}
+}
+
+// Once the dashboard is served from another host, its pages on the control
+// plane's own address send people there; files, the API, downloads and
+// install scripts stay here.
+func TestPagesMoveToTheDashboard(t *testing.T) {
+	srv, _ := newTestServerWith(t, func(c *Config) { c.DashboardURL = "https://app.cc.test/" })
+	h := srv.Handler()
+	get := func(method, target string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
+		return rec
+	}
+	for path, want := range map[string]string{
+		"/":                         "https://app.cc.test/",
+		"/deployments/web?tab=logs": "https://app.cc.test/deployments/web?tab=logs",
+		"/activate?code=ABCD-EFGH":  "https://app.cc.test/activate?code=ABCD-EFGH",
+		"/signup?invite=abc":        "https://app.cc.test/signup?invite=abc",
+		"/reset":                    "https://app.cc.test/reset",
+	} {
+		for _, method := range []string{"GET", "HEAD"} {
+			rec := get(method, "http://cc.test"+path)
+			if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != want {
+				t.Errorf("%s %s: %d to %q, want %q", method, path, rec.Code, rec.Header().Get("Location"), want)
+			}
+			if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Errorf("%s %s: Cache-Control %q", method, path, cc)
+			}
+		}
+	}
+
+	// A path that looks like another host stays on this one: the router tidies
+	// it first, and the tidied path then goes to the dashboard.
+	if loc := get("GET", "http://cc.test//evil.example/").Header().Get("Location"); loc != "/evil.example/" {
+		t.Errorf("//evil.example/: to %q", loc)
+	}
+	if loc := get("GET", "http://cc.test/evil.example/").Header().Get("Location"); loc != "https://app.cc.test/evil.example/" {
+		t.Errorf("/evil.example/: to %q", loc)
+	}
+
+	// What stays: the dashboard's files (for tabs opened before the move),
+	// the API, install scripts and downloads.
+	assets, err := fs.ReadDir(webFiles, "ui/assets")
+	if err != nil || len(assets) == 0 {
+		t.Fatalf("no embedded assets: %v", err)
+	}
+	for path, want := range map[string]int{
+		"/favicon.svg":                200,
+		"/assets/" + assets[0].Name(): 200,
+		"/api/v1/join-config":         200,
+		"/api/v1/no-such-thing":       404,
+		"/install.sh":                 200,
+		"/install-gateway.sh":         200,
+		"/download/Meshly.zip":        404, // no downloads in tests; not moved
+	} {
+		if rec := get("GET", "http://cc.test"+path); rec.Code != want {
+			t.Errorf("GET %s: %d, want %d (Location %q)", path, rec.Code, want, rec.Header().Get("Location"))
+		}
+	}
+	if body := get("GET", "http://cc.test/install.sh").Body.String(); !strings.Contains(body, "https://cc.test") {
+		t.Error("the install script lost the control plane's address")
+	}
+
+	// A request that already reached the dashboard's host gets the page, so
+	// a DNS record pointed here by mistake can't loop.
+	if rec := get("GET", "http://app.cc.test/deployments"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "<html") {
+		t.Errorf("at the dashboard's host: %d", rec.Code)
+	}
+}
+
+// Without DASHBOARD_URL, or with it set to the control plane's own address,
+// the control plane serves the dashboard as before.
+func TestPagesStayWithoutADashboardElsewhere(t *testing.T) {
+	for _, dash := range []string{"", "https://cc.test/"} {
+		srv, _ := newTestServerWith(t, func(c *Config) { c.DashboardURL = dash })
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://cc.test/deployments", nil))
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "<html") {
+			t.Errorf("DASHBOARD_URL %q: %d to %q", dash, rec.Code, rec.Header().Get("Location"))
+		}
 	}
 }

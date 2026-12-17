@@ -144,10 +144,11 @@ Resend's free plan sends 100 emails a day and 3,000 a month; past that the email
 
 The dashboard can also be served from Vercel (the `meshly-frontend` repository and its `vercel.json`). Vercel passes `/api/` on to the control plane and redirects downloads and install scripts to it. WebSockets can't go through Vercel, so the terminal asks the API for a single-use pass first and connects to the control plane's own address. To switch:
 
-- Keep `PUBLIC_URL` on the control plane's host. Agents, the CLI, the desktop app, install scripts and Edorax's Labs API all use it, and they need WebSockets.
-- Set `DASHBOARD_URL` to the dashboard's address on Vercel. Sign-in callbacks, password reset and invite links, and the device page then point there, and the terminal accepts its Origin.
-- Add `DASHBOARD_URL` plus `/api/v1/auth/google/callback` to the Google client's redirect URIs, and change the GitHub App's callback URL to `DASHBOARD_URL` plus `/api/v1/github/callback`.
-- The control plane still serves its own copy of the dashboard, so nothing breaks before DNS moves.
+1. Keep `PUBLIC_URL` on the control plane's host. Agents, the CLI, the desktop app, install scripts and Edorax's Labs API all use it, and they need WebSockets.
+2. Import `meshly-frontend` in Vercel and add the dashboard's name to the project, such as `app.meshlycloud.com` (`app` is a reserved app name, so no app can take it). In Cloudflare, add a CNAME for that name to the target Vercel shows (`cname.vercel-dns.com`, or a value of the project's own). It points at Vercel, which has its own certificate, so DNS only works; the rule below about proxied records is for records that point at this server. Wait until Vercel shows the domain as valid, then check that signing in with a password works there.
+3. Set `DASHBOARD_URL` to that address and restart. Sign-in callbacks, password reset and invite links, and the device page then point there, and the terminal accepts its Origin. Pages opened at `PUBLIC_URL` redirect there (307, keeping the path and query). The dashboard's files, the API, downloads and install scripts stay at `PUBLIC_URL`. People sign in once more, as their session cookie belongs to the old host.
+4. At the same time, add `DASHBOARD_URL` plus `/api/v1/auth/google/callback` to the Google client's redirect URIs, and change the GitHub App's callback URL to `DASHBOARD_URL` plus `/api/v1/github/callback`.
+5. To go back, unset `DASHBOARD_URL` and restart: the control plane serves its own copy of the dashboard again. Keep that copy (`internal/cp/ui`) until the move has settled.
 
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 
