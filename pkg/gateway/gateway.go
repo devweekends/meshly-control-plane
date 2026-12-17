@@ -29,9 +29,13 @@ type Config struct {
 	Server   string // the control plane, e.g. https://meshlycloud.com
 	Token    string // from Admin → Gateways
 	StateDir string // its WireGuard key, and the addresses it put on its interface
-	Iface    string // its WireGuard interface; "" = mgw0
-	WAN      string // its internet-facing interface; "" = the default route's
-	Port     int    // the UDP port WireGuard listens on; 0 = proto.GatewayPort
+	// WGDir is where it writes the file wg syncconf reads; "" = StateDir.
+	// Ubuntu's AppArmor lets wg read files only under /etc/wireguard, so
+	// the gateway itself uses /etc/wireguard/meshly.
+	WGDir string
+	Iface string // its WireGuard interface; "" = mgw0
+	WAN   string // its internet-facing interface; "" = the default route's
+	Port  int    // the UDP port WireGuard listens on; 0 = proto.GatewayPort
 	// Run runs its commands (ip, wg, nft, sysctl); nil runs them here
 	// (tests run them inside a network namespace).
 	Run Runner
@@ -221,8 +225,18 @@ func (g *Gateway) Apply(st proto.GatewayState) error {
 	if _, err := g.run("", "sysctl", "-q", "-w", "net.ipv4.ip_forward=1"); err != nil {
 		return fmt.Errorf("turning on forwarding: %w", err)
 	}
-	conf := filepath.Join(g.cfg.StateDir, "wg.conf")
-	if err := os.WriteFile(conf, []byte(WGConfig(g.priv, g.cfg.Port, peers)), 0o600); err != nil {
+	dir := g.cfg.WGDir
+	if dir == "" {
+		dir = g.cfg.StateDir
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	conf := filepath.Join(dir, "wg.conf")
+	if err := os.WriteFile(conf+".new", []byte(WGConfig(g.priv, g.cfg.Port, peers)), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(conf+".new", conf); err != nil {
 		return err
 	}
 	if _, err := g.run("", "wg", "syncconf", g.cfg.Iface, conf); err != nil {

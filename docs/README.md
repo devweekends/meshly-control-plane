@@ -120,3 +120,4 @@ Date · Status: Fixed | Open
 | 2026-12-11 | [VPSs failed to start on machines with user ids for containers](incidents/2026-12-11-vps-userns-mtab-eoverflow.md) | Fixed |
 | 2026-12-13 | [The password reset didn't deploy: a sign-in test was too strict about time](incidents/2026-12-13-signin-wait-test-failed-in-ci.md) | Fixed |
 | 2026-12-14 | [A VPS link test failed in CI: an SSH greeting raced the visit](incidents/2026-12-14-link-test-ssh-greeting-raced-the-visit.md) | Fixed |
+| 2026-12-15 | [The first real gateway: Ubuntu's AppArmor stopped wg, and the installer failed in /home](incidents/2026-12-15-first-gateway-on-ubuntu-aws.md) | Fixed |

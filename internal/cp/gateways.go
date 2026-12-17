@@ -606,9 +606,11 @@ func (s *Server) handleGatewayInstallScript(w http.ResponseWriter, r *http.Reque
 	io.WriteString(w, strings.ReplaceAll(strings.ReplaceAll(gatewayInstallScript, "\r", ""), "__SERVER__", s.publicURL()))
 }
 
-// gatewayInstall is what the admin runs on a new gateway server.
+// gatewayInstall is what the admin runs on a new gateway server. It saves
+// the installer in /tmp, so it works from any folder (in one you can't write
+// to, such as /home, curl failed with error 23).
 func (s *Server) gatewayInstall(token string) string {
-	return fmt.Sprintf("curl -fsSL %s/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh %s", s.publicURL(), token)
+	return fmt.Sprintf("curl -fsSL %s/install-gateway.sh -o /tmp/install-gateway.sh && sudo bash /tmp/install-gateway.sh %s", s.publicURL(), token)
 }
 
 func (s *Server) handleAddGateway(w http.ResponseWriter, r *http.Request, u account) {
