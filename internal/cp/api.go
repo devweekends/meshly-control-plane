@@ -58,6 +58,7 @@ type Config struct {
 	RegistryHost  string // the registry's public name in image references, e.g. registry.meshlycloud.com; empty = no builds
 	PikoAdmin     string // Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002
 	PublicURL     string // this control plane's public address, used in commands shown to people
+	DashboardURL  string // where people open the dashboard if it is served elsewhere (Vercel): links they follow; empty = PublicURL
 	TunnelURL     string // Piko's public upstream address, where agents open app tunnels
 	AdminToken    string // the admin CLI's token: everything
 	MemberToken   string // optional CLI token: run workloads and see the pool

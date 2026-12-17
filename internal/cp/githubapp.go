@@ -626,7 +626,7 @@ func sourceErrorCode(err error) int {
 const importPage = "/deploy/import"
 
 func (s *Server) githubCallback() string {
-	return s.publicURL() + "/api/v1/github/callback"
+	return s.dashboardURL() + "/api/v1/github/callback"
 }
 
 func backToImport(w http.ResponseWriter, r *http.Request, note string) {

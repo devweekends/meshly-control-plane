@@ -162,7 +162,8 @@ func (s *Server) openStream(machine string, open proto.TunnelOpen) (net.Conn, er
 }
 
 // sameOrigin: a browser's WebSocket carries the person's cookie whatever page
-// opened it, so it must come from the dashboard itself. The CLI sends no Origin.
+// opened it, so it must come from the dashboard itself (this host, PUBLIC_URL's
+// or DASHBOARD_URL's). The CLI sends no Origin.
 func (s *Server) sameOrigin(r *http.Request) bool {
 	o := r.Header.Get("Origin")
 	if o == "" {
@@ -175,8 +176,10 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
-	if p, err := url.Parse(s.publicURL()); err == nil && p.Host != "" && strings.EqualFold(u.Host, p.Host) {
-		return true
+	for _, own := range []string{s.publicURL(), s.dashboardURL()} {
+		if p, err := url.Parse(own); err == nil && p.Host != "" && strings.EqualFold(u.Host, p.Host) {
+			return true
+		}
 	}
 	return false
 }
@@ -184,18 +187,34 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 var userUpgrader = websocket.Upgrader{ReadBufferSize: 16 << 10, WriteBufferSize: 16 << 10,
 	CheckOrigin: func(r *http.Request) bool { return true }} // sameOrigin has checked it
 
-// vpsSession checks who may open a session on a VPS, before anything is upgraded.
-func (s *Server) vpsSession(w http.ResponseWriter, r *http.Request) (vpsRow, account, bool) {
-	if !s.sameOrigin(r) {
-		fail(w, 403, "this page may not open sessions")
-		return vpsRow{}, account{}, false
-	}
-	u, ok := s.currentUser(r)
-	if !ok {
-		fail(w, 401, "please log in")
-		return vpsRow{}, account{}, false
+// vpsSession checks who may open a session on a VPS, before anything is
+// upgraded. With ticketOK, a single-use pass (?ticket=, from
+// handleVPSTerminalTicket) stands for the cookie and the Origin check: only the
+// signed-in dashboard could read it, so any page holding one is that page.
+func (s *Server) vpsSession(w http.ResponseWriter, r *http.Request, ticketOK bool) (vpsRow, account, bool) {
+	var u account
+	ticketVPS := ""
+	if t := r.URL.Query().Get("ticket"); ticketOK && t != "" {
+		var ok bool
+		if ticketVPS, u, ok = s.useVPSTicket(t); !ok {
+			fail(w, 403, "this terminal address was used already, has expired, or never existed")
+			return vpsRow{}, account{}, false
+		}
+	} else {
+		if !s.sameOrigin(r) {
+			fail(w, 403, "this page may not open sessions")
+			return vpsRow{}, account{}, false
+		}
+		var ok bool
+		if u, ok = s.currentUser(r); !ok {
+			fail(w, 401, "please log in")
+			return vpsRow{}, account{}, false
+		}
 	}
 	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err == nil && ticketVPS != "" && v.id != ticketVPS {
+		err = errors.New("no such VPS")
+	}
 	if err != nil {
 		fail(w, 404, err.Error())
 		return v, u, false
@@ -211,6 +230,49 @@ func (s *Server) vpsSession(w http.ResponseWriter, r *http.Request) (vpsRow, acc
 	return v, u, true
 }
 
+// vpsTicketTTL: how long a terminal pass lasts. The dashboard opens the
+// WebSocket right after it asks for one.
+const vpsTicketTTL = 60 * time.Second
+
+// handleVPSTerminalTicket gives the signed-in dashboard a single-use pass for
+// a VPS's terminal, and the WebSocket address to use it at: this control
+// plane's own (PUBLIC_URL). So the terminal works when the dashboard is served
+// from another host (such as Vercel, which can't carry WebSockets) and the
+// session cookie stays on that host. Like the Labs API's tickets (labs.go).
+func (s *Server) handleVPSTerminalTicket(w http.ResponseWriter, r *http.Request, u account) {
+	v, err := s.ownVPS(r.PathValue("name"), u)
+	if err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	ticket := newSecret()
+	now := time.Now()
+	s.db.Exec(`DELETE FROM vps_tickets WHERE expires_at < ?`, now.Add(-time.Hour).UnixMilli())
+	expires := now.Add(vpsTicketTTL)
+	if _, err := s.db.Exec(`INSERT INTO vps_tickets(ticket_hash, vps_id, user_id, expires_at) VALUES (?,?,?,?)`,
+		hashToken(ticket), v.id, u.ID, expires.UnixMilli()); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	base := "ws" + strings.TrimPrefix(s.publicURL(), "http") // https -> wss, http -> ws
+	writeJSON(w, 200, map[string]string{
+		"url":        base + "/api/v1/vps/" + url.PathEscape(r.PathValue("name")) + "/terminal?ticket=" + ticket,
+		"expires_at": expires.UTC().Format(time.RFC3339)})
+}
+
+// useVPSTicket spends a terminal pass: the VPS it is for and the person it
+// stands for, once, before it expires.
+func (s *Server) useVPSTicket(ticket string) (string, account, bool) {
+	now := nowMS()
+	var vpsID, userID string
+	if err := s.db.QueryRow(`UPDATE vps_tickets SET used_at = ? WHERE ticket_hash = ? AND used_at = 0 AND expires_at > ?
+RETURNING vps_id, user_id`, now, hashToken(ticket), now).Scan(&vpsID, &userID); err != nil {
+		return "", account{}, false
+	}
+	u, err := s.accountByID(userID)
+	return vpsID, u, err == nil
+}
+
 // sessionEvent records who opened what, on the VPS's page.
 func (s *Server) sessionEvent(v vpsRow, what string) {
 	s.db.Exec(`INSERT INTO vps_events(vps_id, at, what) VALUES(?,?,?)`, v.id, nowMS(), what)
@@ -220,7 +282,7 @@ func (s *Server) sessionEvent(v vpsRow, what string) {
 // terminal frame (proto.TermData, TermResize, TermExit), carried to and from
 // the agent's pty stream.
 func (s *Server) handleVPSTerminal(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := s.vpsSession(w, r)
+	v, u, ok := s.vpsSession(w, r, true)
 	if !ok {
 		return
 	}
@@ -310,7 +372,7 @@ func (s *Server) handleVPSTerminal(w http.ResponseWriter, r *http.Request) {
 // connection, byte for byte, to the agent's SSH server for this VPS; the SSH
 // client and that server authenticate each other end to end.
 func (s *Server) handleVPSSSH(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := s.vpsSession(w, r)
+	v, u, ok := s.vpsSession(w, r, false)
 	if !ok {
 		return
 	}

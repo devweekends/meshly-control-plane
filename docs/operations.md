@@ -78,7 +78,7 @@ This adds "Continue with Google" to the log-in and sign-up pages ([0028](decisio
 2. Open **Google Auth Platform**. Under **Branding**, set the app name (Meshly), a support email and a developer contact email. Under **Audience**, choose **External**.
 3. Under **Clients**, click **Create client**:
    - Application type: **Web application**.
-   - **Authorized redirect URIs:** `https://meshlycloud.com/api/v1/auth/google/callback`. This must match `PUBLIC_URL` plus that path exactly.
+   - **Authorized redirect URIs:** `https://meshlycloud.com/api/v1/auth/google/callback`. This must match `PUBLIC_URL` plus that path exactly, or `DASHBOARD_URL` plus it when that is set ([below](#a-dashboard-served-from-vercel)).
    - **Authorized JavaScript origins:** none needed.
 4. Copy the **client ID** and **client secret**. Google may show the secret only once.
 5. Under **Audience**, click **Publish app**. While it is in **Testing**, only the test users listed there can sign in. We ask only for `openid`, `email` and `profile`, so Google needs no review. Uploading a logo starts a brand check, so leave it out unless you want that.
@@ -139,6 +139,15 @@ Resend's free plan sends 100 emails a day and 3,000 a month; past that the email
 | `registry.meshlycloud.com` | Image registry |
 | `{name}.meshlycloud.com` | Apps |
 | `{port}-{name}.meshlycloud.com` | VPS links, once turned on ([0036](decisions/0036-vps-links-and-domains.md)) |
+
+### A dashboard served from Vercel
+
+The dashboard can also be served from Vercel (the `meshly-frontend` repository and its `vercel.json`). Vercel passes `/api/` on to the control plane and redirects downloads and install scripts to it. WebSockets can't go through Vercel, so the terminal asks the API for a single-use pass first and connects to the control plane's own address. To switch:
+
+- Keep `PUBLIC_URL` on the control plane's host. Agents, the CLI, the desktop app, install scripts and Edorax's Labs API all use it, and they need WebSockets.
+- Set `DASHBOARD_URL` to the dashboard's address on Vercel. Sign-in callbacks, password reset and invite links, and the device page then point there, and the terminal accepts its Origin.
+- Add `DASHBOARD_URL` plus `/api/v1/auth/google/callback` to the Google client's redirect URIs, and change the GitHub App's callback URL to `DASHBOARD_URL` plus `/api/v1/github/callback`.
+- The control plane still serves its own copy of the dashboard, so nothing breaks before DNS moves.
 
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 

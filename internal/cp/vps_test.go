@@ -400,6 +400,41 @@ func TestVPSSessionsOverTheAgentTunnel(t *testing.T) {
 	}
 	ws.Close()
 
+	// From a dashboard served on another host (such as Vercel): a pass from
+	// the signed-in API, then the WebSocket at the control plane's address,
+	// with no cookie and that host's Origin. A pass works once, for its VPS.
+	var pass struct {
+		URL string `json:"url"`
+	}
+	if code := carol.do("POST", "/api/v1/vps/box/terminal/ticket", nil, &pass); code != 200 ||
+		!strings.HasPrefix(pass.URL, "wss://cc.test/api/v1/vps/box/terminal?ticket=") {
+		t.Fatalf("terminal pass: %d %q", code, pass.URL)
+	}
+	if code := dave.do("POST", "/api/v1/vps/box/terminal/ticket", nil, nil); code != 404 {
+		t.Fatalf("dave's pass for carol's VPS: %d", code)
+	}
+	query := pass.URL[strings.Index(pass.URL, "?"):]
+	away := newWeb(t, base) // no cookie
+	if _, code := dial(away, "/api/v1/vps/box/ssh"+query, ""); code != 401 {
+		t.Fatalf("the ssh relay with a pass: %d", code)
+	}
+	ws, code = dial(away, "/api/v1/vps/box/terminal"+query+"&cols=80&rows=24", "https://dashboard.example")
+	if code != 101 {
+		t.Fatalf("terminal with a pass: %d", code)
+	}
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ws.WriteMessage(websocket.BinaryMessage, append([]byte{proto.TermData}, "pwd\r"...))
+	if _, msg, err := ws.ReadMessage(); err != nil || msg[0] != proto.TermData || string(msg[1:]) != "pwd\r" {
+		t.Fatalf("terminal echo with a pass: %v %q", err, msg)
+	}
+	ws.Close()
+	if _, code := dial(away, "/api/v1/vps/box/terminal"+query, "https://dashboard.example"); code != 403 {
+		t.Fatalf("a pass used twice: %d", code)
+	}
+	if _, code := dial(away, "/api/v1/vps/box/terminal?ticket=made-up", "https://dashboard.example"); code != 403 {
+		t.Fatalf("a made-up pass: %d", code)
+	}
+
 	// meshly ssh: bytes, with the CLI's token and no Origin.
 	cli := &client{t: t, base: base, c: http.DefaultClient, native: true}
 	var r sessionReply

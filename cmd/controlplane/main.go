@@ -43,6 +43,7 @@ func main() {
 	flag.StringVar(&c.MetricsPath, "metrics-db", "metrics.db", "SQLite file for metrics when -vm-url is empty")
 	flag.StringVar(&c.PikoAdmin, "piko-admin", envOr("PIKO_ADMIN", ""), "Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002 (env PIKO_ADMIN)")
 	flag.StringVar(&c.PublicURL, "public-url", envOr("PUBLIC_URL", ""), "this control plane's public address, shown in join commands (env PUBLIC_URL)")
+	flag.StringVar(&c.DashboardURL, "dashboard-url", envOr("DASHBOARD_URL", ""), "where people open the dashboard when it is served elsewhere, such as Vercel; default PUBLIC_URL (env DASHBOARD_URL)")
 	flag.StringVar(&c.TunnelURL, "tunnel-url", envOr("TUNNEL_URL", ""), "Piko's public upstream address agents connect to (env TUNNEL_URL)")
 	flag.StringVar(&c.AdminToken, "admin-token", envOr("ADMIN_TOKEN", ""), "admin token for the fyp CLI (env ADMIN_TOKEN)")
 	flag.StringVar(&c.MemberToken, "member-token", envOr("MEMBER_TOKEN", ""), "optional CLI token that may run workloads and see the pool (env MEMBER_TOKEN)")

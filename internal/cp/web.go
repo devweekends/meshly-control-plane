@@ -78,7 +78,15 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /download/{file}", s.handleDownload)
 	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
 	mux.HandleFunc("GET /install-gateway.sh", s.handleGatewayInstallScript) // gateways (decision 0044)
-	api := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) }
+	// Nothing under /api/ may be kept by a cache in front, such as Vercel's
+	// when the dashboard is served there and passes /api/ on to here.
+	api := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			h(w, r)
+		})
+	}
+	api("GET /api/v1/downloads", s.handleDownloads)
 	// A terminal signed in in the browser (device.go): it asks and waits; the
 	// person answers on /activate.
 	api("POST /api/v1/device/start", jsonWrites(s.handleDeviceStart))
@@ -177,6 +185,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("DELETE /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSReleaseIP))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
+	api("POST /api/v1/vps/{name}/terminal/ticket", s.signedIn(s.handleVPSTerminalTicket))
 	api("GET /api/v1/vps/{name}/ssh", s.handleVPSSSH)
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
@@ -288,6 +297,22 @@ func (s *Server) downloadPath(name string) string {
 
 // handleDownload hands out the desktop app, the CLI and the agent: built with
 // this control plane's address and no secrets inside.
+// handleDownloads lists what this server offers for download, with sizes,
+// and its own address, for the download page. It is public, as the files are.
+// The page may be served from another host (such as Vercel), so it links to
+// the files at this address.
+func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
+	files := map[string]int64{}
+	for f := range downloads {
+		if p := s.downloadPath(f); p != "" {
+			if st, err := os.Stat(p); err == nil {
+				files[f] = st.Size()
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"server": s.publicURL(), "files": files})
+}
+
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
 	p := s.downloadPath(name)

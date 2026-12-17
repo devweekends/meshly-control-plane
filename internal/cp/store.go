@@ -477,6 +477,12 @@ CREATE TABLE IF NOT EXISTS lab_idempotency(
 CREATE TABLE IF NOT EXISTS lab_tickets(
   ticket_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, machine TEXT NOT NULL, term_cols INTEGER NOT NULL,
   term_rows INTEGER NOT NULL, origins TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+-- A single-use pass for a VPS's terminal (tunnel.go): a minute, one VPS and
+-- person, for a dashboard served from another host.
+CREATE TABLE IF NOT EXISTS vps_tickets(
+  ticket_hash TEXT PRIMARY KEY, vps_id TEXT NOT NULL REFERENCES vps(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at BIGINT NOT NULL,
+  used_at BIGINT NOT NULL DEFAULT 0);
 -- Whether a machine can run lab sessions (labs.go), why not, and its CPU type.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';

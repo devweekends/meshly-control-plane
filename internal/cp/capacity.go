@@ -237,6 +237,16 @@ func (s *Server) handleJoinConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"server": s.publicURL(), "tunnel_url": s.cfg.TunnelURL})
 }
 
+// dashboardURL is where people open the dashboard: PUBLIC_URL, unless it is
+// served from another host (DASHBOARD_URL, such as Vercel, which passes /api/
+// on to here). Links people follow use it; machines and commands use publicURL.
+func (s *Server) dashboardURL() string {
+	if s.cfg.DashboardURL != "" {
+		return strings.TrimSuffix(s.cfg.DashboardURL, "/")
+	}
+	return s.publicURL()
+}
+
 // publicURL is the control plane's own address for commands shown to people.
 func (s *Server) publicURL() string {
 	if s.cfg.PublicURL != "" {

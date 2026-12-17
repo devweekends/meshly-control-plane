@@ -396,6 +396,23 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { server: { type: string }, tunnel_url: { type: string } } }
+  /api/v1/downloads:
+    get:
+      tags: [provide]
+      summary: What this server offers for download, with sizes in bytes, and its own address (public)
+      description: |
+        For the download page, which may be served from another host: it links
+        to {server}/download/{file} and {server}/install.sh.
+      security: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  server: { type: string }
+                  files: { type: object, additionalProperties: { type: integer } }
 
   /api/v1/pool:
     get:
@@ -1289,12 +1306,15 @@ paths:
       - { $ref: "#/components/parameters/Name" }
       - { name: cols, in: query, schema: { type: integer, default: 80 } }
       - { name: rows, in: query, schema: { type: integer, default: 24 } }
+      - { name: ticket, in: query, schema: { type: string }, description: "a single-use pass from POST /api/v1/vps/{name}/terminal/ticket" }
     get:
       tags: [vps]
       summary: "WebSocket: a root shell in it, on a terminal (the dashboard's xterm.js)"
       description: |
         Session cookie, or the CLI's Bearer token; a browser's Origin must be
-        this server's. Each binary message is one type byte and a payload: 0
+        this server's (PUBLIC_URL's or DASHBOARD_URL's host). Or a ticket
+        instead of both: a dashboard served from another host gets one first,
+        as its cookie stays on that host. Each binary message is one type byte and a payload: 0
         bytes typed or printed, 1 a resize {"cols":N,"rows":N} (to the server),
         3 the shell's end {"code":N,"reason":"…"} (from it). Answers 409 before
         upgrading when it can't be reached (switched off, not running, its
@@ -1307,6 +1327,23 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /api/v1/vps/{name}/terminal/ticket:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+    post:
+      tags: [vps]
+      summary: A single-use pass for its terminal, and the WebSocket address to use it at
+      description: |
+        For a dashboard served from another host (such as Vercel, which passes
+        /api/ on to this server but not WebSockets). The address is this
+        server's own (PUBLIC_URL), with the ticket; add cols and rows. A pass
+        works once, within 60 s, for this VPS and the person who asked.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object, properties: { url: { type: string }, expires_at: { type: string, format: date-time } } }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/vps/{name}/ssh:
     parameters:
       - { $ref: "#/components/parameters/Name" }
