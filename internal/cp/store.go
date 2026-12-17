@@ -415,6 +415,13 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_gen BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_handshake BIGINT NOT NULL DEFAULT 0;
+-- firewall_on: what may come in to its public address is only what the
+-- rules in firewall (a JSON list of proto.FirewallRule) let in (decision
+-- 0045); off, everything. protected: it can't be deleted until its owner
+-- turns that off.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS firewall_on BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS firewall TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS protected BOOLEAN NOT NULL DEFAULT FALSE;
 -- Who had which address when (private or public): what an abuse report
 -- about an address and a time needs. end_at 0: still.
 CREATE TABLE IF NOT EXISTS vps_address_history(

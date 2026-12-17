@@ -73,22 +73,31 @@ func ValidPeers(peers []proto.GatewayPeer, valid func(string) bool) (ok []proto.
 //     own public address if it has one and the gateway's otherwise; each new
 //     connection is logged (journald keeps them for abuse reports);
 //   - what comes to a VPS's public address goes to the VPS (and the
-//     address's answers come from it), from the internet or another VPS;
+//     address's answers come from it), from the internet or another VPS:
+//     everything, or, when it has a firewall (decision 0045), only what its
+//     rules let in. Its owner's other VPSs reach it whatever its rules say;
 //   - VPSs can't reach the gateway itself (but ping it), and nothing on it
 //     answers at the public addresses it holds for VPSs.
 //
 // Each TCP connection's segment size is clamped to the path's MTU: home
 // links carry less than the tunnels' own.
 func Rules(iface, wan string, st proto.GatewayState) string {
-	var egress, held []string
+	var egress, held, inbound []string
 	nets := map[string]bool{}
 	in, out := map[string]string{}, map[string]string{}
+	walls := map[string]*proto.Firewall{}
 	for _, p := range st.Peers {
 		nets[p.Network] = true
 		if p.Egress || p.PublicIP != "" {
 			egress = append(egress, p.Address)
 		}
 		if p.PublicIP != "" {
+			if p.Firewall != nil {
+				walls[p.Address] = p.Firewall
+				inbound = append(inbound, p.Address+" : jump "+wallChain(p.Address))
+			} else {
+				inbound = append(inbound, p.Address+" : accept")
+			}
 			in[p.PublicIP], out[p.Address] = p.Address, p.PublicIP
 			// Its address as the internet knows it too (a translated one):
 			// another VPS sending there reaches it here.
@@ -109,6 +118,7 @@ func Rules(iface, wan string, st proto.GatewayState) string {
 	}
 	sort.Strings(same)
 	sort.Strings(egress)
+	sort.Strings(inbound)
 	held = uniqSorted(held)
 
 	var b strings.Builder
@@ -139,8 +149,26 @@ func Rules(iface, wan string, st proto.GatewayState) string {
 	w("\t\tiifname %q oifname %q ip daddr { %s } drop", iface, wan, privateRanges)
 	w("\t\tiifname %q oifname %q ip saddr @egress limit rate 200/second burst 400 packets log prefix \"meshly-out: \" level info", iface, wan)
 	w("\t\tiifname %q oifname %q ip saddr @egress accept", iface, wan)
-	w("\t\toifname %q ct status dnat accept", iface)
+	// What came to a public address: its VPS's firewall says, and what no
+	// rule lets in meets the chain's policy (drop).
+	if len(inbound) > 0 {
+		w("\t\toifname %q ct status dnat ip daddr vmap { %s }", iface, strings.Join(inbound, ", "))
+	}
 	w("\t}")
+	addrs := make([]string, 0, len(walls))
+	for a := range walls {
+		addrs = append(addrs, a)
+	}
+	sort.Strings(addrs)
+	for _, a := range addrs {
+		w("\tchain %s {", wallChain(a))
+		for _, r := range walls[a].Rules {
+			if line := wallRule(r); line != "" {
+				w("\t\t%s", line)
+			}
+		}
+		w("\t}")
+	}
 	w("\tchain in {\n\t\ttype filter hook input priority filter; policy accept;")
 	w("\t\tiifname %q ct state established,related accept", iface)
 	w("\t\tiifname %q icmp type echo-request accept", iface)
@@ -149,6 +177,32 @@ func Rules(iface, wan string, st proto.GatewayState) string {
 	w("\t}")
 	w("}")
 	return b.String()
+}
+
+// wallChain is the chain of the firewall of the VPS at private address a.
+func wallChain(a string) string {
+	return "wall_" + strings.ReplaceAll(a, ".", "_")
+}
+
+// wallRule is a firewall rule as nftables says it, or "" for one that isn't
+// valid (left out: the firewall lets in less, never more).
+func wallRule(r proto.FirewallRule) string {
+	m, err := r.Match()
+	if err != nil {
+		return ""
+	}
+	from := ""
+	if m.From != "" {
+		from = "ip saddr " + m.From + " "
+	}
+	if m.Proto == "icmp" {
+		return from + "icmp type echo-request accept"
+	}
+	ports := strconv.Itoa(m.Lo)
+	if m.Hi != m.Lo {
+		ports += "-" + strconv.Itoa(m.Hi)
+	}
+	return from + m.Proto + " dport " + ports + " accept"
 }
 
 func elements(xs []string) string {

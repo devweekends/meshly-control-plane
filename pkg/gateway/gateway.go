@@ -250,17 +250,20 @@ func (g *Gateway) Apply(st proto.GatewayState) error {
 		g.lastErr = fmt.Sprintf("left out %d VPS(s) whose key or address isn't valid: %s", len(bad), strings.Join(bad, ", "))
 		log.Printf("gateway: %s", g.lastErr)
 	}
-	egress, public := 0, 0
+	egress, public, walled := 0, 0, 0
 	for _, p := range peers {
 		if p.Egress || p.PublicIP != "" {
 			egress++
 		}
 		if p.PublicIP != "" {
 			public++
+			if p.Firewall != nil {
+				walled++
+			}
 		}
 	}
-	log.Printf("gateway: version %d: %d VPS(s), %d of them reaching the internet through here, %d with a public address of their own",
-		st.Version, len(peers), egress, public)
+	log.Printf("gateway: version %d: %d VPS(s), %d of them reaching the internet through here, %d with a public address of their own (%d behind a firewall)",
+		st.Version, len(peers), egress, public, walled)
 	return nil
 }
 

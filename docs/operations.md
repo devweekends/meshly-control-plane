@@ -450,7 +450,7 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
 
 ### Public addresses for VPSs
 
-- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each. Every port of a VPS with its own address is open to the internet, except mail out on port 25.
+- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each, and move one between their VPSs. Every port of a VPS with its own address is open to the internet until its owner turns on its firewall (its **Security** tab, [0045](decisions/0045-vps-console-and-firewall.md)); the gateway then lets in only what its rules allow. Mail out on port 25 is never allowed.
 - **Addresses the provider routes to the server** (for example Hetzner's Floating IPs): leave **Its address on the server** empty. The gateway puts the address on its interface.
 - **Addresses the provider translates**, which is how AWS's Elastic IPs work:
   1. Give the gateway's network interface a second private IP.
@@ -503,7 +503,7 @@ A gateway installed before 2026-12-17 wrote `wg.conf` in `/var/lib/meshly-gatewa
 |---|---|
 | Its log: each state it applied, and how many VPSs | `sudo journalctl -u meshly-gateway -f` |
 | Its tunnels, and when each VPS was last heard | `sudo wg show mgw0` |
-| Its rules | `sudo nft list table inet meshly_gw` |
+| Its rules, each VPS's firewall a `wall_…` chain | `sudo nft list table inet meshly_gw` |
 | The public addresses in place | `ip -4 addr show` |
 
 A VPS that doesn't connect: its **Network** tab says why (its machine lacks `wireguard-tools`, or the tunnel's error). On its machine, `sudo nsenter --net=/proc/$(sudo podman inspect -f '{{.State.Pid}}' fyp-vps-ID)/ns/net wg show meshly0` shows its side. A handshake that never comes means UDP to port 51820 doesn't get out of that home.
