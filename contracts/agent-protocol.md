@@ -508,9 +508,16 @@ addresses?, peers?, error?}`.
 The control plane holds the request while nothing changed, as for agents, and
 answers `GatewayState`: `{version, peers, addresses, translated?}`.
 
-- `peers[]`: `{vps, public_key, address, network, egress?, public_ip?}`, every
+- `peers[]`: `{vps, public_key, address, network, egress?, public_ip?, firewall?}`, every
   VPS on one of its networks whose machine reported a `wg_key` for its current
   generation. `public_ip` implies `egress`.
+- `firewall` (decision 0045), only with `public_ip`: `{rules: [{proto, ports?, from?}]}`.
+  Absent, everything sent to the public address reaches the VPS. Present, only
+  what a rule allows: `proto` is `tcp`, `udp` or `icmp` (ping); `ports` is
+  `"22"` or `"8000-8100"` (tcp and udp only); `from` an IPv4 address or CIDR
+  range, absent for anywhere. No rules: nothing gets in. The gateway checks each
+  rule again and leaves out one that isn't valid. Answers to the VPS's own
+  connections, and VPSs on its own network, always get in.
 - `addresses`: the public addresses it holds for VPSs, in the form they take
   on its interface.
 - `translated`: that local form → the public address, for addresses the
