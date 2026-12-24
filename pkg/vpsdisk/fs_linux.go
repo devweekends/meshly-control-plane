@@ -216,6 +216,74 @@ func MountSource(dir string) (string, error) {
 	return source, nil
 }
 
+// ReadOnly says whether the filesystem mounted at dir is read-only: mounted
+// so, or turned so by the kernel after an error. ext4 whose journal stopped
+// on an I/O error says emergency_ro among its options, and still rw:
+//
+//	275 82 43:0 / /var/lib/meshly-server/vps-root/v-1 rw,noatime - ext4 /dev/nbd0 rw,noinit_itable,emergency_ro
+//
+// Nothing mounted there is not read-only.
+func ReadOnly(dir string) bool {
+	want, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(want); err == nil {
+		want = real
+	}
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	return readOnlyIn(string(b), want)
+}
+
+// readOnlyIn is ReadOnly for mountinfo's text: the last mount at dir is the
+// one in use.
+func readOnlyIn(mountinfo, dir string) bool {
+	ro := false
+	for _, line := range strings.Split(mountinfo, "\n") {
+		// id parent major:minor root mountpoint options [optional...] - fstype source superoptions
+		fields := strings.Fields(line)
+		if len(fields) < 6 || unescapeMount(fields[4]) != dir {
+			continue
+		}
+		opts := strings.Split(fields[5], ",")
+		for i, f := range fields {
+			if f == "-" && i+3 < len(fields) {
+				opts = append(opts, strings.Split(fields[i+3], ",")...)
+			}
+		}
+		ro = false
+		for _, o := range opts {
+			if o == "ro" || o == "emergency_ro" {
+				ro = true
+			}
+		}
+	}
+	return ro
+}
+
+// Repair checks a disk image's filesystem, unmounted, and mends what it
+// finds (e2fsck -f -y). It returns what e2fsck said, and an error when
+// errors are left or it couldn't run.
+func Repair(image string) (string, error) {
+	out, err := exec.Command("e2fsck", "-f", "-y", image).CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() >= 1 && ee.ExitCode() <= 3 {
+		return msg, nil // 1: errors mended; 2: mended, and the system on it should restart (it is about to start)
+	}
+	if err != nil {
+		last := msg
+		if i := strings.LastIndex(msg, "\n"); i >= 0 {
+			last = msg[i+1:]
+		}
+		return msg, fmt.Errorf("e2fsck: %v: %s", err, last)
+	}
+	return msg, nil
+}
+
 // unescapeMount undoes mountinfo's octal escapes (\040 for a space).
 func unescapeMount(s string) string {
 	if !strings.Contains(s, `\`) {

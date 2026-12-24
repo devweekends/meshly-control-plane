@@ -317,7 +317,9 @@ An agent restart or upgrade doesn't touch running VPSs: the kernel holds their d
    # visit to that port inside the VPS through its machine's tunnel.
    server {
        # listen ... and ssl_certificate ... as in the apps' block
-       server_name ~^[0-9]{1,5}-[a-z][a-z0-9-]*\.meshlycloud\.com$;
+       # [0-9]+, not [0-9]{1,5}: nginx reads an unquoted { as the start of a
+       # block ("server_name is not terminated by ;"), seen on 2026-12-11.
+       server_name ~^[0-9]+-[a-z][a-z0-9-]*\.meshlycloud\.com$;
        client_max_body_size 100m;
        location / {
            proxy_pass http://127.0.0.1:8080;
