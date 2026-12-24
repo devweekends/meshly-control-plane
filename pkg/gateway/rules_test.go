@@ -33,6 +33,27 @@ func testState(t *testing.T) proto.GatewayState {
 	}
 }
 
+// wallState: two VPSs with public addresses, one with a firewall (decision
+// 0045) that has a bad rule or two among its good ones.
+func wallState(t *testing.T) proto.GatewayState {
+	return proto.GatewayState{Version: 8,
+		Peers: []proto.GatewayPeer{
+			{VPS: "v-shop", PublicKey: key(t), Address: "100.64.8.1", Network: "100.64.8.0/22", PublicIP: "5.161.10.40",
+				Firewall: &proto.Firewall{Rules: []proto.FirewallRule{
+					{Proto: "tcp", Ports: "22"},
+					{Proto: "tcp", Ports: "5432", From: "203.0.113.9/24", Note: "office; evil } drop"},
+					{Proto: "udp", Ports: "60000-61000", From: "0.0.0.0/0"},
+					{Proto: "icmp"},
+					{Proto: "tcp", Ports: "70000"},
+					{Proto: "tcp", Ports: "22", From: "evil; flush ruleset"},
+					{Proto: "sctp", Ports: "1"},
+				}}},
+			{VPS: "v-open", PublicKey: key(t), Address: "100.64.8.2", Network: "100.64.8.0/22", PublicIP: "5.161.10.41"},
+		},
+		Addresses: []string{"5.161.10.40", "5.161.10.41"},
+	}
+}
+
 // The gateway's table: each network's VPSs reach each other; egress and a
 // public address reach the internet, never private addresses or port 25;
 // a public address goes both ways, its translated form too; the gateway
@@ -56,7 +77,7 @@ func TestRules(t *testing.T) {
 		`iifname "mgw0" oifname "mgw0" ip saddr . ip daddr @same accept`,
 		`iifname "mgw0" oifname "eth0" tcp dport 25 drop`,
 		`log prefix "meshly-out: "`,
-		`oifname "mgw0" ct status dnat accept`,
+		`oifname "mgw0" ct status dnat ip daddr vmap { 100.64.8.1 : accept }`,
 		`iifname "mgw0" icmp type echo-request accept`,
 		"ip daddr @held drop",
 	} {
@@ -72,15 +93,29 @@ func TestRules(t *testing.T) {
 		t.Fatal("a VPS's own address goes before the gateway's")
 	}
 	empty := Rules("mgw0", "eth0", proto.GatewayState{})
-	if strings.Contains(empty, "elements") {
+	if strings.Contains(empty, "elements") || strings.Contains(empty, "vmap") {
 		t.Fatalf("no peers, no elements:\n%s", empty)
+	}
+	walled := wallState(t)
+	wr := Rules("mgw0", "eth0", walled)
+	for _, want := range []string{
+		`oifname "mgw0" ct status dnat ip daddr vmap { 100.64.8.1 : jump wall_100_64_8_1, 100.64.8.2 : accept }`,
+		"chain wall_100_64_8_1 {\n\t\ttcp dport 22 accept\n\t\tip saddr 203.0.113.0/24 tcp dport 5432 accept\n" +
+			"\t\tudp dport 60000-61000 accept\n\t\ticmp type echo-request accept\n\t}",
+	} {
+		if !strings.Contains(wr, want) {
+			t.Fatalf("no %q in\n%s", want, wr)
+		}
+	}
+	if strings.Contains(wr, "evil") || strings.Contains(wr, "70000") {
+		t.Fatalf("a bad rule got in:\n%s", wr)
 	}
 	nft, err := exec.LookPath("nft")
 	if err != nil || os.Geteuid() != 0 {
 		t.Log("not checked by nftables here")
 		return
 	}
-	for _, r := range []string{rules, empty} {
+	for _, r := range []string{rules, empty, wr} {
 		cmd := exec.Command(nft, "-c", "-f", "-")
 		cmd.Stdin = strings.NewReader(r)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -139,5 +174,31 @@ func TestParse(t *testing.T) {
 	}
 	if !LinkUp("4: mgw0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1380 state UNKNOWN") || LinkUp("4: mgw0: <POINTOPOINT,NOARP> mtu 1380 state DOWN") || LinkUp("") {
 		t.Fatal("LinkUp")
+	}
+}
+
+// A firewall rule is checked strictly: only what reads as one gets written.
+func TestFirewallMatch(t *testing.T) {
+	for _, c := range []struct {
+		r    proto.FirewallRule
+		want string // wallRule's line; "" = refused
+	}{
+		{proto.FirewallRule{Proto: "tcp", Ports: "443"}, "tcp dport 443 accept"},
+		{proto.FirewallRule{Proto: "tcp", Ports: " 80 - 81 "}, "tcp dport 80-81 accept"},
+		{proto.FirewallRule{Proto: "udp", Ports: "53", From: "198.51.100.7"}, "ip saddr 198.51.100.7/32 udp dport 53 accept"},
+		{proto.FirewallRule{Proto: "icmp", From: "10.1.2.3/8"}, "ip saddr 10.0.0.0/8 icmp type echo-request accept"},
+		{proto.FirewallRule{Proto: "tcp", Ports: "22", From: "0.0.0.0/0"}, "tcp dport 22 accept"},
+		{proto.FirewallRule{Proto: "tcp", Ports: "0"}, ""},
+		{proto.FirewallRule{Proto: "tcp", Ports: "9-8"}, ""},
+		{proto.FirewallRule{Proto: "tcp", Ports: ""}, ""},
+		{proto.FirewallRule{Proto: "tcp", Ports: "1,2"}, ""},
+		{proto.FirewallRule{Proto: "icmp", Ports: "8"}, ""},
+		{proto.FirewallRule{Proto: "udp", Ports: "53", From: "2001:db8::/32"}, ""},
+		{proto.FirewallRule{Proto: "udp", Ports: "53", From: "1.2.3.4/33"}, ""},
+		{proto.FirewallRule{Proto: "TCP", Ports: "22"}, ""},
+	} {
+		if got := wallRule(c.r); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
+		}
 	}
 }

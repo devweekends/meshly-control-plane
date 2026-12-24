@@ -431,13 +431,17 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
 1. **Rent a small Linux server** with a fixed public IPv4 address and nothing else on it: the gateway keeps its own firewall.
    - **System:** Ubuntu 24.04 or Debian 12, x86-64 or ARM.
    - **Size:** 1 vCPU and 1 GB are plenty to start.
-2. **Open its ports** in the provider's firewall: UDP 51820 from anywhere, and SSH from your own address.
+2. **Open its ports** in the provider's firewall (on AWS, the security group):
+   - UDP 51820 from anywhere, for the tunnels;
+   - SSH from your own address;
+   - if it will give VPSs public addresses: **all TCP, all UDP and all ICMP from anywhere**. Visits to a VPS's address can come on any port, and the provider's firewall sees them before the gateway does. Leave this out and those visits never arrive.
 3. **Name it, if you want to.** The address VPSs reach is its IP, or a name that points at it. A name must be **DNS only**: Cloudflare's proxy doesn't carry UDP.
 4. **Add it in the dashboard:** **Admin → Gateways → Add a gateway**. Give its name, where it is, and its address. Copy the install command it shows. The command holds the gateway's token, and the token is shown only then (**New token** makes another).
-5. **Run the command on the server.** It needs sudo. It:
+5. **Run the command on the server.** It needs sudo, and works from any folder (it saves the installer in `/tmp`). It:
    - installs `wireguard-tools` and `nftables`, and checks that the kernel has WireGuard;
    - downloads `meshly-gateway` from the control plane (`/download/meshly-gateway-amd64` or `-arm64`);
    - saves the token in `/etc/meshly-gateway/gateway.env` (root only);
+   - makes `/etc/wireguard/meshly`, where the gateway writes the file `wg` reads. Ubuntu's AppArmor lets `wg` read files only under `/etc/wireguard`;
    - turns on forwarding;
    - keeps the journal for 90 days (at most 2 GB) for abuse reports;
    - lets UDP 51820 through ufw if ufw is on;
@@ -446,12 +450,15 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
 
 ### Public addresses for VPSs
 
-- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each. Every port of a VPS with its own address is open to the internet, except mail out on port 25.
+- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each, and move one between their VPSs. Every port of a VPS with its own address is open to the internet until its owner turns on its firewall (its **Security** tab, [0045](decisions/0045-vps-console-and-firewall.md)); the gateway then lets in only what its rules allow. Mail out on port 25 is never allowed.
 - **Addresses the provider routes to the server** (for example Hetzner's Floating IPs): leave **Its address on the server** empty. The gateway puts the address on its interface.
 - **Addresses the provider translates**, which is how AWS's Elastic IPs work:
   1. Give the gateway's network interface a second private IP.
   2. Associate the Elastic IP with that private IP.
   3. In Meshly, enter the private IP as **Its address on the server**. The gateway puts that one on its interface.
+- **AWS's limits:**
+  - **Private IPs per network interface** depend on the instance type. A t3.micro has 2 (its own and one more), so it can give only **one** VPS an address. A t3.medium gives 5, a t3.large 11. Change the type while the instance is stopped; its Elastic IPs stay.
+  - **Elastic IPs:** 5 per region at first. Ask for more in **Service Quotas → Amazon EC2 → EC2-VPC Elastic IPs**.
 - **The gateway's own address** can't be given to a VPS: every VPS whose traffic goes through the gateway shares it.
 - **Removing an address** takes it back from its VPS at once.
 
@@ -483,10 +490,12 @@ A complaint names an address, a time and often a port.
 Run the installer again without a token. It keeps the saved token and installs the newest build:
 
 ```bash
-curl -fsSL https://meshlycloud.com/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh
+curl -fsSL https://meshlycloud.com/install-gateway.sh -o /tmp/install-gateway.sh && sudo bash /tmp/install-gateway.sh
 ```
 
 Tunnels stay up while it restarts: what it did stays in place.
+
+A gateway installed before 2026-12-17 wrote `wg.conf` in `/var/lib/meshly-gateway`, where Ubuntu's AppArmor stops `wg` reading it (`fopen: Permission denied` on its card). Updating fixes it, and you can take away the rule added by hand for it: `sudo rm /etc/apparmor.d/local/wg && sudo apparmor_parser -r /etc/apparmor.d/wg`.
 
 ### When something is wrong
 
@@ -494,7 +503,7 @@ Tunnels stay up while it restarts: what it did stays in place.
 |---|---|
 | Its log: each state it applied, and how many VPSs | `sudo journalctl -u meshly-gateway -f` |
 | Its tunnels, and when each VPS was last heard | `sudo wg show mgw0` |
-| Its rules | `sudo nft list table inet meshly_gw` |
+| Its rules, each VPS's firewall a `wall_…` chain | `sudo nft list table inet meshly_gw` |
 | The public addresses in place | `ip -4 addr show` |
 
 A VPS that doesn't connect: its **Network** tab says why (its machine lacks `wireguard-tools`, or the tunnel's error). On its machine, `sudo nsenter --net=/proc/$(sudo podman inspect -f '{{.State.Pid}}' fyp-vps-ID)/ns/net wg show meshly0` shows its side. A handshake that never comes means UDP to port 51820 doesn't get out of that home.
