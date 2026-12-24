@@ -184,6 +184,9 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("PUT /api/v1/vps/{name}/network", s.signedIn(s.handleVPSNetwork)) // decision 0044 (vpsnet.go)
 	api("POST /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSTakeIP))
 	api("DELETE /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSReleaseIP))
+	api("POST /api/v1/vps/{name}/public-ip/move", s.signedIn(s.handleVPSMoveIP)) // decision 0045 (vpsfirewall.go)
+	api("PUT /api/v1/vps/{name}/firewall", s.signedIn(s.handleVPSFirewall))
+	api("PUT /api/v1/vps/{name}/protection", s.signedIn(s.handleVPSProtection))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
 	api("POST /api/v1/vps/{name}/terminal/ticket", s.signedIn(s.handleVPSTerminalTicket))

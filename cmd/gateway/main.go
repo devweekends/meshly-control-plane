@@ -23,6 +23,7 @@ func main() {
 	flag.StringVar(&cfg.Server, "server", os.Getenv("SERVER"), "the control plane, e.g. https://meshlycloud.com (env SERVER)")
 	tokenFile := flag.String("token-file", "", "a file holding this gateway's token (otherwise env TOKEN)")
 	flag.StringVar(&cfg.StateDir, "state", "/var/lib/meshly-gateway", "where its WireGuard key is kept")
+	flag.StringVar(&cfg.WGDir, "wg-dir", "/etc/wireguard/meshly", "where it writes the file wg reads (Ubuntu's AppArmor lets wg read only under /etc/wireguard)")
 	flag.StringVar(&cfg.Iface, "iface", "mgw0", "its WireGuard interface")
 	flag.StringVar(&cfg.WAN, "wan", "", "its internet-facing interface (empty: the default route's)")
 	flag.IntVar(&cfg.Port, "port", proto.GatewayPort, "the UDP port WireGuard listens on")
