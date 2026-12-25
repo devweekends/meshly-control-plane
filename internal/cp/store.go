@@ -512,6 +512,29 @@ CREATE INDEX IF NOT EXISTS password_resets_token ON password_resets(token_hash) 
 CREATE TABLE IF NOT EXISTS auth_failures(key TEXT NOT NULL, at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key, at);
 CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
+-- Agent sandboxes (sandboxes.go, decision 0046, contracts/sandbox-api.yaml).
+-- A sandbox key: what a person's code calls the Sandbox API with (key_hash,
+-- the SHA-256 of the key; prefix, its first characters, to name it). Its
+-- sandboxes are that person's, and they pay for them on community machines.
+CREATE TABLE IF NOT EXISTS sandbox_keys(
+  key_hash TEXT PRIMARY KEY, prefix TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, created_at BIGINT NOT NULL, last_used_at BIGINT NOT NULL DEFAULT 0, revoked_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS sandbox_keys_user ON sandbox_keys(user_id);
+-- A sandbox is a lab session of kind 'sandbox', with one machine: learner is
+-- its own id, lab_slug its template, owner_id (and payer_id) the person whose
+-- key made it, key_prefix that key; timeout_seconds is how long it lives once
+-- ready, metadata the caller's labels (JSON).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'lab';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS key_prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS timeout_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS metadata TEXT NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS lab_sessions_owner ON lab_sessions(owner_id, created_at) WHERE kind = 'sandbox';
+-- sandboxes: the machine's guest agent answers the sandbox ops (its agent
+-- says); sandbox_trusted: the platform's admin trusts it with people's
+-- sandboxes. A sandbox goes only where both are true.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandboxes BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_trusted BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

@@ -174,6 +174,10 @@ type HostReport struct {
 	Labs      bool   `json:"labs,omitempty"`
 	LabsError string `json:"labs_error,omitempty"`
 	Arch      string `json:"arch,omitempty"`
+	// Sandboxes: this machine can run labs, and its guest agent answers the
+	// sandbox ops (labguest.SandboxOps), so it can run agent sandboxes
+	// (decision 0046) if the platform's admin trusts it with them.
+	Sandboxes bool `json:"sandboxes,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -707,6 +711,10 @@ type SyncResponse struct {
 	// Labs are the lab sessions this machine keeps (lab machines only). Like
 	// instances, a session no longer listed is stopped and thrown away.
 	Labs []LabSpec `json:"labs,omitempty"`
+	// SandboxTemplates are the agent sandboxes' built-in templates (decision
+	// 0046), for a machine trusted with sandboxes to make ahead of time, one
+	// at a time, so a sandbox's first start needn't wait for them.
+	SandboxTemplates []LabMachineSpec `json:"sandbox_templates,omitempty"`
 }
 
 type KeyRequest struct {
@@ -814,6 +822,10 @@ type LabSpec struct {
 	Generation int64            `json:"generation"`
 	Power      string           `json:"power"` // on, or off (stopped, disks kept)
 	Machines   []LabMachineSpec `json:"machines"`
+	// Sandbox: an agent sandbox (decision 0046), one machine restored from
+	// its template's snapshot. Before it is ready, its guest agent sets the
+	// clock and gets fresh randomness, a name and a machine id (labguest's init).
+	Sandbox bool `json:"sandbox,omitempty"`
 }
 
 // LabMachineSpec is one machine of a lab session, as the Labs API takes it.

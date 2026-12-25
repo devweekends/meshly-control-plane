@@ -80,6 +80,7 @@ func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
 	if resp.Labs, err = s.desiredLabs(machineID); err != nil {
 		return resp, err
 	}
+	resp.SandboxTemplates = s.desiredSandboxTemplates(machineID) // made ahead (sandboxes.go)
 	resp.PikoToken, resp.PikoTokenExp = s.pikoToken(endpointsOf(insts))
 	if s.buildsOn() {
 		resp.Registry = s.cfg.RegistryHost
