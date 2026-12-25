@@ -108,6 +108,8 @@ type Request struct {
 	Hostname string `json:"hostname,omitempty"`
 	Seed     []byte `json:"seed,omitempty"`
 	TmpMB    int    `json:"tmp_mb,omitempty"`
+	// Net: an init's or a net op's network card settings (sandbox_net.go).
+	Net *NetConfig `json:"net,omitempty"`
 }
 
 // ExecResult answers an exec, with the Labs API's field names.
@@ -128,6 +130,8 @@ type Pong struct {
 	Uptime float64 `json:"uptime"` // seconds since the guest booted
 	// Ops is SandboxOps when the guest answers the sandbox ops.
 	Ops string `json:"ops,omitempty"`
+	// Net is SandboxNet when it answers the net op too.
+	Net string `json:"net,omitempty"`
 }
 
 // PTYReply answers a pty request before the frames start.

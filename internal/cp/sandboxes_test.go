@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,7 +149,8 @@ func TestSandboxAPI(t *testing.T) {
 		t.Fatalf("a wrong key: %d", c)
 	}
 	var tpls struct{ Templates []sandboxTemplate }
-	if c := sbCall(t, base, ak, "GET", "/sandbox/v1/templates", nil, &tpls); c != 200 || len(tpls.Templates) != 3 || tpls.Templates[1].Name != "python" {
+	if c := sbCall(t, base, ak, "GET", "/sandbox/v1/templates", nil, &tpls); c != 200 || len(tpls.Templates) != 4 || tpls.Templates[1].Name != "python" ||
+		tpls.Templates[3].Name != "browser" || tpls.Templates[3].MemoryMB != 2048 || tpls.Templates[3].MinMemoryMB != 1024 || tpls.Templates[3].CPUs != 2 {
 		t.Fatalf("templates: %d %+v", c, tpls)
 	}
 
@@ -173,8 +175,14 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE, T
 	if c := admin.do("PUT", "/api/v1/admin/machines/m-sb/sandboxes", map[string]bool{"trusted": true}, nil); c != 204 {
 		t.Fatalf("the admin trusts it: %d", c)
 	}
-	if d := s.desiredSandboxTemplates("m-sb"); len(d) != 3 || d[1].Image != "docker.io/library/python:3.12-slim" || d[1].MemMB != 512 {
+	if d := s.desiredSandboxTemplates("m-sb"); len(d) != 4 || d[1].Image != "docker.io/library/python:3.12-slim" || d[1].MemMB != 512 ||
+		d[3].MemMB != 2048 || d[3].CPUs != 2 || !strings.Contains(d[3].Build, "playwright=="+sandboxPlaywright) {
 		t.Fatalf("a trusted machine's templates: %+v", d)
+	}
+	for _, m := range s.desiredSandboxTemplates("m-sb") {
+		if !m.NIC { // so any sandbox may be given the internet (decision 0047)
+			t.Fatalf("a template without a network card: %+v", m)
+		}
 	}
 	// The admin's list has every lab machine, however it joined.
 	var sms []sandboxMachineView
@@ -541,5 +549,262 @@ VALUES (?, ?, 'x', ?, 4000, 1024, 'online', ?, ?, ?, 'labs', TRUE, TRUE, TRUE)`,
 	}
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"memory_mb": 512}, &b); c != 503 {
 		t.Fatalf("a smaller one: %d", c)
+	}
+}
+
+// A sandbox's internet (decision 0047): only on a machine whose owner allows
+// it, the websites its caller lists, changed while it runs, and what its
+// machine's filter turned away shown back.
+func TestSandboxInternet(t *testing.T) {
+	s, base := newTestServer(t)
+	sandboxRegistry(t, s)
+	admin := newWeb(t, base)
+	signup(t, admin, "admin@example.com", roleConsumer, "")
+	alice, bob := newWeb(t, base), newWeb(t, base)
+	signup(t, alice, "alice@example.com", roleConsumer, "")
+	signup(t, bob, "bob@example.com", roleConsumer, "")
+	var k, bk sandboxKeyView
+	alice.do("POST", "/api/v1/sandbox-keys", map[string]string{"name": "agent"}, &k)
+	bob.do("POST", "/api/v1/sandbox-keys", map[string]string{"name": "bob's"}, &bk)
+	if _, err := s.db.Exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, status, last_seen, synced_at, created_at, role, labs, sandboxes, sandbox_trusted)
+VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, TRUE, TRUE)`, nowMS(), nowMS(), nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	var e labErr
+	var sb sandboxView
+	type info struct {
+		Machines         int `json:"machines"`
+		InternetMachines int `json:"internet_machines"`
+		MaxInternetAllow int `json:"max_internet_allow"`
+	}
+	var in info
+	if c := alice.do("GET", "/api/v1/sandbox-info", nil, &in); c != 200 || in.Machines != 1 || in.InternetMachines != 0 || in.MaxInternetAllow != 100 {
+		t.Fatalf("sandbox info: %d %+v", c, in)
+	}
+
+	// Lists the contract refuses.
+	for _, allow := range [][]string{{"https://pypi.org"}, {"pypi.org/simple"}, {"1.2.3.4"}, {"localhost"}, {"a.*.com"}, func() []string {
+		var many []string
+		for i := range 101 {
+			many = append(many, fmt.Sprintf("s%d.example.com", i))
+		}
+		return many
+	}()} {
+		if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"internet": map[string]any{"allow": allow}}, &e); c != 400 || e.Field != "internet" {
+			t.Fatalf("internet %q: %d %+v", allow, c, e)
+		}
+	}
+	// Its machine's owner hasn't allowed the internet.
+	body := map[string]any{"template": "python", "internet": map[string]any{"allow": []string{"PyPI.org", "files.pythonhosted.org", "pypi.org"}}}
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 503 || e.Code != "no_capacity" || !strings.Contains(e.Error, "meshly labs internet on") {
+		t.Fatalf("no machine gives the internet: %d %+v", c, e)
+	}
+	// An empty list is no internet: it goes anywhere.
+	var off sandboxView
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"internet": map[string]any{"allow": []string{}}}, &off); c != 201 || off.Internet != nil {
+		t.Fatalf("an empty list: %d %+v", c, off)
+	}
+
+	// The owner allows it (meshly labs internet on): its agent says so.
+	checkIn := func(sandboxes, internet bool) {
+		t.Helper()
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", Sandboxes: sandboxes, SandboxInternet: internet}}
+		if _, _, err := recordCheckIn(tx, "m-sb", req, "", nowMS()); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkIn(false, true) // without sandboxes, no internet for them either
+	var can bool
+	if s.db.QueryRow(`SELECT sandbox_internet FROM machines WHERE id = 'm-sb'`).Scan(&can); can {
+		t.Fatal("a machine that runs no sandboxes gives them the internet")
+	}
+	checkIn(true, true)
+	if c := alice.do("GET", "/api/v1/sandbox-info", nil, &in); c != 200 || in.InternetMachines != 1 {
+		t.Fatalf("sandbox info: %d %+v", c, in)
+	}
+	var sms []sandboxMachineView
+	if admin.do("GET", "/api/v1/admin/sandbox-machines", nil, &sms); len(sms) != 1 || !sms[0].Internet {
+		t.Fatalf("the admin's list: %+v", sms)
+	}
+
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &sb); c != 201 || sb.Internet == nil ||
+		!slices.Equal(sb.Internet.Allow, []string{"pypi.org", "files.pythonhosted.org"}) {
+		t.Fatalf("create with internet: %d %+v", c, sb)
+	}
+	s.placeLabs()
+	labOf := func(id string) proto.LabSpec {
+		t.Helper()
+		want, err := s.desiredLabs("m-sb")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range want {
+			if l.ID == id {
+				return l
+			}
+		}
+		t.Fatalf("%s isn't among its machine's labs: %+v", id, want)
+		return proto.LabSpec{}
+	}
+	if l := labOf(sb.ID); l.Internet == nil || !slices.Equal(l.Internet.Allow, []string{"pypi.org", "files.pythonhosted.org"}) || !l.Machines[0].NIC {
+		t.Fatalf("its machine's spec: %+v", l)
+	}
+	if l := labOf(off.ID); l.Internet != nil || !l.Machines[0].NIC {
+		t.Fatalf("the one without internet: %+v", l)
+	}
+	sbReady(t, s, "m-sb", sb.ID)
+
+	// What the filter turned away comes back with it: the last 20, newest last.
+	var turned []string
+	for i := range 25 {
+		turned = append(turned, fmt.Sprintf("tracker%d.example", i))
+	}
+	tx, _ := s.db.Begin()
+	applyLabs(tx, "m-sb", []proto.LabReport{{ID: sb.ID, Generation: 1, State: proto.LabReady, Blocked: turned},
+		{ID: off.ID, Generation: 1, State: proto.LabReady, Blocked: []string{"ignored.example"}}})
+	tx.Commit()
+	if sbCall(t, base, k.Key, "GET", "/sandbox/v1/sandboxes/"+sb.ID, nil, &sb); sb.Internet == nil || !slices.Equal(sb.Internet.Blocked, turned[5:]) {
+		t.Fatalf("blocked: %+v", sb.Internet)
+	}
+
+	// Changed while it runs: its machine is told at once.
+	var version, before int64
+	s.db.QueryRow(`SELECT version FROM machines WHERE id = 'm-sb'`).Scan(&before)
+	var all sandboxView // a fresh one: decoding into sb would keep its old blocked list
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+sb.ID+"/internet", map[string]any{"allow": []string{"*"}}, &all); c != 200 ||
+		all.Internet == nil || !slices.Equal(all.Internet.Allow, []string{"*"}) || len(all.Internet.Blocked) != 0 {
+		t.Fatalf("every website: %d %+v", c, all.Internet)
+	}
+	if s.db.QueryRow(`SELECT version FROM machines WHERE id = 'm-sb'`).Scan(&version); version <= before {
+		t.Fatal("its machine wasn't told")
+	}
+	if l := labOf(sb.ID); l.Internet == nil || !slices.Equal(l.Internet.Allow, []string{"*"}) {
+		t.Fatalf("its machine's spec after the change: %+v", l)
+	}
+	// A report from before the change may bring the old names back; the
+	// agent's next one, without them (it forgets names its list allows now),
+	// takes them away again.
+	for _, blocked := range [][]string{turned, nil} {
+		tx, _ = s.db.Begin()
+		applyLabs(tx, "m-sb", []proto.LabReport{{ID: sb.ID, Generation: 1, State: proto.LabReady, Blocked: blocked}})
+		tx.Commit()
+	}
+	all = sandboxView{}
+	if sbCall(t, base, k.Key, "GET", "/sandbox/v1/sandboxes/"+sb.ID, nil, &all); all.Internet == nil || len(all.Internet.Blocked) != 0 {
+		t.Fatalf("blocked after the agent's next report: %+v", all.Internet)
+	}
+	for _, c := range []struct {
+		body  any
+		code  int
+		field string
+	}{
+		{map[string]any{"allow": []string{"http://x.org"}}, 400, "allow"},
+		{map[string]any{"allows": []string{"x.org"}}, 400, ""},
+		{"not an object", 400, ""},
+	} {
+		if code := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+sb.ID+"/internet", c.body, &e); code != c.code || e.Field != c.field {
+			t.Fatalf("%v: %d %+v", c.body, code, e)
+		}
+		e = labErr{}
+	}
+	if c := sbCall(t, base, bk.Key, "POST", "/sandbox/v1/sandboxes/"+sb.ID+"/internet", map[string]any{"allow": []string{}}, &e); c != 404 {
+		t.Fatalf("bob changes alice's sandbox: %d", c)
+	}
+	// Taken away: none at all.
+	var none sandboxView
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+sb.ID+"/internet", map[string]any{"allow": []string{}}, &none); c != 200 || none.Internet != nil {
+		t.Fatalf("off: %d %+v", c, none.Internet)
+	}
+	if l := labOf(sb.ID); l.Internet != nil {
+		t.Fatalf("its machine's spec after off: %+v", l)
+	}
+
+	// The owner stops allowing it: no new sandbox with internet goes there,
+	// and one there can't be given it; taking it away still works.
+	checkIn(true, false)
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+off.ID+"/internet", map[string]any{"allow": []string{"pypi.org"}}, &e); c != 409 || e.Code != "conflict" {
+		t.Fatalf("internet on a machine that no longer gives it: %d %+v", c, e)
+	}
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+off.ID+"/internet", map[string]any{"allow": []string{}}, &off); c != 200 {
+		t.Fatalf("taking it away: %d", c)
+	}
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 503 || !strings.Contains(e.Error, "meshly labs internet on") {
+		t.Fatalf("create after the owner said no: %d %+v", c, e)
+	}
+
+	// Ended: nothing to change.
+	sbCall(t, base, k.Key, "DELETE", "/sandbox/v1/sandboxes/"+sb.ID, nil, nil)
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+sb.ID+"/internet", map[string]any{"allow": []string{}}, &e); c != 410 || e.Code != "gone" {
+		t.Fatalf("an ended sandbox: %d %+v", c, e)
+	}
+
+	// One that waits for a machine with the internet and finds none in time
+	// fails, saying so.
+	checkIn(true, true)
+	var full sandboxView
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &full); c != 201 {
+		t.Fatalf("create: %d %+v", c, full)
+	}
+	checkIn(true, false)
+	s.db.Exec(`UPDATE lab_sessions SET created_at = 1 WHERE id = ?`, full.ID)
+	s.placeLabs()
+	if sbCall(t, base, k.Key, "GET", "/sandbox/v1/sandboxes/"+full.ID, nil, &full); full.State != "failed" || !strings.Contains(full.Error, "gives sandboxes the internet") {
+		t.Fatalf("waited too long: %+v", full)
+	}
+}
+
+// The browser template: Chromium needs its memory.
+func TestSandboxBrowserTemplate(t *testing.T) {
+	s, base := newTestServer(t)
+	sandboxRegistry(t, s)
+	alice := newWeb(t, base)
+	signup(t, alice, "admin@example.com", roleConsumer, "")
+	var k sandboxKeyView
+	alice.do("POST", "/api/v1/sandbox-keys", map[string]string{"name": "x"}, &k)
+	if _, err := s.db.Exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, status, last_seen, synced_at, created_at, role, labs, sandboxes, sandbox_trusted)
+VALUES ('m-sb', 'trusted-1', 'x', 4000, 4096, 'online', ?, ?, ?, 'labs', TRUE, TRUE, TRUE)`, nowMS(), nowMS(), nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	var e labErr
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"template": "browser", "memory_mb": 512}, &e); c != 400 ||
+		e.Field != "memory_mb" || !strings.Contains(e.Error, "1024 or more") {
+		t.Fatalf("a browser in 512 MB: %d %+v", c, e)
+	}
+	var sb, small sandboxView
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"template": "browser"}, &sb); c != 201 ||
+		sb.Template != "browser" || sb.MemoryMB != 2048 || sb.CPUs != 2 || sb.Image != "docker.io/library/ubuntu:24.04" {
+		t.Fatalf("a browser: %d %+v", c, sb)
+	}
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"template": "browser", "memory_mb": 1024, "cpus": 1}, &small); c != 201 ||
+		small.MemoryMB != 1024 || small.CPUs != 1 {
+		t.Fatalf("a smaller browser: %d %+v", c, small)
+	}
+	s.placeLabs()
+	want, _ := s.desiredLabs("m-sb")
+	if len(want) != 2 || !strings.Contains(want[0].Machines[0].Build, "playwright install --with-deps chromium") ||
+		!strings.Contains(want[0].Machines[0].Setup, "sync_playwright") {
+		t.Fatalf("its machine's spec: %+v", want)
+	}
+	// Playwright's own Node.js won't start without libatomic1, which Ubuntu's
+	// image lacks: the build stopped there on a real machine.
+	if !slices.Contains(want[0].Machines[0].Packages, "libatomic1") {
+		t.Fatalf("the browser's packages: %v", want[0].Machines[0].Packages)
+	}
+	// The chromium command is the headless shell: full Chromium keeps asking
+	// Google's services, which the filter only turns away.
+	if b := want[0].Machines[0].Build; !strings.Contains(b, "/chrome-headless-shell; do") || strings.Contains(b, "chrome-linux*/chrome;") {
+		t.Fatalf("the chromium command: %s", b)
+	}
+	// The other templates keep their sizes.
+	var base512 sandboxView
+	if sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"template": "node"}, &base512); base512.MemoryMB != 512 || base512.CPUs != 1 {
+		t.Fatalf("node: %+v", base512)
 	}
 }

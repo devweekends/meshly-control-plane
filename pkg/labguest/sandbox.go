@@ -10,7 +10,10 @@ package labguest
 //	read   a file sent out: the reply line, then exactly Size bytes
 //	list   a folder's entries
 //	init   a copy just restored from its template's snapshot: the clock, a
-//	       name, fresh randomness and a fresh machine id, /work and /tmp
+//	       name, fresh randomness and a fresh machine id, /work and /tmp,
+//	       and its network card's settings when it has the internet
+//	net    the network card's settings, for a running sandbox given the
+//	       internet (sandbox_net.go)
 //
 // Every one of them answers first with one line of JSON (Reply).
 
@@ -44,6 +47,7 @@ const (
 	OpRead  = "read"
 	OpList  = "list"
 	OpInit  = "init"
+	OpNet   = "net" // sandbox_net.go
 )
 
 // SandboxOps is in every guest agent that answers the sandbox ops (its pong

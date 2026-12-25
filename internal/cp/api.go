@@ -362,6 +362,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}", s.handleSandboxGet)
 	mux.HandleFunc("DELETE /sandbox/v1/sandboxes/{id}", s.handleSandboxDelete)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/timeout", s.handleSandboxTimeout)
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/internet", s.handleSandboxInternet) // decision 0047
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/exec", s.handleSandboxExec)
 	mux.HandleFunc("PUT /sandbox/v1/sandboxes/{id}/files", s.handleSandboxPutFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files", s.handleSandboxGetFile)

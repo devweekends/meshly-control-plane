@@ -535,6 +535,14 @@ CREATE INDEX IF NOT EXISTS lab_sessions_owner ON lab_sessions(owner_id, created_
 -- sandboxes. A sandbox goes only where both are true.
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandboxes BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_trusted BOOLEAN NOT NULL DEFAULT FALSE;
+-- A sandbox's internet (decision 0047): internet is the websites it may
+-- reach, as a JSON list ('': none, no network); net_blocked, the last names
+-- its machine's filter turned away, as its agent reports them (JSON).
+-- sandbox_internet: the machine can give sandboxes the internet through its
+-- filter and its owner allows it (meshly labs internet on; its agent says).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS internet TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS net_blocked TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_internet BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

@@ -14,10 +14,13 @@ package cp
 //     sandboxes (machines.sandbox_trusted) and whose guest agent answers the
 //     sandbox ops (machines.sandboxes): people's code and files never land
 //     on a stranger's laptop, whose owner is root.
-//   - It has no network at all, as a one-machine lab: nothing in it reaches
-//     the internet or this machine's network. Packages come with its
-//     template; a custom template's packages and build script install once,
-//     when the agent makes the template, with the internet.
+//   - It has no network unless its caller gives it websites to reach
+//     (internet.allow, decision 0047): then its machine's filter lets it
+//     reach just those, on the web's ports, and nothing on the machine's own
+//     network. Only a machine whose owner allows it (meshly labs internet on)
+//     runs sandboxes with internet. Packages come with its template; a custom
+//     template's packages and build script install once, when the agent makes
+//     the template, with the internet.
 //   - Its time (timeout_seconds) starts when it is ready, and it never stops
 //     idle: it ends when its time is up, or when its caller ends it.
 //   - Runs, files and lists go through the agent's tunnel straight to the
@@ -76,12 +79,16 @@ var (
 
 // sandboxTemplate is a built-in template: an image, with packages and a
 // build script that install when a machine makes it, and a setup that runs
-// before its snapshot is taken.
+// before its snapshot is taken. A sandbox gets its memory and CPUs unless it
+// asks for others, and never less memory than its least.
 type sandboxTemplate struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Image       string   `json:"image"`
 	Packages    []string `json:"packages,omitempty"`
+	MemoryMB    int      `json:"memory_mb"`
+	MinMemoryMB int      `json:"min_memory_mb,omitempty"`
+	CPUs        float64  `json:"cpus"`
 	Build       string   `json:"-"`
 	Setup       string   `json:"-"`
 }
@@ -89,19 +96,77 @@ type sandboxTemplate struct {
 // sandboxSetup runs in every template before its snapshot is taken.
 const sandboxSetup = "mkdir -p " + labguest.WorkDir + "\n"
 
+// sandboxPlaywright is the browser template's Playwright, pinned: the
+// template is made the same on every machine, and its key changes only
+// when this does.
+const sandboxPlaywright = "1.66.1"
+
+// sandboxBrowserBuild installs Playwright for Python and its Chromium, with
+// the system libraries and fonts Chromium needs, in /ms-playwright (where
+// root's Playwright finds it too), and a chromium command for quick
+// screenshots and PDFs. Commands run as root in a sandbox, and the sandbox
+// is its own VM: Chromium's own sandbox is off (--no-sandbox; Playwright
+// turns it off as root by itself).
+//
+// The chromium command is Playwright's headless shell, the build Playwright
+// itself runs without a window. Full Chromium, run by itself, asks Google's
+// services for updates and the time again and again, which a sandbox's
+// filter only turns away, filling the names it shows as turned away; and its
+// first screenshot in a sandbox took 14 to 31 s, the shell's 3 to 6
+// (measured 2026-12-25).
+const sandboxBrowserBuild = `set -e
+pip3 install --no-cache-dir --break-system-packages --root-user-action=ignore playwright==` + sandboxPlaywright + `
+PLAYWRIGHT_BROWSERS_PATH=/ms-playwright python3 -m playwright install --with-deps chromium
+rm -rf /var/lib/apt/lists/* /root/.cache/pip
+chmod -R a+rX /ms-playwright
+mkdir -p /root/.cache && ln -sfn /ms-playwright /root/.cache/ms-playwright
+cat > /usr/local/bin/chromium <<'EOF'
+#!/bin/sh
+# Chromium for screenshots, PDFs and a page's HTML (--screenshot,
+# --print-to-pdf, --dump-dom): Playwright's headless shell, the build
+# Playwright runs without a window. It makes no calls of its own (full
+# Chromium asks Google's services for updates and the time, which a
+# sandbox's filter only turns away) and starts sooner. The sandbox is its
+# own VM: Chromium's own sandbox is off.
+for c in /ms-playwright/chromium_headless_shell-*/chrome-*/chrome-headless-shell; do
+  [ -x "$c" ] && exec "$c" --no-sandbox "$@"
+done
+echo "chromium: not found in /ms-playwright" >&2
+exit 127
+EOF
+chmod 755 /usr/local/bin/chromium
+`
+
+// sandboxBrowserSetup opens a page once before the snapshot, so Chromium's
+// files are in the snapshot's page cache and the first launch is quick.
+const sandboxBrowserSetup = `cat > /tmp/warm.py <<'EOF'
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    page = b.new_page()
+    page.set_content("<h1>ready</h1>")
+    page.screenshot(path="/tmp/warm.png")
+    b.close()
+EOF
+timeout 120 python3 /tmp/warm.py >/dev/null 2>&1 || true
+rm -f /tmp/warm.py /tmp/warm.png
+`
+
 var sandboxTemplates = []sandboxTemplate{
 	{
 		Name:        "base",
 		Description: "Ubuntu 24.04 with bash, Python 3, git, curl, jq, sqlite3 and the usual command-line tools",
 		Image:       "docker.io/library/ubuntu:24.04",
 		Packages:    []string{"ca-certificates", "curl", "git", "jq", "less", "nano", "procps", "python3", "python3-pip", "python3-venv", "sqlite3", "tree", "unzip", "wget", "zip", "file"},
+		MemoryMB:    sandboxDefaultMem, CPUs: 1,
 	},
 	{
 		Name:        "python",
 		Description: "Python 3.12 with numpy, pandas, matplotlib, seaborn, scipy, scikit-learn, requests, pillow, openpyxl, beautifulsoup4 and sympy",
 		Image:       "docker.io/library/python:3.12-slim",
 		Packages:    []string{"ca-certificates", "git", "curl", "jq", "procps", "fonts-dejavu-core"},
-		Build:       "pip install --no-cache-dir numpy pandas matplotlib seaborn scipy scikit-learn requests pillow openpyxl beautifulsoup4 lxml sympy tabulate\n",
+		MemoryMB:    sandboxDefaultMem, CPUs: 1,
+		Build: "pip install --no-cache-dir numpy pandas matplotlib seaborn scipy scikit-learn requests pillow openpyxl beautifulsoup4 lxml sympy tabulate\n",
 		// Imported once, so the snapshot holds their files in its page cache
 		// and matplotlib's font cache is made.
 		Setup: "MPLBACKEND=Agg python -c 'import numpy, pandas, matplotlib.pyplot, seaborn, scipy, sklearn' >/dev/null 2>&1 || true\n",
@@ -111,7 +176,19 @@ var sandboxTemplates = []sandboxTemplate{
 		Description: "Node.js 22 with npm, TypeScript and tsx",
 		Image:       "docker.io/library/node:22-slim",
 		Packages:    []string{"ca-certificates", "git", "curl", "jq", "procps", "python3"},
-		Build:       "npm install -g typescript tsx && npm cache clean --force\n",
+		MemoryMB:    sandboxDefaultMem, CPUs: 1,
+		Build: "npm install -g typescript tsx && npm cache clean --force\n",
+	},
+	{
+		Name:        "browser",
+		Description: "Chromium with Playwright for Python " + sandboxPlaywright + " on Ubuntu 24.04: screenshots, PDFs and tests of web pages; with the internet, real websites",
+		Image:       "docker.io/library/ubuntu:24.04",
+		// libatomic1: Playwright's own Node.js, which installs Chromium and
+		// drives it, needs it, and Ubuntu's image lacks it (seen 2026-12-25).
+		Packages: []string{"ca-certificates", "curl", "git", "jq", "less", "nano", "procps", "python3", "python3-pip", "python3-venv", "tree", "unzip", "wget", "file", "libatomic1"},
+		MemoryMB: 2048, MinMemoryMB: 1024, CPUs: 2,
+		Build: sandboxBrowserBuild,
+		Setup: sandboxBrowserSetup,
 	},
 }
 
@@ -125,18 +202,20 @@ func sandboxTemplateNamed(name string) (sandboxTemplate, bool) {
 }
 
 // sandboxMachine is the machine a sandbox runs: the same name for all, so
-// every sandbox of one template, memory and CPUs restores one snapshot.
+// every sandbox of one template, memory and CPUs restores one snapshot. It
+// has a network card from its template on (NIC), so that any sandbox can be
+// given the internet (decision 0047); unconnected, it reaches nothing.
 func sandboxMachine(image string, packages []string, build, setup string, mem int, cpus float64) proto.LabMachineSpec {
 	return proto.LabMachineSpec{Name: "sandbox", Main: true, Image: image, Packages: packages, Build: build,
-		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus}
+		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus, NIC: true}
 }
 
 // sandboxWarm is what a trusted machine makes ahead of time: the built-in
-// templates at the default size.
+// templates at their own sizes.
 func sandboxWarm() []proto.LabMachineSpec {
 	out := make([]proto.LabMachineSpec, 0, len(sandboxTemplates))
 	for _, t := range sandboxTemplates {
-		out = append(out, sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, sandboxDefaultMem, 1))
+		out = append(out, sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, t.MemoryMB, t.CPUs))
 	}
 	return out
 }
@@ -259,8 +338,16 @@ type sandboxView struct {
 	EndedAt        string            `json:"ended_at,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
-	Key            string            `json:"key,omitempty"`     // the dashboard's list: the prefix of the key that made it
-	Credits        float64           `json:"credits,omitempty"` // the dashboard's list: what it has cost so far
+	Internet       *sandboxNetView   `json:"internet,omitempty"` // none: it has no network
+	Key            string            `json:"key,omitempty"`      // the dashboard's list: the prefix of the key that made it
+	Credits        float64           `json:"credits,omitempty"`  // the dashboard's list: what it has cost so far
+}
+
+// sandboxNetView is a sandbox's internet (decision 0047): the websites it may
+// reach, and the last names its machine's filter turned away, newest last.
+type sandboxNetView struct {
+	Allow   []string `json:"allow"`
+	Blocked []string `json:"blocked,omitempty"`
 }
 
 type sandboxRow struct {
@@ -268,16 +355,17 @@ type sandboxRow struct {
 	owner, keyPrefix, metadata string
 	timeout                    int
 	ended                      int64
+	netBlocked                 string
 }
 
-const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at`
+const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked`
 
 func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	var b sandboxRow
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind,
-		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet,
+		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked)
 	return b, err
 }
 
@@ -311,6 +399,12 @@ func (b sandboxRow) view() sandboxView {
 	}
 	if b.metadata != "" && b.metadata != "{}" {
 		json.Unmarshal([]byte(b.metadata), &v.Metadata)
+	}
+	if allow := b.internetAllow(); allow != nil {
+		v.Internet = &sandboxNetView{Allow: allow}
+		if b.netBlocked != "" {
+			json.Unmarshal([]byte(b.netBlocked), &v.Internet.Blocked)
+		}
 	}
 	return v
 }
@@ -357,77 +451,117 @@ type sandboxCreateReq struct {
 	CPUs           float64           `json:"cpus"`
 	TimeoutSeconds int               `json:"timeout_seconds"`
 	Metadata       map[string]string `json:"metadata"`
+	Internet       *sandboxInternet  `json:"internet"`
 }
 
-// validate checks a create and turns it into the sandbox's machine, its
-// template's name, and its time; or names the field that is wrong.
-func (req *sandboxCreateReq) validate() (m proto.LabMachineSpec, template string, secs int, field, msg string) {
-	mem := req.MemoryMB
-	if mem == 0 {
-		mem = sandboxDefaultMem
-	}
-	if !slices.Contains(sandboxMemSizes, mem) {
-		return m, "", 0, "memory_mb", "memory_mb is 512, 1024, 2048 or 4096"
-	}
-	cpus := req.CPUs
-	if cpus == 0 {
-		cpus = 1
-	}
-	if cpus != 1 && cpus != 2 {
-		return m, "", 0, "cpus", "cpus is 1 or 2"
-	}
-	secs = req.TimeoutSeconds
-	if secs == 0 {
-		secs = sandboxDefaultSecs
-	}
-	if secs < sandboxMinSecs || secs > sandboxMaxSecs {
-		return m, "", 0, "timeout_seconds", fmt.Sprintf("timeout_seconds is %d to %d", sandboxMinSecs, sandboxMaxSecs)
-	}
-	if len(req.Metadata) > 16 {
-		return m, "", 0, "metadata", "at most 16 metadata labels"
-	}
-	for k, v := range req.Metadata {
-		if !sandboxMetaRe.MatchString(k) || len(v) > 512 {
-			return m, "", 0, "metadata", "a label's name is 1 to 64 letters, digits, _ . or -, and its value at most 512 characters"
-		}
-	}
+// sandboxInternet is what a sandbox may reach on the internet (decision
+// 0047): websites by name (proto.CleanInternetAllow). An empty list, like no
+// internet at all, is none.
+type sandboxInternet struct {
+	Allow []string `json:"allow"`
+}
+
+// sandboxPlan is a checked create: the sandbox's machine, its template's
+// name, its time, and the websites it may reach (nil: none).
+type sandboxPlan struct {
+	machine  proto.LabMachineSpec
+	template string
+	secs     int
+	allow    []string
+}
+
+// validate checks a create and turns it into the sandbox's plan, or names
+// the field that is wrong.
+func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
+	var t sandboxTemplate
 	if req.Image == "" {
 		if len(req.Packages) > 0 || req.Build != "" {
-			return m, "", 0, "image", "packages and build make a custom template: give its image too"
+			return p, "image", "packages and build make a custom template: give its image too"
 		}
 		name := req.Template
 		if name == "" {
 			name = "base"
 		}
-		t, ok := sandboxTemplateNamed(name)
-		if !ok {
+		var ok bool
+		if t, ok = sandboxTemplateNamed(name); !ok {
 			names := []string{}
 			for _, t := range sandboxTemplates {
 				names = append(names, t.Name)
 			}
-			return m, "", 0, "template", "no template " + strconv.Quote(name) + ": the templates are " + strings.Join(names, ", ") + ", or give an image for a custom one"
+			return p, "template", "no template " + strconv.Quote(name) + ": the templates are " + strings.Join(names, ", ") + ", or give an image for a custom one"
 		}
-		return sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, mem, cpus), t.Name, secs, "", ""
+	} else if req.Template != "" && req.Template != "custom" {
+		return p, "template", "give a template or an image, not both"
 	}
-	if req.Template != "" && req.Template != "custom" {
-		return m, "", 0, "template", "give a template or an image, not both"
+	mem := req.MemoryMB
+	if mem == 0 {
+		mem = max(t.MemoryMB, sandboxDefaultMem)
+	}
+	if !slices.Contains(sandboxMemSizes, mem) {
+		return p, "memory_mb", "memory_mb is 512, 1024, 2048 or 4096"
+	}
+	if mem < t.MinMemoryMB {
+		return p, "memory_mb", fmt.Sprintf("the %s template needs memory_mb %d or more", t.Name, t.MinMemoryMB)
+	}
+	cpus := req.CPUs
+	if cpus == 0 {
+		cpus = max(t.CPUs, 1)
+	}
+	if cpus != 1 && cpus != 2 {
+		return p, "cpus", "cpus is 1 or 2"
+	}
+	secs := req.TimeoutSeconds
+	if secs == 0 {
+		secs = sandboxDefaultSecs
+	}
+	if secs < sandboxMinSecs || secs > sandboxMaxSecs {
+		return p, "timeout_seconds", fmt.Sprintf("timeout_seconds is %d to %d", sandboxMinSecs, sandboxMaxSecs)
+	}
+	if len(req.Metadata) > 16 {
+		return p, "metadata", "at most 16 metadata labels"
+	}
+	for k, v := range req.Metadata {
+		if !sandboxMetaRe.MatchString(k) || len(v) > 512 {
+			return p, "metadata", "a label's name is 1 to 64 letters, digits, _ . or -, and its value at most 512 characters"
+		}
+	}
+	if req.Internet != nil {
+		allow, err := proto.CleanInternetAllow(req.Internet.Allow)
+		if err != nil {
+			return p, "internet", "internet.allow: " + err.Error()
+		}
+		p.allow = allow
+	}
+	if req.Image == "" {
+		p.machine, p.template, p.secs = sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, mem, cpus), t.Name, secs
+		return p, "", ""
 	}
 	last := req.Image[strings.LastIndex(req.Image, "/")+1:]
 	if len(req.Image) > 512 || strings.HasSuffix(req.Image, ":latest") || !strings.ContainsAny(last, ":@") || strings.ContainsAny(req.Image, " \t\n") {
-		return m, "", 0, "image", "the image must be pinned by tag or digest, not latest (python:3.12-slim)"
+		return p, "image", "the image must be pinned by tag or digest, not latest (python:3.12-slim)"
 	}
 	if len(req.Packages) > 100 {
-		return m, "", 0, "packages", "at most 100 packages"
+		return p, "packages", "at most 100 packages"
 	}
-	for _, p := range req.Packages {
-		if !labPackageRe.MatchString(p) {
-			return m, "", 0, "packages", "not a package name: " + p
+	for _, pkg := range req.Packages {
+		if !labPackageRe.MatchString(pkg) {
+			return p, "packages", "not a package name: " + pkg
 		}
 	}
 	if len(req.Build) > 65536 {
-		return m, "", 0, "build", "the build script is at most 64 KiB"
+		return p, "build", "the build script is at most 64 KiB"
 	}
-	return sandboxMachine(req.Image, req.Packages, req.Build, "", mem, cpus), "custom", secs, "", ""
+	p.machine, p.template, p.secs = sandboxMachine(req.Image, req.Packages, req.Build, "", mem, cpus), "custom", secs
+	return p, "", ""
+}
+
+// internetJSON is a sandbox's websites as lab_sessions.internet keeps them.
+func internetJSON(allow []string) string {
+	if len(allow) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(allow)
+	return string(b)
 }
 
 func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
@@ -471,11 +605,12 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	machine, template, secs, field, msg := req.validate()
+	plan, field, msg := req.validate()
 	if field != "" {
 		labFailField(w, 400, "invalid_request", msg, field)
 		return
 	}
+	machine, template, secs := plan.machine, plan.template, plan.secs
 	var live int
 	s.db.QueryRow(`SELECT COUNT(*) FROM lab_sessions WHERE kind = 'sandbox' AND owner_id = ? AND state IN ('starting','ready')`, c.user).Scan(&live)
 	if live >= sandboxMaxLive {
@@ -487,11 +622,17 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", msg, "image")
 		return
 	}
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, true)
+	internet := plan.allow != nil
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, true, internet)
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
-		if s.sandboxMachines(c.org) == 0 {
+		switch {
+		case s.sandboxMachines(c.org, false) == 0:
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
+		case internet && s.sandboxMachines(c.org, true) == 0:
+			msg = "no machine gives sandboxes the internet yet: a machine's owner allows it with meshly labs internet on; or start this sandbox without internet"
+		case internet:
+			msg = "no machine that gives sandboxes the internet (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		}
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", msg)
 		return
@@ -512,10 +653,10 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	id := newSandboxID()
 	now := nowMS()
 	if _, err := s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, arches, state, progress,
-  idle_seconds, timeout_seconds, metadata, kind, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,'sandbox',?,?,?)`,
+  idle_seconds, timeout_seconds, metadata, internet, kind, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,'sandbox',?,?,?)`,
 		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, arches,
-		secs, secs, meta, now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
+		secs, secs, meta, internetJSON(plan.allow), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -528,11 +669,12 @@ ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 	writeJSON(w, 201, b.view())
 }
 
-// sandboxMachines counts the online machines that may run org's sandboxes.
-func (s *Server) sandboxMachines(org string) int {
+// sandboxMachines counts the online machines that may run org's sandboxes;
+// with internet, those that also give them the internet.
+func (s *Server) sandboxMachines(org string, internet bool) int {
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM machines WHERE role = ? AND labs AND sandboxes AND sandbox_trusted AND status = 'online'
-  AND (org_id IS NULL OR org_id = ?)`, proto.RoleLabs, org).Scan(&n)
+  AND (org_id IS NULL OR org_id = ?) AND (sandbox_internet OR NOT ?)`, proto.RoleLabs, org, internet).Scan(&n)
 	return n
 }
 
@@ -645,6 +787,53 @@ func (s *Server) handleSandboxTimeout(w http.ResponseWriter, r *http.Request) {
 			req.TimeoutSeconds, nowMS()+int64(req.TimeoutSeconds)*1000, b.id)
 	default:
 		sandboxRunning(w, b)
+		return
+	}
+	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
+	writeJSON(w, 200, b.view())
+}
+
+// handleSandboxInternet changes the websites a sandbox may reach (decision
+// 0047): {"allow": [...]}; an empty list takes its internet away. Its
+// machine applies the change within seconds (one still starting gets it as
+// it starts), and connections it has open stay. Its machine must give
+// sandboxes the internet: one placed on a machine that doesn't is told to
+// start a new sandbox instead.
+func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.sandboxAuth(w, r)
+	if !ok {
+		return
+	}
+	b, ok := s.sandboxOf(w, c.user, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	var req sandboxInternet
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		labFail(w, 400, "invalid_request", `the body is {"allow": ["example.com", "*.example.org"]}; an empty list takes the internet away`)
+		return
+	}
+	allow, err := proto.CleanInternetAllow(req.Allow)
+	if err != nil {
+		labFailField(w, 400, "invalid_request", "allow: "+err.Error(), "allow")
+		return
+	}
+	if b.state != "starting" && b.state != "ready" {
+		sandboxRunning(w, b)
+		return
+	}
+	if allow != nil && b.machine != "" {
+		var can bool
+		s.db.QueryRow(`SELECT sandbox_internet FROM machines WHERE id = ?`, b.machine).Scan(&can)
+		if !can {
+			labFail(w, http.StatusConflict, "conflict", "this sandbox's machine doesn't give sandboxes the internet: start a new sandbox with internet, and it goes to one that does")
+			return
+		}
+	}
+	if err := s.labChange(b.labRow, `internet = ?, net_blocked = ''`, internetJSON(allow)); err != nil {
+		labFail(w, 500, "internal", err.Error())
 		return
 	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
@@ -1138,7 +1327,9 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"default_timeout_seconds": sandboxDefaultSecs,
 		"max_timeout_seconds":     sandboxMaxSecs,
 		"max_live":                sandboxMaxLive,
-		"machines":                s.sandboxMachines(u.OrgID),
+		"machines":                s.sandboxMachines(u.OrgID, false),
+		"internet_machines":       s.sandboxMachines(u.OrgID, true), // decision 0047
+		"max_internet_allow":      proto.InternetMaxAllow,
 	})
 }
 
@@ -1219,7 +1410,8 @@ type sandboxMachineView struct {
 	MemMB     int    `json:"mem_mb"`
 	CanRun    bool   `json:"can_run"` // its guest agent has the sandbox calls
 	Trusted   bool   `json:"trusted"`
-	Live      int    `json:"live"` // sandboxes on it now
+	Internet  bool   `json:"internet"` // its owner lets sandboxes reach the internet from it (decision 0047)
+	Live      int    `json:"live"`     // sandboxes on it now
 	LabsError string `json:"labs_error,omitempty"`
 }
 
@@ -1227,7 +1419,7 @@ type sandboxMachineView struct {
 // promise or an admin's key), for the admin to trust with sandboxes.
 func (s *Server) handleListSandboxMachines(w http.ResponseWriter, r *http.Request, u account) {
 	rows, err := s.db.Query(`SELECT m.id, m.name, m.status, m.arch, COALESCE(o.name, ''), COALESCE(p.email, ''), m.mem_mb,
-  m.sandboxes, m.sandbox_trusted, m.labs_error,
+  m.sandboxes, m.sandbox_trusted, m.sandbox_internet, m.labs_error,
   (SELECT COUNT(*) FROM lab_sessions l WHERE l.machine_id = m.id AND l.kind = 'sandbox' AND l.state IN ('starting','ready'))
 FROM machines m LEFT JOIN orgs o ON o.id = m.org_id LEFT JOIN users p ON p.id = m.owner_id
 WHERE m.role = ? AND m.labs AND m.status != 'removed' ORDER BY m.name, m.id`, proto.RoleLabs)
@@ -1239,7 +1431,7 @@ WHERE m.role = ? AND m.labs AND m.status != 'removed' ORDER BY m.name, m.id`, pr
 	out := []sandboxMachineView{}
 	for rows.Next() {
 		var v sandboxMachineView
-		if err := rows.Scan(&v.ID, &v.Name, &v.Status, &v.Arch, &v.OrgName, &v.Owner, &v.MemMB, &v.CanRun, &v.Trusted, &v.LabsError, &v.Live); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Status, &v.Arch, &v.OrgName, &v.Owner, &v.MemMB, &v.CanRun, &v.Trusted, &v.Internet, &v.LabsError, &v.Live); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}

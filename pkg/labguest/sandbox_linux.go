@@ -16,7 +16,8 @@ import (
 // generator's state and the machine id the template had when it was saved:
 // the clock is set to the host's, the generator gets the host's random bytes
 // and reseeds, and the machine gets a name and an id of its own. /work is
-// made, and /tmp (a small tmpfs in a lab) grows to req.TmpMB.
+// made, /tmp (a small tmpfs in a lab) grows to req.TmpMB, and a sandbox with
+// the internet gets its network settings (req.Net, setNet).
 func initCopy(req Request) Reply {
 	var problems []string
 	if req.UnixMS > 0 {
@@ -48,6 +49,11 @@ func initCopy(req Request) Reply {
 	if req.TmpMB > 0 {
 		if err := unix.Mount("tmpfs", "/tmp", "tmpfs", unix.MS_REMOUNT, fmt.Sprintf("mode=1777,size=%dm", req.TmpMB)); err != nil {
 			problems = append(problems, "/tmp: "+err.Error())
+		}
+	}
+	if req.Net != nil { // a sandbox with the internet (sandbox_net.go)
+		if r := setNet(req.Net); !r.OK {
+			problems = append(problems, "the network: "+r.Error)
 		}
 	}
 	if len(problems) > 0 {

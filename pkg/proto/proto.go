@@ -178,6 +178,12 @@ type HostReport struct {
 	// sandbox ops (labguest.SandboxOps), so it can run agent sandboxes
 	// (decision 0046) if the platform's admin trusts it with them.
 	Sandboxes bool `json:"sandboxes,omitempty"`
+	// SandboxInternet: this machine can run sandboxes, it can give them the
+	// internet through its filter (its guest agent answers the net op,
+	// labguest.SandboxNet; machines run jailed), and its owner allows it
+	// (meshly labs internet on): websites see the machine's own address
+	// (decision 0047).
+	SandboxInternet bool `json:"sandbox_internet,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -650,6 +656,10 @@ type LocalLabs struct {
 	Waiting  string `json:"waiting,omitempty"`  // why no new lab session comes here now, though it can run them (the owner's disk)
 	Running  int    `json:"running"`            // lab sessions switched on here now
 	MemMB    int    `json:"mem_mb"`             // the memory their machines hold
+	// Internet: the owner lets agent sandboxes here reach the internet
+	// (meshly labs internet on); InternetProblem: why this machine can't.
+	Internet        bool   `json:"internet,omitempty"`
+	InternetProblem string `json:"internet_problem,omitempty"`
 }
 
 // LocalInstance is what runs here, as the laptop's owner sees it: sizes and
@@ -826,6 +836,17 @@ type LabSpec struct {
 	// its template's snapshot. Before it is ready, its guest agent sets the
 	// clock and gets fresh randomness, a name and a machine id (labguest's init).
 	Sandbox bool `json:"sandbox,omitempty"`
+	// Internet: the websites a sandbox may reach through its machine's filter
+	// (decision 0047); nil: none, the sandbox has no network. It may change
+	// while the sandbox runs.
+	Internet *LabInternet `json:"internet,omitempty"`
+}
+
+// LabInternet is what a sandbox may reach on the internet: websites (TCP 80
+// and 443) whose names match Allow. A name is example.com (that name only),
+// *.example.com (any name under it, not itself), or * (any public website).
+type LabInternet struct {
+	Allow []string `json:"allow"`
 }
 
 // LabMachineSpec is one machine of a lab session, as the Labs API takes it.
@@ -841,6 +862,10 @@ type LabMachineSpec struct {
 	MemMB    int      `json:"mem_mb"`
 	CPUs     float64  `json:"cpus"`
 	VM       bool     `json:"vm,omitempty"`
+	// NIC: the machine has a network card, from its template's first boot
+	// on, so a snapshot restored from it can be given the internet (agent
+	// sandboxes, decision 0047). Unconnected, it reaches nothing.
+	NIC bool `json:"nic,omitempty"`
 }
 
 // LabReport is how a lab session is on its machine.
@@ -853,4 +878,7 @@ type LabReport struct {
 	Percent int    `json:"percent,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Blocked: a sandbox with the internet: the last websites its filter
+	// turned away, newest last (at most 20).
+	Blocked []string `json:"blocked,omitempty"`
 }

@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.1.0
+  version: 0.2.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
-    Decision 0046 (docs/decisions/0046-agent-sandboxes.md); built in
-    internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
+    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), and 0047 for the
+    internet and the browser template (docs/decisions/0047-sandbox-internet.md);
+    built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a
     notebook, a grader) starts one, runs commands in it, moves files in and
@@ -26,19 +27,35 @@ info:
 
     Inside: Linux with the template's tools, commands run as root in /work
     unless told otherwise, /tmp is a tmpfs of half its memory (at least 64 MB).
-    No network: no internet, no other sandbox. What a sandbox needs comes with
-    its template; a custom template's packages and build script run with
-    internet once, when the template is made. Before a sandbox is handed out,
-    its guest agent sets the clock, gets fresh randomness from the host, and a
-    new machine id; its hostname is sandbox.
+    No network unless asked for: no internet, no other sandbox. What a sandbox
+    needs comes with its template; a custom template's packages and build
+    script run with internet once, when the template is made. Before a sandbox
+    is handed out, its guest agent sets the clock, gets fresh randomness from
+    the host, and a new machine id; its hostname is sandbox.
+
+    Internet: a sandbox made with internet.allow, a list of websites, reaches
+    those by name, on ports 80 and 443 (HTTP and HTTPS), through a filter on
+    its machine; HTTPS stays end to end. example.com is that name only,
+    *.example.com any name under it (not example.com itself), * any public
+    website; at most 100. Any other name doesn't exist for it, nor does
+    anything on a private network (its machine's, a home's, a cloud's
+    metadata). It runs only on a machine whose owner allows sandboxes there
+    the internet (meshly labs internet on); websites see that machine's
+    address. Limits: 256 connections at once, 20 new ones a second, 10 MB a
+    second and 10 GB in all. The list can change while it runs
+    (POST /sandboxes/{id}/internet); the sandbox shows the last names its
+    filter turned away (internet.blocked). The list keeps a sandbox to the
+    names it shows, not to what a website's servers do with them: a CDN that
+    serves one name's connection as another site's is a way around it.
 
     Templates: base (Ubuntu 24.04 with Python 3 and the usual tools), python
     (Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and
-    more) and node (Node.js 22 with TypeScript and tsx). Trusted machines make
-    the built-in templates ahead of time. A custom template (image, packages,
-    build) is made on its first use, which can take minutes; later sandboxes
-    of it restore in about a second. A sandbox that has not started 20 minutes
-    after it was made fails.
+    more), node (Node.js 22 with TypeScript and tsx) and browser (Chromium
+    with Playwright for Python, 2048 MB and 2 CPUs by default, at least
+    1024 MB). Trusted machines make the built-in templates ahead of time. A
+    custom template (image, packages, build) is made on its first use, which
+    can take minutes; later sandboxes of it restore in about a second. A
+    sandbox that has not started 20 minutes after it was made fails.
 
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
@@ -113,7 +130,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503":
-          description: "no_capacity: no trusted machine has room now."
+          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -186,6 +203,35 @@ paths:
               schema: { $ref: "#/components/schemas/Sandbox" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/internet:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: setInternet
+      summary: Change the websites it may reach
+      description: |
+        Its machine applies the change within seconds; a sandbox still
+        starting gets it as it starts. Connections it has open stay. An empty
+        list takes the internet away. Giving it the internet needs a machine
+        whose owner allows it: one placed on a machine that doesn't answers
+        409 (start a new sandbox with internet instead).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Internet" }
+      responses:
+        "200":
+          description: The sandbox, with its new list.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
   /sandboxes/{id}/exec:
     parameters:
@@ -360,28 +406,44 @@ components:
         field: { type: string }
     Template:
       type: object
-      required: [name, description, image]
+      required: [name, description, image, memory_mb, cpus]
       properties:
-        name: { type: string, enum: [base, python, node] }
+        name: { type: string, enum: [base, python, node, browser] }
         description: { type: string }
         image: { type: string }
         packages: { type: array, items: { type: string } }
+        memory_mb: { type: integer, description: "What a sandbox of it gets unless it asks for other." }
+        min_memory_mb: { type: integer, description: "The least it may ask for, when more than 512." }
+        cpus: { type: number }
+    Internet:
+      type: object
+      additionalProperties: false
+      required: [allow]
+      properties:
+        allow:
+          type: array
+          maxItems: 100
+          items: { type: string }
+          description: "Websites by name: example.com (that name only), *.example.com (any name under it, not itself), or * (any public website). No addresses, ports or paths. Empty: no internet."
     CreateRequest:
       type: object
       additionalProperties: false
       properties:
-        template: { type: string, enum: [base, python, node], description: "Default base." }
+        template: { type: string, enum: [base, python, node, browser], description: "Default base." }
         image: { type: string, description: "A custom template's image, pinned by tag or digest (not latest).", maxLength: 512 }
         packages: { type: array, maxItems: 100, items: { type: string }, description: "A custom template's system packages, installed with internet when it is made." }
         build: { type: string, maxLength: 65536, description: "A custom template's shell script, run once with internet when it is made." }
-        memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], default: 512 }
-        cpus: { type: integer, enum: [1, 2], default: 1 }
+        memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], description: "Default: its template's (512; browser 2048)." }
+        cpus: { type: integer, enum: [1, 2], description: "Default: its template's (1; browser 2)." }
         timeout_seconds: { type: integer, minimum: 10, maximum: 3600, default: 300, description: "How long it lives once it runs." }
         metadata:
           type: object
           maxProperties: 16
           additionalProperties: { type: string, maxLength: 512 }
           description: Labels of the caller's own; names are 1 to 64 letters, digits, _ . or -.
+        internet:
+          $ref: "#/components/schemas/Internet"
+          description: "The websites it may reach. Without it, no network at all."
     Sandbox:
       type: object
       required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
@@ -406,6 +468,13 @@ components:
         ended_at: { type: string, format: date-time }
         error: { type: string, description: "A failed sandbox: why." }
         metadata: { type: object, additionalProperties: { type: string } }
+        internet:
+          type: object
+          description: "Only with the internet: the websites it may reach, and the last names (at most 20, newest last) its machine's filter turned away: not on its list, or only on a private network. A name drops off once a change to the list allows it."
+          required: [allow]
+          properties:
+            allow: { type: array, items: { type: string } }
+            blocked: { type: array, items: { type: string } }
     ExecRequest:
       type: object
       additionalProperties: false
