@@ -415,6 +415,13 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_gen BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_handshake BIGINT NOT NULL DEFAULT 0;
+-- firewall_on: what may come in to its public address is only what the
+-- rules in firewall (a JSON list of proto.FirewallRule) let in (decision
+-- 0045); off, everything. protected: it can't be deleted until its owner
+-- turns that off.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS firewall_on BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS firewall TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS protected BOOLEAN NOT NULL DEFAULT FALSE;
 -- Who had which address when (private or public): what an abuse report
 -- about an address and a time needs. end_at 0: still.
 CREATE TABLE IF NOT EXISTS vps_address_history(
@@ -505,6 +512,37 @@ CREATE INDEX IF NOT EXISTS password_resets_token ON password_resets(token_hash) 
 CREATE TABLE IF NOT EXISTS auth_failures(key TEXT NOT NULL, at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key, at);
 CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
+-- Agent sandboxes (sandboxes.go, decision 0046, contracts/sandbox-api.yaml).
+-- A sandbox key: what a person's code calls the Sandbox API with (key_hash,
+-- the SHA-256 of the key; prefix, its first characters, to name it). Its
+-- sandboxes are that person's, and they pay for them on community machines.
+CREATE TABLE IF NOT EXISTS sandbox_keys(
+  key_hash TEXT PRIMARY KEY, prefix TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, created_at BIGINT NOT NULL, last_used_at BIGINT NOT NULL DEFAULT 0, revoked_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS sandbox_keys_user ON sandbox_keys(user_id);
+-- A sandbox is a lab session of kind 'sandbox', with one machine: learner is
+-- its own id, lab_slug its template, owner_id (and payer_id) the person whose
+-- key made it, key_prefix that key; timeout_seconds is how long it lives once
+-- ready, metadata the caller's labels (JSON).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'lab';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS key_prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS timeout_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS metadata TEXT NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS lab_sessions_owner ON lab_sessions(owner_id, created_at) WHERE kind = 'sandbox';
+-- sandboxes: the machine's guest agent answers the sandbox ops (its agent
+-- says); sandbox_trusted: the platform's admin trusts it with people's
+-- sandboxes. A sandbox goes only where both are true.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandboxes BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_trusted BOOLEAN NOT NULL DEFAULT FALSE;
+-- A sandbox's internet (decision 0049): internet is the websites it may
+-- reach, as a JSON list ('': none, no network); net_blocked, the last names
+-- its machine's filter turned away, as its agent reports them (JSON).
+-- sandbox_internet: the machine can give sandboxes the internet through its
+-- filter and its owner allows it (meshly labs internet on; its agent says).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS internet TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS net_blocked TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_internet BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

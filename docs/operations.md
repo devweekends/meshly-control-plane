@@ -317,7 +317,9 @@ An agent restart or upgrade doesn't touch running VPSs: the kernel holds their d
    # visit to that port inside the VPS through its machine's tunnel.
    server {
        # listen ... and ssl_certificate ... as in the apps' block
-       server_name ~^[0-9]{1,5}-[a-z][a-z0-9-]*\.meshlycloud\.com$;
+       # [0-9]+, not [0-9]{1,5}: nginx reads an unquoted { as the start of a
+       # block ("server_name is not terminated by ;"), seen on 2026-12-11.
+       server_name ~^[0-9]+-[a-z][a-z0-9-]*\.meshlycloud\.com$;
        client_max_body_size 100m;
        location / {
            proxy_pass http://127.0.0.1:8080;
@@ -355,6 +357,37 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 
 **Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
 
+**Before turning on agent sandboxes** (2026-12-25, [0046](decisions/0046-agent-sandboxes.md)). Nothing runs until the admin trusts a machine, so the deploy itself changes nothing for people. Then:
+
+1. **nginx:** file uploads go up to 100 MiB, and a command's output streams. In the dashboard's `server` block, ahead of the catch-all `location /`:
+
+   ```nginx
+   # The sandbox API: uploads up to 100 MiB, output as it comes, long commands.
+   location /sandbox/v1/ {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_http_version 1.1;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       client_max_body_size 101m;
+       proxy_request_buffering off;
+       proxy_buffering off;
+       proxy_read_timeout 1h;
+       proxy_send_timeout 1h;
+   }
+   ```
+
+   Without it, uploads over 1 MB get nginx's 413 and streamed output comes all at the end; everything else works. The control plane also sends `X-Accel-Buffering: no` on streams, and a keepalive every 10 seconds, so a long command keeps its connection through Cloudflare (which closes one idle for 100 seconds).
+2. **A lab machine with new tools:** the agent from this deploy on, and lab tools whose `labguest` has the sandbox calls (the `labs-linux-*.tar.gz` built with it). A machine reports `sandboxes` only then: until it does, **Sandboxes > Machines** says "Update its agent and lab tools first" beside it, and its agent's log says why ("labs: this machine's guest agent (…) has no sandbox ops").
+3. **Trust it:** as the platform's admin, **Sandboxes > Machines**, the switch on the machine (or `PUT /api/v1/admin/machines/{id}/sandboxes {"trusted": true}`). Trust only servers you control: people's code runs there as root in a microVM, and the machine's owner can read what it holds. The machine then makes the three templates in the background, one at a time (a few minutes each, mostly downloads).
+4. **Try it:** make a key on the Sandboxes page, then follow its quick start.
+
+**Before giving sandboxes the internet** (2026-12-25, [0049](decisions/0049-sandbox-internet.md)). It is off on every machine until its owner turns it on, so the deploy changes nothing for people, and nginx needs nothing new. Then, on a lab machine trusted with sandboxes:
+
+1. **New agent and lab tools,** as for sandboxes: the `labguest` built with this deploy has the network calls (`labguest/sandbox-net/v1`), and labs must run jailed (the default). Every sandbox template is made again once, in the background, because its key now has the network card. The new `browser` template takes 10 to 20 minutes the first time, mostly downloading Chromium, its libraries and fonts.
+2. **The owner says yes:** `sudo meshly labs internet on` on the machine (`off` to stop: running sandboxes lose it within seconds). `meshly status` then shows `internet  on`, and **Sandboxes > Machines** shows which machines give the internet. Websites see the machine's address, so only on machines whose owner accepts that.
+3. **Try it:** in the Sandboxes quick start choose **These websites** with `example.com`, then run `curl -sI https://example.com` in the sandbox; `curl https://github.com` fails with "Could not resolve host". The agent's log says `labs: sandbox … has the internet: example.com`.
+
 **Roll back by hand:**
 
 ```bash
@@ -384,6 +417,8 @@ VPSs on the machine keep running through an agent restart (checked on the local 
 - **It needs `wireguard-tools`** on the machine: `apt install wireguard-tools`, or `dnf install wireguard-tools`.
 - **Where it comes from:** `meshly join` and the desktop app's installer add it. A laptop that was set up before gets it in the background the next time its agent starts, and the agent notices within 10 minutes, with no restart.
 - **Until then:** the machine doesn't list `net` in `vps_can`, its VPSs can't join the network, and their **Network** tab says why.
+
+**From the agent of 2026-12-25 on** ([0046](decisions/0046-agent-sandboxes.md)): agent sandboxes. The machine also needs the lab tools built with it (their `labguest`): `meshly join` fetches them when it sets up a lab machine; on a machine set up before, replace `labs-tools/` in the agent's state folder from the new `labs-linux-ARCH.tar.gz` (check its SHA256SUMS), then restart the agent. Lab sessions keep working with the old tools; only sandboxes need the new ones. The same agent and tools give sandboxes the internet once the machine's owner allows it ([0049](decisions/0049-sandbox-internet.md)): `sudo meshly labs internet on`.
 
 ## Set up from scratch
 
@@ -431,13 +466,17 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
 1. **Rent a small Linux server** with a fixed public IPv4 address and nothing else on it: the gateway keeps its own firewall.
    - **System:** Ubuntu 24.04 or Debian 12, x86-64 or ARM.
    - **Size:** 1 vCPU and 1 GB are plenty to start.
-2. **Open its ports** in the provider's firewall: UDP 51820 from anywhere, and SSH from your own address.
+2. **Open its ports** in the provider's firewall (on AWS, the security group):
+   - UDP 51820 from anywhere, for the tunnels;
+   - SSH from your own address;
+   - if it will give VPSs public addresses: **all TCP, all UDP and all ICMP from anywhere**. Visits to a VPS's address can come on any port, and the provider's firewall sees them before the gateway does. Leave this out and those visits never arrive.
 3. **Name it, if you want to.** The address VPSs reach is its IP, or a name that points at it. A name must be **DNS only**: Cloudflare's proxy doesn't carry UDP.
 4. **Add it in the dashboard:** **Admin → Gateways → Add a gateway**. Give its name, where it is, and its address. Copy the install command it shows. The command holds the gateway's token, and the token is shown only then (**New token** makes another).
-5. **Run the command on the server.** It needs sudo. It:
+5. **Run the command on the server.** It needs sudo, and works from any folder (it saves the installer in `/tmp`). It:
    - installs `wireguard-tools` and `nftables`, and checks that the kernel has WireGuard;
    - downloads `meshly-gateway` from the control plane (`/download/meshly-gateway-amd64` or `-arm64`);
    - saves the token in `/etc/meshly-gateway/gateway.env` (root only);
+   - makes `/etc/wireguard/meshly`, where the gateway writes the file `wg` reads. Ubuntu's AppArmor lets `wg` read files only under `/etc/wireguard`;
    - turns on forwarding;
    - keeps the journal for 90 days (at most 2 GB) for abuse reports;
    - lets UDP 51820 through ufw if ufw is on;
@@ -446,12 +485,15 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
 
 ### Public addresses for VPSs
 
-- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each. Every port of a VPS with its own address is open to the internet, except mail out on port 25.
+- **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each, and move one between their VPSs. Every port of a VPS with its own address is open to the internet until its owner turns on its firewall (its **Security** tab, [0045](decisions/0045-vps-console-and-firewall.md)); the gateway then lets in only what its rules allow. Mail out on port 25 is never allowed.
 - **Addresses the provider routes to the server** (for example Hetzner's Floating IPs): leave **Its address on the server** empty. The gateway puts the address on its interface.
 - **Addresses the provider translates**, which is how AWS's Elastic IPs work:
   1. Give the gateway's network interface a second private IP.
   2. Associate the Elastic IP with that private IP.
   3. In Meshly, enter the private IP as **Its address on the server**. The gateway puts that one on its interface.
+- **AWS's limits:**
+  - **Private IPs per network interface** depend on the instance type. A t3.micro has 2 (its own and one more), so it can give only **one** VPS an address. A t3.medium gives 5, a t3.large 11. Change the type while the instance is stopped; its Elastic IPs stay.
+  - **Elastic IPs:** 5 per region at first. Ask for more in **Service Quotas → Amazon EC2 → EC2-VPC Elastic IPs**.
 - **The gateway's own address** can't be given to a VPS: every VPS whose traffic goes through the gateway shares it.
 - **Removing an address** takes it back from its VPS at once.
 
@@ -483,10 +525,12 @@ A complaint names an address, a time and often a port.
 Run the installer again without a token. It keeps the saved token and installs the newest build:
 
 ```bash
-curl -fsSL https://meshlycloud.com/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh
+curl -fsSL https://meshlycloud.com/install-gateway.sh -o /tmp/install-gateway.sh && sudo bash /tmp/install-gateway.sh
 ```
 
 Tunnels stay up while it restarts: what it did stays in place.
+
+A gateway installed before 2026-12-17 wrote `wg.conf` in `/var/lib/meshly-gateway`, where Ubuntu's AppArmor stops `wg` reading it (`fopen: Permission denied` on its card). Updating fixes it, and you can take away the rule added by hand for it: `sudo rm /etc/apparmor.d/local/wg && sudo apparmor_parser -r /etc/apparmor.d/wg`.
 
 ### When something is wrong
 
@@ -494,7 +538,7 @@ Tunnels stay up while it restarts: what it did stays in place.
 |---|---|
 | Its log: each state it applied, and how many VPSs | `sudo journalctl -u meshly-gateway -f` |
 | Its tunnels, and when each VPS was last heard | `sudo wg show mgw0` |
-| Its rules | `sudo nft list table inet meshly_gw` |
+| Its rules, each VPS's firewall a `wall_…` chain | `sudo nft list table inet meshly_gw` |
 | The public addresses in place | `ip -4 addr show` |
 
 A VPS that doesn't connect: its **Network** tab says why (its machine lacks `wireguard-tools`, or the tunnel's error). On its machine, `sudo nsenter --net=/proc/$(sudo podman inspect -f '{{.State.Pid}}' fyp-vps-ID)/ns/net wg show meshly0` shows its side. A handshake that never comes means UDP to port 51820 doesn't get out of that home.
