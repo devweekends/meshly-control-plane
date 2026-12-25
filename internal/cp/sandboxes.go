@@ -15,7 +15,7 @@ package cp
 //     sandbox ops (machines.sandboxes): people's code and files never land
 //     on a stranger's laptop, whose owner is root.
 //   - It has no network unless its caller gives it websites to reach
-//     (internet.allow, decision 0047): then its machine's filter lets it
+//     (internet.allow, decision 0049): then its machine's filter lets it
 //     reach just those, on the web's ports, and nothing on the machine's own
 //     network. Only a machine whose owner allows it (meshly labs internet on)
 //     runs sandboxes with internet. Packages come with its template; a custom
@@ -204,7 +204,7 @@ func sandboxTemplateNamed(name string) (sandboxTemplate, bool) {
 // sandboxMachine is the machine a sandbox runs: the same name for all, so
 // every sandbox of one template, memory and CPUs restores one snapshot. It
 // has a network card from its template on (NIC), so that any sandbox can be
-// given the internet (decision 0047); unconnected, it reaches nothing.
+// given the internet (decision 0049); unconnected, it reaches nothing.
 func sandboxMachine(image string, packages []string, build, setup string, mem int, cpus float64) proto.LabMachineSpec {
 	return proto.LabMachineSpec{Name: "sandbox", Main: true, Image: image, Packages: packages, Build: build,
 		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus, NIC: true}
@@ -343,7 +343,7 @@ type sandboxView struct {
 	Credits        float64           `json:"credits,omitempty"`  // the dashboard's list: what it has cost so far
 }
 
-// sandboxNetView is a sandbox's internet (decision 0047): the websites it may
+// sandboxNetView is a sandbox's internet (decision 0049): the websites it may
 // reach, and the last names its machine's filter turned away, newest last.
 type sandboxNetView struct {
 	Allow   []string `json:"allow"`
@@ -455,7 +455,7 @@ type sandboxCreateReq struct {
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
-// 0047): websites by name (proto.CleanInternetAllow). An empty list, like no
+// 0049): websites by name (proto.CleanInternetAllow). An empty list, like no
 // internet at all, is none.
 type sandboxInternet struct {
 	Allow []string `json:"allow"`
@@ -794,7 +794,7 @@ func (s *Server) handleSandboxTimeout(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSandboxInternet changes the websites a sandbox may reach (decision
-// 0047): {"allow": [...]}; an empty list takes its internet away. Its
+// 0049): {"allow": [...]}; an empty list takes its internet away. Its
 // machine applies the change within seconds (one still starting gets it as
 // it starts), and connections it has open stay. Its machine must give
 // sandboxes the internet: one placed on a machine that doesn't is told to
@@ -1328,7 +1328,7 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"max_timeout_seconds":     sandboxMaxSecs,
 		"max_live":                sandboxMaxLive,
 		"machines":                s.sandboxMachines(u.OrgID, false),
-		"internet_machines":       s.sandboxMachines(u.OrgID, true), // decision 0047
+		"internet_machines":       s.sandboxMachines(u.OrgID, true), // decision 0049
 		"max_internet_allow":      proto.InternetMaxAllow,
 	})
 }
@@ -1410,7 +1410,7 @@ type sandboxMachineView struct {
 	MemMB     int    `json:"mem_mb"`
 	CanRun    bool   `json:"can_run"` // its guest agent has the sandbox calls
 	Trusted   bool   `json:"trusted"`
-	Internet  bool   `json:"internet"` // its owner lets sandboxes reach the internet from it (decision 0047)
+	Internet  bool   `json:"internet"` // its owner lets sandboxes reach the internet from it (decision 0049)
 	Live      int    `json:"live"`     // sandboxes on it now
 	LabsError string `json:"labs_error,omitempty"`
 }

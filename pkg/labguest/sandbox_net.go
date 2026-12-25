@@ -1,6 +1,6 @@
 package labguest
 
-// A sandbox's internet (decision 0047). Every sandbox's template boots with a
+// A sandbox's internet (decision 0049). Every sandbox's template boots with a
 // network card, eth0, whose other end is a TAP device in a network namespace
 // of the sandbox's own on its machine, with nothing else in it: no route, no
 // bridge, no way out. A sandbox without the internet leaves the card as its
@@ -67,7 +67,7 @@ func (c *NetConfig) check() (netip.Prefix, netip.Addr, error) {
 // resolvConf is /etc/resolv.conf for a sandbox whose only name server is dns:
 // the filter answers at once, so a lost answer is asked again soon.
 func resolvConf(dns netip.Addr) string {
-	return "# The sandbox's internet filter (decision 0047)\nnameserver " + dns.String() + "\noptions timeout:2 attempts:3\n"
+	return "# The sandbox's internet filter (decision 0049)\nnameserver " + dns.String() + "\noptions timeout:2 attempts:3\n"
 }
 
 // SetNet gives a running sandbox its network settings (OpNet), as init does

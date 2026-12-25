@@ -360,7 +360,7 @@ func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	return l, err
 }
 
-// internetAllow is a sandbox's websites (decision 0047); nil: no internet.
+// internetAllow is a sandbox's websites (decision 0049); nil: no internet.
 func (l labRow) internetAllow() []string {
 	var allow []string
 	if l.internet != "" {
@@ -1100,7 +1100,7 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // An agent sandbox (sandboxes.go) goes only to a machine whose guest agent
 // answers the sandbox ops and that the platform's admin trusts with them;
 // one with the internet only to a machine that can give it and whose owner
-// allows it (decision 0047).
+// allows it (decision 0049).
 func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
 	var id string
 	only := ""
@@ -1370,7 +1370,7 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 			Scan(&state, &power, &gen, &kind) != nil || gen != rep.Generation || !labLive(state) {
 			continue
 		}
-		// What a sandbox's filter turned away lately (decision 0047), for the
+		// What a sandbox's filter turned away lately (decision 0049), for the
 		// API: written only when it changed. None is written too: the agent
 		// forgets a name once the sandbox's list allows it.
 		if kind == "sandbox" {
