@@ -180,7 +180,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("a trusted machine's templates: %+v", d)
 	}
 	for _, m := range s.desiredSandboxTemplates("m-sb") {
-		if !m.NIC { // so any sandbox may be given the internet (decision 0047)
+		if !m.NIC { // so any sandbox may be given the internet (decision 0049)
 			t.Fatalf("a template without a network card: %+v", m)
 		}
 	}
@@ -552,7 +552,7 @@ VALUES (?, ?, 'x', ?, 4000, 1024, 'online', ?, ?, ?, 'labs', TRUE, TRUE, TRUE)`,
 	}
 }
 
-// A sandbox's internet (decision 0047): only on a machine whose owner allows
+// A sandbox's internet (decision 0049): only on a machine whose owner allows
 // it, the websites its caller lists, changed while it runs, and what its
 // machine's filter turned away shown back.
 func TestSandboxInternet(t *testing.T) {

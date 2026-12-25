@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// The websites an agent sandbox may reach (decision 0047): the control plane
+// The websites an agent sandbox may reach (decision 0049): the control plane
 // checks a sandbox's list with CleanInternetAllow, and its machine's filter
 // matches each name the sandbox asks for with InternetAllows.
 

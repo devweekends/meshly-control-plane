@@ -84,4 +84,4 @@ Two sandboxes from one snapshot had different machine ids and different `os.uran
 
 ## Not in v1
 
-Internet through an allow-list (since [0047](0047-sandbox-internet.md), through a filter on the machine); pause and resume (memory snapshots kept); sandboxes that move or outlive their machine; persistent volumes; a terminal (the lab terminal exists and could be offered); a Python SDK; templates from a Dockerfile; per-sandbox CPU and memory use on the page.
+Internet through an allow-list (since [0049](0049-sandbox-internet.md), through a filter on the machine); pause and resume (memory snapshots kept); sandboxes that move or outlive their machine; persistent volumes; a terminal (the lab terminal exists and could be offered); a Python SDK; templates from a Dockerfile; per-sandbox CPU and memory use on the page.

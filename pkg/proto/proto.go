@@ -182,7 +182,7 @@ type HostReport struct {
 	// internet through its filter (its guest agent answers the net op,
 	// labguest.SandboxNet; machines run jailed), and its owner allows it
 	// (meshly labs internet on): websites see the machine's own address
-	// (decision 0047).
+	// (decision 0049).
 	SandboxInternet bool `json:"sandbox_internet,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
@@ -837,7 +837,7 @@ type LabSpec struct {
 	// clock and gets fresh randomness, a name and a machine id (labguest's init).
 	Sandbox bool `json:"sandbox,omitempty"`
 	// Internet: the websites a sandbox may reach through its machine's filter
-	// (decision 0047); nil: none, the sandbox has no network. It may change
+	// (decision 0049); nil: none, the sandbox has no network. It may change
 	// while the sandbox runs.
 	Internet *LabInternet `json:"internet,omitempty"`
 }
@@ -864,7 +864,7 @@ type LabMachineSpec struct {
 	VM       bool     `json:"vm,omitempty"`
 	// NIC: the machine has a network card, from its template's first boot
 	// on, so a snapshot restored from it can be given the internet (agent
-	// sandboxes, decision 0047). Unconnected, it reaches nothing.
+	// sandboxes, decision 0049). Unconnected, it reaches nothing.
 	NIC bool `json:"nic,omitempty"`
 }
 

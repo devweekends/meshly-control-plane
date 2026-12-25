@@ -4,8 +4,8 @@ info:
   version: 0.2.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
-    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), and 0047 for the
-    internet and the browser template (docs/decisions/0047-sandbox-internet.md);
+    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), and 0049 for the
+    internet and the browser template (docs/decisions/0049-sandbox-internet.md);
     built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a

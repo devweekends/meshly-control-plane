@@ -1,4 +1,4 @@
-# 0047. A sandbox reaches the websites it lists, through a filter on its machine; and a browser template
+# 0049. A sandbox reaches the websites it lists, through a filter on its machine; and a browser template
 
 Status: Accepted · 2026-12-25 · Builds on [0046](0046-agent-sandboxes.md) (agent sandboxes) · Code: `internal/agent/sandboxnet.go`, `internal/labguest/sandbox_net.go`, `internal/proto/internet.go`, `internal/cp/sandboxes.go`
 
