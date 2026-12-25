@@ -52,6 +52,8 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 **The meshly command signs in in the browser, and Linux joins with one line: built 2026-11-23** ([0034](decisions/0034-sign-in-a-terminal-in-the-browser.md)). Next: serve the CLI and the installer from `get.meshlycloud.com` (Cloudflare R2), with versions, checksums and `meshly update`; Homebrew, Scoop and an apt repository after.
 
+**The desktop app signs in with Google and GitHub, in the browser: built 2026-12-25** ([0047](decisions/0047-desktop-app-signs-in-in-the-browser.md)). The browser hands the sign-in back to the app on `127.0.0.1` (PKCE), as Claude's desktop app does. Next: try it with the live Google client once deployed.
+
 **The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
 
 ## Phase 0: Safe for strangers

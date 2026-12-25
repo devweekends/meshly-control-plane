@@ -130,6 +130,12 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS digest_at BIGINT NOT NULL DEFAULT
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAULT '';
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
+-- desktop_codes: the desktop app signing in through the browser (desktopauth.go,
+-- decision 0047). Only the code's hash is kept, with the PKCE challenge the app
+-- sent; the app trades the code for a session once, within two minutes.
+CREATE TABLE IF NOT EXISTS desktop_codes(
+  code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, challenge TEXT NOT NULL,
+  created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL);
 -- source: where an app built from source comes from (JSON, builds.go); '' for an image.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
 -- config_rev counts changes to an app's variables and secrets, and each copy
