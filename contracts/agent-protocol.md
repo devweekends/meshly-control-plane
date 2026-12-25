@@ -619,6 +619,24 @@ and the control plane speaks the guest's protocol through it
 with one JSON line) or `pty` (answered with one line, then the terminal frames
 above). The agent keeps its tunnel while it keeps a VPS or a lab session.
 
+**Agent sandboxes** ([decision 0046](../docs/decisions/0046-agent-sandboxes.md), [sandbox-api.yaml](sandbox-api.yaml)) are lab sessions of one machine:
+
+- **The host report** says `"sandboxes": true` when the machine runs labs and its guest agent's binary carries the sandbox calls (the mark `labguest/sandbox-ops/v1`; the guest's `ping` answers it as `"ops"`). The control plane places sandboxes only on machines that report it and that the admin trusts with them.
+- **In the sync answer,** a sandbox's entry in `labs` has `"sandbox": true` and one machine. The agent restores it from its template's snapshot like any one-machine session. Before it reports it `ready`, the agent sends the guest an `init` (below); if that fails, the session fails.
+- **Templates ahead:** a trusted machine's answer also lists `sandbox_templates`, machines in the form of a lab's. The agent makes each one's template in the background, one at a time, each tried at most once an hour, and not while it is paused, not sharing, or short of disk.
+
+The control plane speaks these calls to the guest through the lab stream above (one JSON request line, one JSON answer line `{"ok", "error"?, "code"?, …}`, then frames as the terminal's, a 4-byte length and a type byte):
+
+| `op` | Request | Then |
+|---|---|---|
+| `run` | `script` (bash -c) or `args`; `dir`, `env`, `user`, `stdin` (true: input frames follow), `timeout_seconds` | Frames `o` (stdout) and `e` (stderr) from the guest; `i` (stdin), `c` (end of stdin) and `s` (a signal's number) from the host; last `x` from the guest, `{"exit_code", "timed_out", "duration_ms"}`. The host hanging up kills the process group. |
+| `write` | `path`, `mode`, `user`, `size` | The host sends `size` bytes; the guest answers a second line, `{"ok"}` or the error. |
+| `read` | `path` | The answer carries `size` and `mode`, then that many bytes. |
+| `list` | `path` | The answer carries `entries` (`name`, `type`, `size`, `mode`, `modified_ms`) and `truncated`, sorted by name. |
+| `init` | `unix_ms`, `hostname`, `seed` (bytes, base64), `tmp_mb` | Sets the clock, adds the seed to the kernel's random pool and reseeds it, sets the hostname, `/etc/hostname`, `/etc/hosts`, a new `/etc/machine-id`, makes `/work` and sizes `/tmp`. |
+
+`code` on a refusal is `not_found`, `is_dir`, `not_dir`, `too_large`, `invalid` or `failed`. An older guest answers `unknown op`.
+
 ## Local API (127.0.0.1:7070, the desktop app and `meshly`)
 
 | Call | |

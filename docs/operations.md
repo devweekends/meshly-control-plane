@@ -357,6 +357,31 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 
 **Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
 
+**Before turning on agent sandboxes** (2026-12-25, [0046](decisions/0046-agent-sandboxes.md)). Nothing runs until the admin trusts a machine, so the deploy itself changes nothing for people. Then:
+
+1. **nginx:** file uploads go up to 100 MiB, and a command's output streams. In the dashboard's `server` block, ahead of the catch-all `location /`:
+
+   ```nginx
+   # The sandbox API: uploads up to 100 MiB, output as it comes, long commands.
+   location /sandbox/v1/ {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_http_version 1.1;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       client_max_body_size 101m;
+       proxy_request_buffering off;
+       proxy_buffering off;
+       proxy_read_timeout 1h;
+       proxy_send_timeout 1h;
+   }
+   ```
+
+   Without it, uploads over 1 MB get nginx's 413 and streamed output comes all at the end; everything else works. The control plane also sends `X-Accel-Buffering: no` on streams, and a keepalive every 10 seconds, so a long command keeps its connection through Cloudflare (which closes one idle for 100 seconds).
+2. **A lab machine with new tools:** the agent from this deploy on, and lab tools whose `labguest` has the sandbox calls (the `labs-linux-*.tar.gz` built with it). A machine reports `sandboxes` only then: until it does, **Sandboxes > Machines** says "Update its agent and lab tools first" beside it, and its agent's log says why ("labs: this machine's guest agent (…) has no sandbox ops").
+3. **Trust it:** as the platform's admin, **Sandboxes > Machines**, the switch on the machine (or `PUT /api/v1/admin/machines/{id}/sandboxes {"trusted": true}`). Trust only servers you control: people's code runs there as root in a microVM, and the machine's owner can read what it holds. The machine then makes the three templates in the background, one at a time (a few minutes each, mostly downloads).
+4. **Try it:** make a key on the Sandboxes page, then follow its quick start.
+
 **Roll back by hand:**
 
 ```bash
@@ -386,6 +411,8 @@ VPSs on the machine keep running through an agent restart (checked on the local 
 - **It needs `wireguard-tools`** on the machine: `apt install wireguard-tools`, or `dnf install wireguard-tools`.
 - **Where it comes from:** `meshly join` and the desktop app's installer add it. A laptop that was set up before gets it in the background the next time its agent starts, and the agent notices within 10 minutes, with no restart.
 - **Until then:** the machine doesn't list `net` in `vps_can`, its VPSs can't join the network, and their **Network** tab says why.
+
+**From the agent of 2026-12-25 on** ([0046](decisions/0046-agent-sandboxes.md)): agent sandboxes. The machine also needs the lab tools built with it (their `labguest`): `meshly join` fetches them when it sets up a lab machine; on a machine set up before, replace `labs-tools/` in the agent's state folder from the new `labs-linux-ARCH.tar.gz` (check its SHA256SUMS), then restart the agent. Lab sessions keep working with the old tools; only sandboxes need the new ones.
 
 ## Set up from scratch
 

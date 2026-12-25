@@ -37,6 +37,17 @@ func Serve(conn io.ReadWriteCloser) {
 	case OpPTY:
 		// The frames that follow come through the same reader, past the limit.
 		servePTY(conn, bufio.NewReader(io.MultiReader(in, conn)), req)
+	case OpRun:
+		serveRun(conn, bufio.NewReader(io.MultiReader(in, conn)), req)
+	case OpWrite:
+		// The file's bytes follow the line, past the request's limit.
+		serveWrite(conn, io.MultiReader(in, conn), req)
+	case OpRead:
+		serveRead(conn, req)
+	case OpList:
+		writeJSON(conn, list(req))
+	case OpInit:
+		writeJSON(conn, initCopy(req))
 	default:
 		writeJSON(conn, PTYReply{Error: "unknown op " + strconv.Quote(req.Op)})
 	}
@@ -52,7 +63,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func pong() Pong {
-	p := Pong{OK: true}
+	p := Pong{OK: true, Ops: SandboxOps}
 	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		p.BootID = strings.TrimSpace(string(b))
 	}

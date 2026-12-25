@@ -214,6 +214,17 @@ A VPS is a Linux machine with root (Ubuntu 24.04 or Debian 12, medium or larger)
 - **Usage:** each machine reports a running VPS's CPU and memory under its id, so its **Usage** tab shows one line across moves, and the machine's own graphs count VPSs with apps.
 - **Honest limits:** on a community machine its owner can look inside a running VPS (the dashboard asks people to confirm they understand). Copies are sealed in storage, not on the machine it runs on. Outgoing traffic leaves from the machine's address unless it goes through a gateway, and even then its DNS lookups go through the machine. `nproc` and `free` inside show the whole machine; the limits still apply.
 
+## Agent sandboxes
+
+Throw-away Linux computers for AI agents and scripts ([0046](docs/decisions/0046-agent-sandboxes.md), [sandbox-api.yaml](contracts/sandbox-api.yaml)). A person makes a key on the dashboard's **Sandboxes** page; their code starts a sandbox with `POST /sandbox/v1/sandboxes`, runs commands (`/exec`, its output whole or as it comes), moves files in and out (`/files`), and ends it, or it ends when its time is up (5 minutes unless told otherwise, at most an hour).
+
+- **What it is:** a lab machine of its own: a jailed Firecracker microVM restored from its template's snapshot, in about half a second once the template is made. Templates: `base` (Ubuntu 24.04), `python` (numpy, pandas, matplotlib and more), `node` (Node 22, TypeScript), or a custom image with packages and a build script.
+- **No network:** no internet and no other sandbox. What it needs comes with its template; a custom template's packages and build script get the internet once, when it is made.
+- **Fresh after a restore:** its clock, its randomness, its machine id and its hostname are set before it is handed out, so two sandboxes from one snapshot share nothing.
+- **Where:** only on lab machines the platform's admin trusts (**Sandboxes > Machines**), whose lab tools are new enough. They make the templates ahead.
+- **Billing:** as labs, 1 credit a minute per 256 MB on a community machine; free on an organization's own servers.
+- **From code:** `Sandboxes` in `@community-cloud/labs` ([meshly-sdk](https://github.com/devweekends/meshly-sdk)), or curl as the page's quick start shows.
+
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
 Test databases:
