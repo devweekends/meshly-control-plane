@@ -97,6 +97,8 @@ Date · Status: Fixed | Open
 | [0043](decisions/0043-reset-a-forgotten-password.md) | Reset a forgotten password, and limit password guessing | Accepted |
 | [0044](decisions/0044-vps-network-through-gateways.md) | A VPS's own place on the network: a private address, a fixed way out and a public address, through Meshly's gateways | Accepted |
 | [0045](decisions/0045-vps-console-and-firewall.md) | A VPS console like a cloud's: one place for everything, a firewall, delete protection and moving an address | Accepted |
+| [0046](decisions/0046-agent-sandboxes.md) | Agent sandboxes: throw-away microVMs from labs, through an API of their own | Accepted |
+| [0047](decisions/0047-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
 
 ## Incidents
 

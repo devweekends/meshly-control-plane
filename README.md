@@ -218,12 +218,14 @@ A VPS is a Linux machine with root (Ubuntu 24.04 or Debian 12, medium or larger)
 
 Throw-away Linux computers for AI agents and scripts ([0046](docs/decisions/0046-agent-sandboxes.md), [sandbox-api.yaml](contracts/sandbox-api.yaml)). A person makes a key on the dashboard's **Sandboxes** page; their code starts a sandbox with `POST /sandbox/v1/sandboxes`, runs commands (`/exec`, its output whole or as it comes), moves files in and out (`/files`), and ends it, or it ends when its time is up (5 minutes unless told otherwise, at most an hour).
 
-- **What it is:** a lab machine of its own: a jailed Firecracker microVM restored from its template's snapshot, in about half a second once the template is made. Templates: `base` (Ubuntu 24.04), `python` (numpy, pandas, matplotlib and more), `node` (Node 22, TypeScript), or a custom image with packages and a build script.
-- **No network:** no internet and no other sandbox. What it needs comes with its template; a custom template's packages and build script get the internet once, when it is made.
+- **What it is:** a lab machine of its own: a jailed Firecracker microVM restored from its template's snapshot, in about half a second once the template is made. Templates: `base` (Ubuntu 24.04), `python` (numpy, pandas, matplotlib and more), `node` (Node 22, TypeScript), `browser` (Chromium with Playwright for Python, 2 GB and 2 CPUs), or a custom image with packages and a build script.
+- **No network unless asked:** no internet and no other sandbox. What it needs comes with its template; a custom template's packages and build script get the internet once, when it is made.
+- **Internet by name** ([0047](docs/decisions/0047-sandbox-internet.md)): a create's `internet.allow` names the websites it may reach (`pypi.org`, `*.github.com`, or `*` for all), and `POST /sandboxes/{id}/internet` changes them while it runs. A filter on the machine answers its DNS and passes HTTPS and HTTP to those names only: no IP addresses, no other ports, nothing on the machine's own network, with limits on connections and bytes. Only machines whose owner allows it (`meshly labs internet on`) take such sandboxes; the dashboard shows which, and the names a sandbox was turned away from.
 - **Fresh after a restore:** its clock, its randomness, its machine id and its hostname are set before it is handed out, so two sandboxes from one snapshot share nothing.
 - **Where:** only on lab machines the platform's admin trusts (**Sandboxes > Machines**), whose lab tools are new enough. They make the templates ahead.
 - **Billing:** as labs, 1 credit a minute per 256 MB on a community machine; free on an organization's own servers.
 - **From code:** `Sandboxes` in `@community-cloud/labs` ([meshly-sdk](https://github.com/devweekends/meshly-sdk)), or curl as the page's quick start shows.
+- **From an AI agent:** meshly-sdk's `mcp/` is an MCP server with tools to start sandboxes, run commands and code, see web pages (`sandbox_screenshot` answers a picture from a browser sandbox), give them websites, move files and end them; `claude mcp add` adds it to Claude Code ([its README](https://github.com/devweekends/meshly-sdk#use-sandboxes-from-an-ai-agent-mcp)).
 
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 

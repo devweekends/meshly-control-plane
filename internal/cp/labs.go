@@ -347,16 +347,29 @@ type labRow struct {
 	created, expires, active                                                       int64
 	idle                                                                           int
 	kind                                                                           string // lab, or sandbox (sandboxes.go)
+	internet                                                                       string // a sandbox's websites, JSON ('': none)
 }
 
 const labCols = `id, COALESCE(org_id, ''), learner, lab_slug, lab_version, spec, state, power, progress, error, machine_id,
-  generation, created_at, expires_at, last_active_at, idle_seconds, kind`
+  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet`
 
 func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	var l labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet)
 	return l, err
+}
+
+// internetAllow is a sandbox's websites (decision 0047); nil: no internet.
+func (l labRow) internetAllow() []string {
+	var allow []string
+	if l.internet != "" {
+		json.Unmarshal([]byte(l.internet), &allow)
+	}
+	if len(allow) == 0 {
+		return nil
+	}
+	return allow
 }
 
 func (l labRow) machines() []proto.LabMachineSpec {
@@ -502,7 +515,7 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	if _, ok := s.labMachineWithRoom(mem, key.org, arches, false); !ok {
+	if _, ok := s.labMachineWithRoom(mem, key.org, arches, false, false); !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
 	}
@@ -1085,12 +1098,17 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // never. Then a machine that isn't a Mac goes first: a Mac's lab machines run
 // in a VM inside its VM, and are slower. Then the one with the most room.
 // An agent sandbox (sandboxes.go) goes only to a machine whose guest agent
-// answers the sandbox ops and that the platform's admin trusts with them.
-func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox bool) (string, bool) {
+// answers the sandbox ops and that the platform's admin trusts with them;
+// one with the internet only to a machine that can give it and whose owner
+// allows it (decision 0047).
+func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
 	var id string
 	only := ""
 	if sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
+		if internet {
+			only += " AND m.sandbox_internet"
+		}
 	}
 	err := s.db.QueryRow(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
@@ -1107,7 +1125,7 @@ LIMIT 1`, proto.RoleLabs, org, arches, mem).Scan(&id)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '' FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
@@ -1117,20 +1135,24 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 		id, org, arches, kind string
 		mem                   int
 		created               int64
+		internet              bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.kind == "sandbox")
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.kind == "sandbox", w.internet)
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
-				if w.kind == "sandbox" {
+				switch {
+				case w.kind == "sandbox" && w.internet:
+					why = "no machine that gives sandboxes the internet (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox":
 					why = "no machine that runs sandboxes (" + labCPUs(w.arches) + ") had room for it"
 				}
 				s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ? AND machine_id = ''`, why, nowMS(), w.id)
@@ -1328,7 +1350,11 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 		if l.power == "off" {
 			power = proto.VPSOff
 		}
-		out = append(out, proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox"})
+		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox"}
+		if allow := l.internetAllow(); spec.Sandbox && allow != nil {
+			spec.Internet = &proto.LabInternet{Allow: allow}
+		}
+		out = append(out, spec)
 	}
 	return out, rows.Err()
 }
@@ -1338,11 +1364,22 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 // a session the API has finished with changes nothing.
 func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 	for _, rep := range reps {
-		var state, power string
+		var state, power, kind string
 		var gen int64
-		if tx.QueryRow(`SELECT state, power, generation FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
-			Scan(&state, &power, &gen) != nil || gen != rep.Generation || !labLive(state) {
+		if tx.QueryRow(`SELECT state, power, generation, kind FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
+			Scan(&state, &power, &gen, &kind) != nil || gen != rep.Generation || !labLive(state) {
 			continue
+		}
+		// What a sandbox's filter turned away lately (decision 0047), for the
+		// API: written only when it changed. None is written too: the agent
+		// forgets a name once the sandbox's list allows it.
+		if kind == "sandbox" {
+			blocked := ""
+			if len(rep.Blocked) > 0 {
+				b, _ := json.Marshal(rep.Blocked[max(0, len(rep.Blocked)-20):])
+				blocked = string(b)
+			}
+			tx.Exec(`UPDATE lab_sessions SET net_blocked = ? WHERE id = ? AND net_blocked <> ?`, blocked, rep.ID, blocked)
 		}
 		switch rep.State {
 		case proto.LabPreparing:

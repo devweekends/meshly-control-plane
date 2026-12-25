@@ -48,6 +48,8 @@ func Serve(conn io.ReadWriteCloser) {
 		writeJSON(conn, list(req))
 	case OpInit:
 		writeJSON(conn, initCopy(req))
+	case OpNet:
+		writeJSON(conn, setNet(req.Net))
 	default:
 		writeJSON(conn, PTYReply{Error: "unknown op " + strconv.Quote(req.Op)})
 	}
@@ -63,7 +65,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func pong() Pong {
-	p := Pong{OK: true, Ops: SandboxOps}
+	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet}
 	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		p.BootID = strings.TrimSpace(string(b))
 	}
