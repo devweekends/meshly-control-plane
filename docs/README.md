@@ -101,8 +101,8 @@ Date · Status: Fixed | Open
 | [0047](decisions/0047-desktop-app-signs-in-in-the-browser.md) | The desktop app signs in with Google and GitHub in the browser | Accepted |
 | [0048](decisions/0048-desktop-app-addresses-are-built-in.md) | The desktop app's server addresses are built in, and never saved | Accepted |
 | [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
-| [0050](decisions/0050-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
 | [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
+| [0051](decisions/0051-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
 
 ## Incidents
 

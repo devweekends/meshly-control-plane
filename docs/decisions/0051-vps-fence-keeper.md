@@ -1,4 +1,4 @@
-# 0050. A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start
+# 0051. A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start
 
 Status: Accepted · 2026-12-26 · Builds on [0021](0021-vps-copies.md) (fencing on the old machine) and [0022](0022-vps-write-log.md) · Code: `internal/agent/vpsfence.go`, `internal/agent/vpsfence_linux.go`, `cmd/agent` (`-vps-fence`)
 
