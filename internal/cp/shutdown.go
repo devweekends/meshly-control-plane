@@ -98,7 +98,7 @@ func (s *Server) shutdown(servers []*http.Server) {
 
 // startLoops starts the background loops; shutdown waits for them.
 func (s *Server) startLoops() {
-	loops := []func(){s.assignLoop, s.livenessLoop, s.meterLoop, s.platformMetricsLoop, s.renewLoop, s.cronLoop, s.copiesLoop}
+	loops := []func(){s.assignLoop, s.livenessLoop, s.meterLoop, s.billingLoop, s.platformMetricsLoop, s.renewLoop, s.cronLoop, s.copiesLoop}
 	if s.domainsOn() {
 		loops = append(loops, s.domainLoop)
 	}

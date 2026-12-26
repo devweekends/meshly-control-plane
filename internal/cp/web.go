@@ -184,10 +184,20 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("PUT /api/v1/vps/{name}/network", s.signedIn(s.handleVPSNetwork)) // decision 0044 (vpsnet.go)
 	api("POST /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSTakeIP))
 	api("DELETE /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSReleaseIP))
+	api("POST /api/v1/vps/{name}/public-ip/move", s.signedIn(s.handleVPSMoveIP)) // decision 0045 (vpsfirewall.go)
+	api("PUT /api/v1/vps/{name}/firewall", s.signedIn(s.handleVPSFirewall))
+	api("PUT /api/v1/vps/{name}/protection", s.signedIn(s.handleVPSProtection))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
 	api("POST /api/v1/vps/{name}/terminal/ticket", s.signedIn(s.handleVPSTerminalTicket))
 	api("GET /api/v1/vps/{name}/ssh", s.handleVPSSSH)
+	// Agent sandboxes (sandboxes.go, decision 0046): keys and the person's sandboxes
+	api("GET /api/v1/sandbox-info", s.signedIn(s.handleSandboxInfo))
+	api("GET /api/v1/sandbox-keys", s.signedIn(s.handleListSandboxKeys))
+	api("POST /api/v1/sandbox-keys", s.signedIn(s.handleCreateSandboxKey))
+	api("DELETE /api/v1/sandbox-keys/{prefix}", s.signedIn(s.handleRevokeSandboxKey))
+	api("GET /api/v1/sandboxes", s.signedIn(s.handleListMySandboxes))
+	api("DELETE /api/v1/sandboxes/{id}", s.signedIn(s.handleEndMySandbox))
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
 	api("DELETE /api/v1/ssh-keys/{id}", s.signedIn(s.handleDeleteSSHKey))
@@ -226,6 +236,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))
 	api("DELETE /api/v1/admin/machines/{id}", s.staffOnly(s.handleAdminRemoveMachine))
 	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
+	api("GET /api/v1/admin/sandbox-machines", s.adminOnly(s.handleListSandboxMachines))    // sandboxes.go
+	api("PUT /api/v1/admin/machines/{id}/sandboxes", s.adminOnly(s.handleSetSandboxTrust)) // sandboxes.go
 	// Gateways: the private network, fixed outgoing and public addresses (gateways.go, decision 0044)
 	api("GET /api/v1/admin/gateways", s.adminOnly(s.handleListGateways))
 	api("POST /api/v1/admin/gateways", s.adminOnly(s.handleAddGateway))
@@ -239,6 +251,15 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
+	api("POST /api/v1/admin/users/{id}/credits", s.adminOnly(s.handleGrantCredits)) // billing.go
+	// Buying credits (payments.go, decision 0052).
+	api("GET /api/v1/payments", s.signedIn(s.handlePayments))
+	api("POST /api/v1/payments", s.signedIn(s.handleBuy))
+	api("PUT /api/v1/payments/{id}", s.signedIn(s.handleClaimPayment))
+	api("DELETE /api/v1/payments/{id}", s.signedIn(s.handleCancelPayment))
+	api("POST /api/v1/payments/webhook/{provider}", s.handlePaymentWebhook)
+	api("GET /api/v1/admin/payments", s.adminOnly(s.handleAdminPayments))
+	api("POST /api/v1/admin/payments/{id}/{action}", s.adminOnly(s.handlePaymentAction))
 }
 
 // spa serves the dashboard: a file if there is one, otherwise index.html, so
@@ -297,7 +318,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u account) {
 	for f := range downloads {
 		avail[f] = s.downloadPath(f) != ""
 	}
-	writeJSON(w, 200, map[string]any{"user": u, "credits": s.creditsOf(u.ID), "app_url": s.cfg.AppURL,
+	writeJSON(w, 200, map[string]any{"user": u, "credits": s.creditsOf(u.ID), "billing": s.billingStatusOf(u.ID), "app_url": s.cfg.AppURL,
+		"storage":    map[string]float64{"disk_gb_hour": s.cfg.Billing.DiskRate, "snapshot_gb_hour": s.cfg.Billing.SnapshotRate, "public_ip_hour": s.cfg.Billing.IPRate},
 		"public_url": s.publicURL(), "downloads": avail, "sizes": sizesView(), "custom_size": customLimits(),
 		"modes": []string{proto.ModeSpot, proto.ModeStandby, proto.ModeActive}, "builds": s.buildsOn(), "github": s.app != nil,
 		"domains": domainsInfo{On: s.domainsOn(), HTTPS: s.cfg.DomainsHTTPS != "", Target: s.cfg.DomainsTarget}})
@@ -395,7 +417,7 @@ type deploymentView struct {
 	Env        map[string]string  `json:"env,omitempty"`
 	Secrets    []secretView       `json:"secrets,omitempty"` // names and where they are: never values
 	URL        string             `json:"url,omitempty"`
-	Status     string             `json:"status"` // building, serving, starting, waiting, retrying, failed, expired, done
+	Status     string             `json:"status"` // building, serving, starting, waiting, retrying, failed, expired, paused, done
 	Detail     string             `json:"detail,omitempty"`
 	Owner      string             `json:"owner,omitempty"`
 	OrgID      string             `json:"org_id,omitempty"`
@@ -538,6 +560,8 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 	case rec.state == "expired":
 		v.Status, v.Detail = "expired", "its organization's lease ended"
+	case rec.state == "paused": // the stop at zero (billing.go)
+		v.Status, v.Detail = "paused", "its account ran out of credits: add credits and it starts again by itself"
 	case rec.state == "done":
 		v.Status = "done"
 	case serving > 0:
@@ -673,6 +697,9 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request, 
 	}
 	org := s.scopeOf(r, u).target(u)
 	spec, code, err := s.appSpec(r.Context(), &req, u, org)
+	if err == nil && org == "" && s.refuseRunway(w, u.ID, spendOf(spec), "this app can't start") {
+		return // on community machines its creator pays (billing.go)
+	}
 	var v proto.WorkloadView
 	if err == nil {
 		v, code, err = s.createWorkload(spec)
@@ -742,6 +769,15 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, u account)
 		seen[spec.Name] = true
 		spec.Project = req.Project
 		specs[i] = spec
+	}
+	if org == "" {
+		var spend int64
+		for _, spec := range specs {
+			spend += spendOf(spec)
+		}
+		if s.refuseRunway(w, u.ID, spend, "these apps can't start") {
+			return
+		}
 	}
 	if _, code, err := s.createWorkloads(specs); err != nil {
 		fail(w, code, err.Error())

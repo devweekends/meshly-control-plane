@@ -248,7 +248,7 @@ VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Nam
 		dropCookie(w, r, pendingCookie, securePendingCookie)
 	}
 	if orgID == "" {
-		s.db.Exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, at) VALUES(?,?,'welcome credits',?)`, id, welcomeMC, now)
+		s.db.Exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, kind, at) VALUES(?,?,'welcome credits','welcome',?)`, id, welcomeMC, now)
 	}
 	u, err := s.accountByID(id)
 	if err != nil {

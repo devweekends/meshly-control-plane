@@ -346,16 +346,30 @@ type labRow struct {
 	generation                                                                     int64
 	created, expires, active                                                       int64
 	idle                                                                           int
+	kind                                                                           string // lab, or sandbox (sandboxes.go)
+	internet                                                                       string // a sandbox's websites, JSON ('': none)
 }
 
 const labCols = `id, COALESCE(org_id, ''), learner, lab_slug, lab_version, spec, state, power, progress, error, machine_id,
-  generation, created_at, expires_at, last_active_at, idle_seconds`
+  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet`
 
 func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	var l labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet)
 	return l, err
+}
+
+// internetAllow is a sandbox's websites (decision 0049); nil: no internet.
+func (l labRow) internetAllow() []string {
+	var allow []string
+	if l.internet != "" {
+		json.Unmarshal([]byte(l.internet), &allow)
+	}
+	if len(allow) == 0 {
+		return nil
+	}
+	return allow
 }
 
 func (l labRow) machines() []proto.LabMachineSpec {
@@ -389,7 +403,7 @@ func (l labRow) view() labSessionView {
 
 // session loads a session of the key's organization, answering 404 itself.
 func (s *Server) labSession(w http.ResponseWriter, r *http.Request, key labKey) (labRow, bool) {
-	l, err := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions WHERE id = ? AND COALESCE(org_id, '') = ?`, r.PathValue("id"), key.org))
+	l, err := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions WHERE id = ? AND COALESCE(org_id, '') = ? AND kind = 'lab'`, r.PathValue("id"), key.org))
 	if err != nil {
 		labFail(w, http.StatusNotFound, "not_found", "no such lab session")
 		return l, false
@@ -471,7 +485,7 @@ ON CONFLICT DO NOTHING`, key.hash, idem, bodyHash, id, status, now)
 	}
 	// The learner's live session of this lab answers instead of a new one.
 	if l, err := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions
-WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('starting','ready','stopped')`, key.org, req.Learner, req.Lab.Slug)); err == nil {
+WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('starting','ready','stopped') AND kind = 'lab'`, key.org, req.Learner, req.Lab.Slug)); err == nil {
 		remember(l.id, 200)
 		writeJSON(w, 200, l.view())
 		return
@@ -492,7 +506,7 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 		}
 	}
 	var live int
-	s.db.QueryRow(`SELECT COUNT(*) FROM lab_sessions WHERE COALESCE(org_id, '') = ? AND state IN ('starting','ready','stopped')`, key.org).Scan(&live)
+	s.db.QueryRow(`SELECT COUNT(*) FROM lab_sessions WHERE COALESCE(org_id, '') = ? AND state IN ('starting','ready','stopped') AND kind = 'lab'`, key.org).Scan(&live)
 	if live >= labMaxLive {
 		labFail(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("this organization has %d live lab sessions, the most it may have", live))
 		return
@@ -501,9 +515,18 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	if _, ok := s.labMachineWithRoom(mem, key.org, arches); !ok {
+	where, ok := s.labMachineWithRoom(mem, key.org, arches, false, false)
+	if !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
+	}
+	if key.payer != "" { // on a community machine the key's payer pays: none left, no session (billing.go)
+		var machineOrg string
+		s.db.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
+		if machineOrg == "" && s.outOfCredits(key.payer) {
+			labFail(w, http.StatusPaymentRequired, "no_credits", "the account that pays for this key's lab sessions on community machines has no credits left")
+			return
+		}
 	}
 	limit, idle := 3600, 1200
 	if req.TimeLimit != nil {
@@ -520,7 +543,7 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	if err != nil {
 		// Two creates raced for the same learner and lab: answer the winner.
 		if l, err2 := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions
-WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('starting','ready','stopped')`, key.org, req.Learner, req.Lab.Slug)); err2 == nil {
+WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('starting','ready','stopped') AND kind = 'lab'`, key.org, req.Learner, req.Lab.Slug)); err2 == nil {
 			remember(l.id, 200)
 			writeJSON(w, 200, l.view())
 			return
@@ -575,7 +598,7 @@ func (s *Server) labChange(l labRow, set string, args ...any) error {
 // exclusive create).
 func (s *Server) endLearnerLabs(org, learner, keep string) error {
 	rows, err := s.db.Query(`SELECT `+labCols+` FROM lab_sessions
-WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug <> ? AND state IN ('starting','ready','stopped')`, org, learner, keep)
+WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug <> ? AND state IN ('starting','ready','stopped') AND kind = 'lab'`, org, learner, keep)
 	if err != nil {
 		return err
 	}
@@ -1083,10 +1106,21 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // with labs (org "" gets community machines only). Another organization's
 // never. Then a machine that isn't a Mac goes first: a Mac's lab machines run
 // in a VM inside its VM, and are slower. Then the one with the most room.
-func (s *Server) labMachineWithRoom(mem int, org, arches string) (string, bool) {
+// An agent sandbox (sandboxes.go) goes only to a machine whose guest agent
+// answers the sandbox ops and that the platform's admin trusts with them;
+// one with the internet only to a machine that can give it and whose owner
+// allows it (decision 0049).
+func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
 	var id string
+	only := ""
+	if sandbox {
+		only = " AND m.sandboxes AND m.sandbox_trusted"
+		if internet {
+			only += " AND m.sandbox_internet"
+		}
+	}
 	err := s.db.QueryRow(`SELECT m.id FROM machines m
-WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)
+WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
@@ -1100,30 +1134,37 @@ LIMIT 1`, proto.RoleLabs, org, arches, mem).Scan(&id)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '' FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org, arches string
-		mem             int
-		created         int64
+		id, org, arches, kind string
+		mem                   int
+		created               int64
+		internet              bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches)
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.kind == "sandbox", w.internet)
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
-				s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = ? WHERE id = ? AND machine_id = ''`,
-					"no lab machine that may run its images ("+labCPUs(w.arches)+") had room for it", w.id)
+				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
+				switch {
+				case w.kind == "sandbox" && w.internet:
+					why = "no machine that gives sandboxes the internet (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox":
+					why = "no machine that runs sandboxes (" + labCPUs(w.arches) + ") had room for it"
+				}
+				s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ? AND machine_id = ''`, why, nowMS(), w.id)
 			}
 			continue
 		}
@@ -1161,10 +1202,16 @@ func (s *Server) reapLabs() {
 		}
 		rows.Close()
 	}
+	// A sandbox that is still starting at its expiry never got its template
+	// made in time (sandboxStartAllowance): it failed. A ready one ran out its
+	// time: it expired, as a lab does.
+	collect(`UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
+WHERE kind = 'sandbox' AND state = 'starting' AND expires_at < ? RETURNING machine_id`, now,
+		fmt.Sprintf("it did not start within %d minutes: its template took too long to make", int(sandboxStartAllowance/time.Minute)), now)
 	collect(`UPDATE lab_sessions SET state = 'expired', ended_at = ?
 WHERE state IN ('starting','ready','stopped') AND expires_at < ? RETURNING machine_id`, now, now)
 	collect(`UPDATE lab_sessions SET state = 'stopped', power = 'off', stopping = true
-WHERE state = 'ready' AND last_active_at + idle_seconds * 1000 < ? RETURNING machine_id`, now)
+WHERE state = 'ready' AND kind = 'lab' AND last_active_at + idle_seconds * 1000 < ? RETURNING machine_id`, now)
 	collect(`UPDATE lab_sessions SET state = 'ended', ended_at = ?
 WHERE state = 'stopped' AND last_active_at < ? RETURNING machine_id`, now, now-labStoppedKeep.Milliseconds())
 	collect(`UPDATE lab_sessions l SET state = 'failed', error = 'its lab machine went offline'
@@ -1245,7 +1292,9 @@ type labRunner interface {
 // session holds a lease, role "lab", while it is ready and switched on, from
 // the moment its agent reports it ready, so the minutes its template takes to
 // make are free. The meter bills the lease per minute at the app rate for
-// the memory the session holds (a unit per 256 MB): the owner of the machine
+// the memory the session holds (a unit per 256 MB), or, for a sandbox, for
+// its memory or its CPUs, whichever is more (a unit per 256 MB or quarter
+// core, as an app; decision 0052): the owner of the machine
 // earns, and the key's payer pays, if it has one. On an organization's own
 // server the lease carries the organization, and nobody pays, as for apps.
 // It runs after every change of a session's state and on every meter round;
@@ -1264,7 +1313,7 @@ WHERE s.id = l.instance_id AND l.role = 'lab' AND l.end_at = 0
 	if machine != "" {
 		cond, args = " AND s.machine_id = ?", []any{machine}
 	}
-	rows, err := q.Query(`SELECT s.id, s.machine_id, s.payer_id, m.owner_id, COALESCE(m.org_id, ''), s.mem_mb
+	rows, err := q.Query(`SELECT s.id, s.machine_id, s.payer_id, m.owner_id, COALESCE(m.org_id, ''), s.mem_mb, s.cpu_milli
 FROM lab_sessions s JOIN machines m ON m.id = s.machine_id
 WHERE s.state = 'ready' AND s.power = 'on'`+cond+`
   AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.instance_id = s.id AND l.end_at = 0)`, args...)
@@ -1273,17 +1322,17 @@ WHERE s.state = 'ready' AND s.power = 'on'`+cond+`
 	}
 	type open struct {
 		id, machine, payer, owner, org string
-		mem                            int
+		mem, cpu                       int
 	}
 	var opens []open
 	for rows.Next() {
 		var o open
-		rows.Scan(&o.id, &o.machine, &o.payer, &o.owner, &o.org, &o.mem)
+		rows.Scan(&o.id, &o.machine, &o.payer, &o.owner, &o.org, &o.mem, &o.cpu)
 		opens = append(opens, o)
 	}
 	rows.Close()
 	for _, o := range opens {
-		units := max(1, (o.mem+unitMem-1)/unitMem)
+		units := max(1, (o.mem+unitMem-1)/unitMem, (o.cpu+unitCPU-1)/unitCPU) // cpu is 0 for a lab's session
 		// leases_lab_open: a second open lease for a session (two rounds at
 		// once) is not made.
 		if _, err := q.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
@@ -1312,7 +1361,11 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 		if l.power == "off" {
 			power = proto.VPSOff
 		}
-		out = append(out, proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines()})
+		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox"}
+		if allow := l.internetAllow(); spec.Sandbox && allow != nil {
+			spec.Internet = &proto.LabInternet{Allow: allow}
+		}
+		out = append(out, spec)
 	}
 	return out, rows.Err()
 }
@@ -1322,11 +1375,22 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 // a session the API has finished with changes nothing.
 func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 	for _, rep := range reps {
-		var state, power string
+		var state, power, kind string
 		var gen int64
-		if tx.QueryRow(`SELECT state, power, generation FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
-			Scan(&state, &power, &gen) != nil || gen != rep.Generation || !labLive(state) {
+		if tx.QueryRow(`SELECT state, power, generation, kind FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
+			Scan(&state, &power, &gen, &kind) != nil || gen != rep.Generation || !labLive(state) {
 			continue
+		}
+		// What a sandbox's filter turned away lately (decision 0049), for the
+		// API: written only when it changed. None is written too: the agent
+		// forgets a name once the sandbox's list allows it.
+		if kind == "sandbox" {
+			blocked := ""
+			if len(rep.Blocked) > 0 {
+				b, _ := json.Marshal(rep.Blocked[max(0, len(rep.Blocked)-20):])
+				blocked = string(b)
+			}
+			tx.Exec(`UPDATE lab_sessions SET net_blocked = ? WHERE id = ? AND net_blocked <> ?`, blocked, rep.ID, blocked)
 		}
 		switch rep.State {
 		case proto.LabPreparing:
@@ -1336,7 +1400,11 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 			}
 		case proto.LabReady:
 			if state == "starting" && power == "on" {
-				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ? WHERE id = ?`, nowMS(), rep.ID)
+				// A sandbox's time starts when it is ready: the minutes its
+				// template took to make are not its own.
+				now := nowMS()
+				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?,
+  expires_at = CASE WHEN kind = 'sandbox' THEN CAST(? AS BIGINT) + timeout_seconds * 1000 ELSE expires_at END WHERE id = ?`, now, now, rep.ID)
 			}
 		case proto.LabStopped:
 			if power == "off" {

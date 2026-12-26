@@ -100,13 +100,22 @@ Words: a **deployment** (workload) is what a consumer asked for; a **copy** (ins
 
 Every failover is recorded (from, to, how, seconds back to serving) and shown in the dashboard.
 
+## Paying for it
+
+Credits pay for what runs on community machines; machines' owners earn them ([0052](docs/decisions/0052-real-billing.md)). Inside an organization nobody pays.
+
+- **What things cost.** 1 credit a minute per unit (a quarter core or 256 MB, whichever is more) for apps, VPSs and sandboxes; a warm standby a quarter of that. Keeping things costs credits by the hour too: a VPS's disk per GB (on or off), snapshots per GB, a public address. What runs on your own machine costs you nothing.
+- **Starting needs credits.** An app or a VPS needs an hour of its cost to start. A sandbox holds credits for its whole time limit, on top of the time left on your other sandboxes; giving it more time holds more.
+- **At zero.** Nothing new starts (402 `no_credits`, with `balance`, `needed` and `add_credits_url`), and sandboxes end at once. An hour later (`BILLING_GRACE`) apps pause, VPSs power off and job runs stop; nothing is deleted. Add credits and they start again by themselves within a minute. Emails say when credits run low (a day left), run out, and when things stop and start again.
+- **Buying credits.** The Credits page sells the packs in `BILLING_PACKS`. A bank transfer, Raast or wallet payment shows the account (`BILLING_BANK`) and a reference to write on it; once an admin sees the money and confirms it on **Admin, Payments**, the credits arrive with a numbered receipt by email. Admins can cancel, refund, and give or take credits with a reason. Card and wallet providers plug in through `/api/v1/payments/webhook/{provider}`; none is on yet. Setting it up: [operations](docs/operations.md#billing-and-payments).
+
 ## What the deploy form and the dashboard tell you
 
 The dashboard says what an app costs and whether it can start before it is created, in plain words ([0030](docs/decisions/0030-plain-words-and-prices.md)):
 
 - **Prices on every choice.** Each size and reliability card in **New deployment** shows its credits an hour, and the cost says how it is made up ("60 an hour to serve, 15 for the warm standby") and how long the balance lasts with it.
 - **Room, before creating.** The form reads `GET /api/v1/pool`, which lists what each machine has free without saying whose it is (`free`). Every copy needs a machine of its own, so it says when nothing has room ("It won't start yet"), and when a standby or some active copies will wait for more machines. The app can still be created: it starts when there is room.
-- **How long credits last.** `/api/v1/me` and `/api/v1/credits` carry `spend_per_hour` and `earn_per_hour`, the rates of the person's open leases right now. The Credits page shows them and how long the balance lasts at that rate, net of what their machines earn. With under 2 hours left, or once it is used up, a bar on every page says so and offers **Share a machine**. Nothing stops an app at zero yet ([roadmap](docs/roadmap.md)).
+- **How long credits last.** `/api/v1/me` and `/api/v1/credits` carry `spend_per_hour` and `earn_per_hour`, the rates of the person's open leases right now. The Credits page shows them and how long the balance lasts at that rate, net of what their machines earn. With under 2 hours left, or once it is used up, a bar on every page says so and offers **Share a machine**.
 - **One way in.** **New deployment** starts both an image and a GitHub repository (its **GitHub repository** choice opens the import page).
 - An address that leads nowhere shows **Page not found** instead of the home page.
 
@@ -209,10 +218,23 @@ A VPS is a Linux machine with root (Ubuntu 24.04 or Debian 12, medium or larger)
   - **Forcing it:** `VPS_EGRESS` (`optin`, `community` or `all`) makes some VPSs' traffic go through a gateway whether their owners chose it or not.
   - **Inside the VPS:** `/run/meshly/metadata.json` lists its address and its owner's other VPSs.
   - **On machines:** they need `wireguard-tools`, which the installers add.
-- **Billing:** per minute while it runs, like a primary copy; nothing while it is stopped.
+- **Billing:** per minute while it runs, like a primary copy. Its disk, snapshots and a public address cost credits by the hour while it keeps them, on or off ([0052](docs/decisions/0052-real-billing.md)).
 - **Guardrails:** a VPS reaches the internet, and nothing else around it: not the machine it runs on (only DNS, from Podman's resolver), not the network around it (the volunteer's router and other computers), cloud metadata, or any private, link-local, shared or multicast address; and no mail on port 25. The agent keeps the rules in an nftables table of its own (`meshly_vps_<machine>`), keyed by each VPS network's bridge, written before a VPS starts. Installers add `nftables` and a range of user ids for Podman (`containers:2147483647:2147483648` in `/etc/subuid` and `/etc/subgid`), so each VPS gets a user namespace of its own.
 - **Usage:** each machine reports a running VPS's CPU and memory under its id, so its **Usage** tab shows one line across moves, and the machine's own graphs count VPSs with apps.
 - **Honest limits:** on a community machine its owner can look inside a running VPS (the dashboard asks people to confirm they understand). Copies are sealed in storage, not on the machine it runs on. Outgoing traffic leaves from the machine's address unless it goes through a gateway, and even then its DNS lookups go through the machine. `nproc` and `free` inside show the whole machine; the limits still apply.
+
+## Agent sandboxes
+
+Throw-away Linux computers for AI agents and scripts ([0046](docs/decisions/0046-agent-sandboxes.md), [sandbox-api.yaml](contracts/sandbox-api.yaml)). A person makes a key on the dashboard's **Sandboxes** page; their code starts a sandbox with `POST /sandbox/v1/sandboxes`, runs commands (`/exec`, its output whole or as it comes), moves files in and out (`/files`), and ends it, or it ends when its time is up (5 minutes unless told otherwise, at most an hour).
+
+- **What it is:** a lab machine of its own: a jailed Firecracker microVM restored from its template's snapshot, in about half a second once the template is made. Templates: `base` (Ubuntu 24.04), `python` (numpy, pandas, matplotlib and more), `node` (Node 22, TypeScript), `browser` (Chromium with Playwright for Python, 2 GB and 2 CPUs), or a custom image with packages and a build script.
+- **No network unless asked:** no internet and no other sandbox. What it needs comes with its template; a custom template's packages and build script get the internet once, when it is made.
+- **Internet by name** ([0049](docs/decisions/0049-sandbox-internet.md)): a create's `internet.allow` names the websites it may reach (`pypi.org`, `*.github.com`, or `*` for all), and `POST /sandboxes/{id}/internet` changes them while it runs. A filter on the machine answers its DNS and passes HTTPS and HTTP to those names only: no IP addresses, no other ports, nothing on the machine's own network, with limits on connections and bytes. Only machines whose owner allows it (`meshly labs internet on`) take such sandboxes; the dashboard shows which, and the names a sandbox was turned away from.
+- **Fresh after a restore:** its clock, its randomness, its machine id and its hostname are set before it is handed out, so two sandboxes from one snapshot share nothing.
+- **Where:** only on lab machines the platform's admin trusts (**Sandboxes > Machines**), whose lab tools are new enough. They make the templates ahead.
+- **Billing:** on a community machine, 1 credit a minute per 256 MB or quarter core, whichever is more, as for apps: the `python` template (512 MB, 1 CPU) costs 4 credits a minute. Free on an organization's own servers. At zero credits, running sandboxes end at once ([0052](docs/decisions/0052-real-billing.md)).
+- **From code:** `Sandboxes` in `@community-cloud/labs` ([meshly-sdk](https://github.com/devweekends/meshly-sdk)), or curl as the page's quick start shows.
+- **From an AI agent:** meshly-sdk's `mcp/` is an MCP server with tools to start sandboxes, run commands and code, see web pages (`sandbox_screenshot` answers a picture from a browser sandbox), give them websites, move files and end them; `claude mcp add` adds it to Claude Code ([its README](https://github.com/devweekends/meshly-sdk#use-sandboxes-from-an-ai-agent-mcp)).
 
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 

@@ -339,6 +339,10 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, u accoun
 	case rec.state == "expired":
 		fail(w, 409, "its organization's lease ended: deploy it again")
 		return
+	case s.refusePaused(w, rec.state):
+		return
+	case rec.orgID == "" && s.refuseNoCredits(w, rec.createdBy, "it can't be redeployed"):
+		return
 	}
 	if rec.source != "" { // built from source: build the branch's newest commit, rolled out when done
 		id, code, err := s.rebuild(r.Context(), rec, u)

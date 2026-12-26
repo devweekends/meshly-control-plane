@@ -596,6 +596,10 @@ type vpsRow struct {
 	setup, setupState, machineCan string
 	setupExit                     int
 	dailySnapshots                bool // decision 0039
+	// its addresses (decision 0044): netIP is kept for life, whether or not
+	// its network is on; publicIP is its own, if it has one
+	netMode, netIP, publicIP string
+	protected, firewallOn    bool // decision 0045
 }
 
 // machineCan says whether the agent of v's machine can do what (proto.VPSCan*).
@@ -610,7 +614,8 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
   v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
   v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening,
-  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots, v.move_at`
+  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots, v.move_at,
+  v.net_mode, v.net_ip, COALESCE((SELECT i.ip FROM gateway_ips i WHERE i.vps_id = v.id LIMIT 1), ''), v.protected, v.firewall_on`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -623,7 +628,8 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
 		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
 		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening,
-		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots, &v.moveAt)
+		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots, &v.moveAt,
+		&v.netMode, &v.netIP, &v.publicIP, &v.protected, &v.firewallOn)
 	return v, err
 }
 
@@ -645,6 +651,7 @@ func (v vpsRow) reachable() bool {
 }
 
 type vpsView struct {
+	ID            string         `json:"id"`
 	Name          string         `json:"name"`
 	Image         string         `json:"image"`
 	ImageLabel    string         `json:"image_label"`
@@ -670,11 +677,16 @@ type vpsView struct {
 	Reachable     bool           `json:"reachable"`
 	HostKey       string         `json:"host_key,omitempty"`
 	DiskMB        int            `json:"disk_mb"`
+	PrivateIP     string         `json:"private_ip,omitempty"` // on its private network, while that is on (decision 0044)
+	PublicIP      string         `json:"public_ip,omitempty"`  // its own public address
+	Protected     bool           `json:"delete_protection"`    // it can't be deleted until this is off
+	FirewallOn    bool           `json:"firewall_on"`          // its public address lets in only what its rules allow (decision 0045)
 	Copies        copiesInfo     `json:"copies"`
 	Boot          bootInfo       `json:"boot"`
 	Ports         *portsInfo     `json:"ports,omitempty"`     // its page only (links.go)
 	Snapshots     *snapshotsInfo `json:"snapshots,omitempty"` // its page only (vpssnapshots.go)
 	Network       *netInfo       `json:"network,omitempty"`   // its page only (vpsnet.go, decision 0044)
+	Firewall      *firewallInfo  `json:"firewall,omitempty"`  // its page only (vpsfirewall.go, decision 0045)
 	SSH           *sshInfo       `json:"ssh,omitempty"`
 	Events        []vpsEntry     `json:"events,omitempty"`
 }
@@ -755,6 +767,9 @@ type sshInfo struct {
 	Config    string `json:"config"`     // a ~/.ssh/config block for plain ssh
 	KnownHost string `json:"known_host"` // its host key, as a known_hosts line
 	Keys      int    `json:"keys"`       // how many keys the owner has
+	// AuthorizedKeys are the owner's public keys as authorized_keys lines,
+	// for an SSH server of its own on its public address (decision 0045).
+	AuthorizedKeys string `json:"authorized_keys,omitempty"`
 }
 
 type vpsEntry struct {
@@ -776,7 +791,7 @@ func (s *Server) vpsMoveTarget(v vpsRow) string {
 }
 
 func (s *Server) vpsView(v vpsRow, details bool) vpsView {
-	out := vpsView{Name: v.name, Image: v.image, ImageLabel: vpsImageLabel(v.image), Tier: v.tier, Size: v.size, CPUMilli: v.cpu, MemMB: v.mem,
+	out := vpsView{ID: v.id, Name: v.name, Image: v.image, ImageLabel: vpsImageLabel(v.image), Tier: v.tier, Size: v.size, CPUMilli: v.cpu, MemMB: v.mem,
 		Units: v.units, Power: v.power, State: v.state, Status: v.status(), Error: v.errText, Machine: v.machineName,
 		MachineStatus: v.machineStatus, Owner: v.ownerEmail, OrgName: v.orgName, Community: v.orgID == "", Created: v.created,
 		Started: v.started, Updated: v.updated, Seen: v.seen, Reachable: v.reachable(), HostKey: v.hostKey, DiskMB: v.diskMB,
@@ -814,6 +829,10 @@ WHERE l.vps_id = ? AND l.generation = ? AND m.status <> 'removed'`, v.id, v.writ
 	s.db.QueryRow(`SELECT COALESCE(SUM(-x.delta_mc), 0) FROM credit_ledger x JOIN leases l ON l.id = x.lease_id
 WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	out.Credits = float64(mc) / 1000
+	if s.netModeOf(v.netMode, v.orgID, v.publicIP != "") != "" {
+		out.PrivateIP = v.netIP
+	}
+	out.PublicIP, out.Protected, out.FirewallOn = v.publicIP, v.protected, v.firewallOn
 	out.Boot = bootInfo{Mode: v.boot, Note: v.bootNote, MachineSystemd: v.machineSystemd,
 		Installing: v.doing == proto.DoingSystemd && v.state == vpsCreating,
 		Rescue:     v.rescue, SetupState: v.setupState, SetupExit: v.setupExit}
@@ -832,6 +851,7 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	snaps := s.snapshotsOf(v)
 	out.Snapshots = &snaps
 	out.Network = s.netOf(v)
+	out.Firewall = s.firewallOf(v)
 	alias := vpsHostAlias(v.name)
 	info := &sshInfo{Command: "meshly ssh " + v.name,
 		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
@@ -839,6 +859,9 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 		info.KnownHost = alias + " " + v.hostKey
 	}
 	s.db.QueryRow(`SELECT COUNT(*) FROM ssh_keys WHERE user_id = ?`, v.createdBy).Scan(&info.Keys)
+	if keys := s.sshKeysOf(v.createdBy); len(keys) > 0 {
+		info.AuthorizedKeys = strings.Join(keys, "\n") + "\n"
+	}
 	out.SSH = info
 	rows, err := s.db.Query(`SELECT at, what FROM vps_events WHERE vps_id = ? ORDER BY at DESC, id DESC LIMIT ?`, v.id, vpsEventsShown)
 	if err == nil {
@@ -986,6 +1009,9 @@ func (s *Server) handleCreateVPS(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 400, err.Error())
 		return
 	}
+	if u.OrgID == "" && s.refuseRunway(w, u.ID, int64(units)*ratePrimaryMC, "this VPS can't start") {
+		return // in the community cloud its creator pays (billing.go)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -1048,6 +1074,9 @@ func (s *Server) handleVPSPower(w http.ResponseWriter, r *http.Request, u accoun
 		fail(w, 409, "this VPS is "+v.state)
 		return
 	}
+	if req.Action == "start" && v.orgID == "" && s.refuseRunway(w, v.createdBy, int64(v.units)*ratePrimaryMC, "this VPS can't start") {
+		return
+	}
 	var q, what string
 	switch req.Action {
 	case "start":
@@ -1105,6 +1134,10 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 	v, err := s.ownVPS(r.PathValue("name"), u)
 	if err != nil {
 		fail(w, 404, err.Error())
+		return
+	}
+	if v.protected {
+		fail(w, 409, v.name+" has delete protection on: turn it off in its settings first")
 		return
 	}
 	tx, err := s.db.Begin()

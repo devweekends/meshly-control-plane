@@ -415,6 +415,13 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS wg_gen BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS net_handshake BIGINT NOT NULL DEFAULT 0;
+-- firewall_on: what may come in to its public address is only what the
+-- rules in firewall (a JSON list of proto.FirewallRule) let in (decision
+-- 0045); off, everything. protected: it can't be deleted until its owner
+-- turns that off.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS firewall_on BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS firewall TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS protected BOOLEAN NOT NULL DEFAULT FALSE;
 -- Who had which address when (private or public): what an abuse report
 -- about an address and a time needs. end_at 0: still.
 CREATE TABLE IF NOT EXISTS vps_address_history(
@@ -505,6 +512,97 @@ CREATE INDEX IF NOT EXISTS password_resets_token ON password_resets(token_hash) 
 CREATE TABLE IF NOT EXISTS auth_failures(key TEXT NOT NULL, at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS auth_failures_key ON auth_failures(key, at);
 CREATE INDEX IF NOT EXISTS auth_failures_at ON auth_failures(at);
+-- Agent sandboxes (sandboxes.go, decision 0046, contracts/sandbox-api.yaml).
+-- A sandbox key: what a person's code calls the Sandbox API with (key_hash,
+-- the SHA-256 of the key; prefix, its first characters, to name it). Its
+-- sandboxes are that person's, and they pay for them on community machines.
+CREATE TABLE IF NOT EXISTS sandbox_keys(
+  key_hash TEXT PRIMARY KEY, prefix TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, created_at BIGINT NOT NULL, last_used_at BIGINT NOT NULL DEFAULT 0, revoked_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS sandbox_keys_user ON sandbox_keys(user_id);
+-- A sandbox is a lab session of kind 'sandbox', with one machine: learner is
+-- its own id, lab_slug its template, owner_id (and payer_id) the person whose
+-- key made it, key_prefix that key; timeout_seconds is how long it lives once
+-- ready, metadata the caller's labels (JSON).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'lab';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS key_prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS timeout_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS metadata TEXT NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS lab_sessions_owner ON lab_sessions(owner_id, created_at) WHERE kind = 'sandbox';
+-- sandboxes: the machine's guest agent answers the sandbox ops (its agent
+-- says); sandbox_trusted: the platform's admin trusts it with people's
+-- sandboxes. A sandbox goes only where both are true.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandboxes BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_trusted BOOLEAN NOT NULL DEFAULT FALSE;
+-- A sandbox's internet (decision 0049): internet is the websites it may
+-- reach, as a JSON list ('': none, no network); net_blocked, the last names
+-- its machine's filter turned away, as its agent reports them (JSON).
+-- sandbox_internet: the machine can give sandboxes the internet through its
+-- filter and its owner allows it (meshly labs internet on; its agent says).
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS internet TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS net_blocked TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_internet BOOLEAN NOT NULL DEFAULT FALSE;
+-- Real billing (billing.go, decision 0052). A ledger row's kind: usage (a
+-- lease's consumer paid), earning (its machine's owner earned), storage (a
+-- disk, snapshot or address the person keeps), welcome, purchase (a payment,
+-- payment_id), refund, grant (an admin gave or took credits, by_user); rows
+-- from before kinds are named from their lease and reason, once.
+ALTER TABLE credit_ledger ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE credit_ledger ADD COLUMN IF NOT EXISTS payment_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE credit_ledger ADD COLUMN IF NOT EXISTS by_user TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS credit_ledger_unnamed ON credit_ledger(id) WHERE kind = '';
+UPDATE credit_ledger SET kind = CASE WHEN lease_id != '' AND delta_mc < 0 THEN 'usage' WHEN lease_id != '' THEN 'earning'
+  WHEN reason = 'welcome credits' THEN 'welcome' ELSE 'other' END WHERE kind = '';
+-- A payment is credited once, and refunded at most once.
+CREATE UNIQUE INDEX IF NOT EXISTS credit_ledger_payment ON credit_ledger(payment_id, kind) WHERE payment_id != '';
+-- A person's balance, kept by the database as ledger rows are added (the
+-- trigger below), so the stop at zero never sums a whole ledger. The first
+-- time, with no trigger yet, it is summed once from the ledger; the ledger is
+-- locked meanwhile so that no row is counted twice or missed.
+CREATE TABLE IF NOT EXISTS credit_balances(user_id TEXT PRIMARY KEY, balance_mc BIGINT NOT NULL);
+LOCK TABLE credit_ledger IN SHARE ROW EXCLUSIVE MODE;
+INSERT INTO credit_balances(user_id, balance_mc) SELECT user_id, SUM(delta_mc) FROM credit_ledger
+WHERE NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'credit_ledger_balance' AND tgrelid = 'credit_ledger'::regclass)
+GROUP BY user_id ON CONFLICT (user_id) DO NOTHING;
+CREATE OR REPLACE FUNCTION credit_ledger_balance() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO credit_balances(user_id, balance_mc) VALUES (NEW.user_id, NEW.delta_mc)
+  ON CONFLICT (user_id) DO UPDATE SET balance_mc = credit_balances.balance_mc + EXCLUDED.balance_mc;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER credit_ledger_balance AFTER INSERT ON credit_ledger FOR EACH ROW EXECUTE FUNCTION credit_ledger_balance();
+-- The stop at zero (billing.go): when a person's balance last reached zero
+-- (out_since; 0 while it is above), when their apps and VPSs were stopped for
+-- it (held_at), and when they were last told by email.
+CREATE TABLE IF NOT EXISTS billing_status(
+  user_id TEXT PRIMARY KEY, out_since BIGINT NOT NULL DEFAULT 0, held_at BIGINT NOT NULL DEFAULT 0,
+  low_mailed_at BIGINT NOT NULL DEFAULT 0, out_mailed_at BIGINT NOT NULL DEFAULT 0);
+-- When a meter that charges in rounds last did (storagebill.go: storage, once
+-- an hour), so that a restart neither skips a round nor charges one twice.
+CREATE TABLE IF NOT EXISTS billing_meters(name TEXT PRIMARY KEY, at BIGINT NOT NULL);
+-- What the stop at zero stopped, so that credits bring back only that:
+-- 'credits' on an app it paused (state 'paused') or a VPS it powered off.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS held TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS held TEXT NOT NULL DEFAULT '';
+-- A sandbox's CPUs (millicores): it pays for them as an app does, a unit per
+-- quarter core or 256 MB, whichever is more. Labs' sessions keep 0 and pay by
+-- memory, as before.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS cpu_milli INTEGER NOT NULL DEFAULT 0;
+-- Buying credits (payments.go, decision 0052): a pack asked for and how it is
+-- paid; receipts are numbered in order as payments are made. payment_events
+-- keeps which provider webhooks were acted on, so each counts once.
+CREATE TABLE IF NOT EXISTS payments(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, method TEXT NOT NULL, state TEXT NOT NULL,
+  credits BIGINT NOT NULL, amount_minor BIGINT NOT NULL, currency TEXT NOT NULL,
+  reference TEXT NOT NULL CONSTRAINT payments_reference_key UNIQUE, their_ref TEXT NOT NULL DEFAULT '',
+  provider_ref TEXT NOT NULL DEFAULT '', receipt_no BIGINT, note TEXT NOT NULL DEFAULT '', by_user TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, claimed_at BIGINT NOT NULL DEFAULT 0, paid_at BIGINT NOT NULL DEFAULT 0, ended_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
+CREATE INDEX IF NOT EXISTS payments_waiting ON payments(created_at) WHERE state = 'waiting';
+CREATE UNIQUE INDEX IF NOT EXISTS payments_provider_ref ON payments(method, provider_ref) WHERE provider_ref != '';
+CREATE SEQUENCE IF NOT EXISTS payment_receipts;
+CREATE TABLE IF NOT EXISTS payment_events(provider TEXT NOT NULL, event_id TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (provider, event_id));
 `
 
 // active instance states hold capacity and are part of a machine's desired state.
