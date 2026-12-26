@@ -100,6 +100,7 @@ Date · Status: Fixed | Open
 | [0046](decisions/0046-agent-sandboxes.md) | Agent sandboxes: throw-away microVMs from labs, through an API of their own | Accepted |
 | [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
 | [0052](decisions/0052-real-billing.md) | Real billing: credits people buy, a stop at zero, sandboxes that hold their time, and storage | Accepted |
+| [0053](decisions/0053-sandbox-terminal.md) | A terminal into a sandbox: from the dashboard, or an address its code asks for | Accepted |
 
 ## Incidents
 

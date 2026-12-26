@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.2.0
+  version: 0.3.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
-    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), and 0049 for the
-    internet and the browser template (docs/decisions/0049-sandbox-internet.md);
+    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
+    internet and the browser template (docs/decisions/0049-sandbox-internet.md),
+    and 0053 for the terminal (docs/decisions/0053-sandbox-terminal.md);
     built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a
@@ -61,6 +62,11 @@ info:
     can take minutes; later sandboxes of it restore in about a second. A
     sandbox that has not started 20 minutes after it was made fails.
 
+    Terminal: a person can open a root shell in a running sandbox, to watch
+    what its code does or to help: on the dashboard's Sandboxes page, or at
+    an address the code asks for (POST /sandboxes/{id}/terminals) and hands
+    to a browser, which opens it as a WebSocket (GET /terminal).
+
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
 servers:
@@ -71,6 +77,7 @@ tags:
   - name: sandboxes
   - name: commands
   - name: files
+  - name: terminal
 paths:
   /templates:
     get:
@@ -374,6 +381,62 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/terminals:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [terminal]
+      operationId: createTerminal
+      summary: A single-use address for one terminal into it
+      description: |
+        A login shell as root (in /root; the sandbox's files are in /work).
+        The address carries a ticket that opens one WebSocket (GET /terminal),
+        once, within 60 seconds, from any page: hand it only to someone who
+        may type in the sandbox. Ending the terminal ends the shell, not the
+        sandbox, which still ends when its time is up. The body is optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TerminalRequest" }
+      responses:
+        "200":
+          description: The address to open
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Terminal" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+  /terminal:
+    get:
+      tags: [terminal]
+      operationId: openTerminal
+      summary: The terminal WebSocket
+      description: |
+        A WebSocket upgrade, authorized by the ticket alone, so a browser can
+        open it without the key. Every message is binary: one type byte, then
+        the payload. These are the dashboard's VPS terminal's frames:
+        - 0 data: UTF-8 bytes typed (to the sandbox) or printed (from it)
+        - 1 resize: to the sandbox, JSON {"cols": N, "rows": N}
+        - 3 exit: from the sandbox, JSON {"code": N}, the shell's exit code;
+          when the sandbox ended, code is -1 and reason says why. Then the
+          socket closes.
+        The server pings every 25 seconds.
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "101": { description: Switching to the WebSocket protocol }
+        "403": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     sandboxKey:
@@ -525,3 +588,15 @@ components:
         size: { type: integer }
         mode: { type: string, description: "Octal, for example 644." }
         modified_at: { type: string, format: date-time }
+    TerminalRequest:
+      type: object
+      description: Give both, or neither; with only one the terminal is 80 by 24.
+      properties:
+        cols: { type: integer, default: 80, description: "Its first width, 10 to 1000; others are brought into that range." }
+        rows: { type: integer, default: 24, description: "Its first height, 2 to 500; others are brought into that range." }
+    Terminal:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url: { type: string, description: "wss:// address of GET /terminal, with the ticket" }
+        expires_at: { type: string, format: date-time }

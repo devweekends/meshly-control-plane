@@ -922,12 +922,14 @@ RETURNING session_id, machine, term_cols, term_rows, origins`, now, hash, now).S
 	}
 	defer ws.Close()
 	s.labTouch(l.id)
-	s.bridgeLabTerminal(ws, st, l.id)
+	s.bridgeLabTerminal(ws, st, l.id, nil)
 }
 
 // bridgeLabTerminal carries terminal frames between a browser and a lab's
 // pty, as handleVPSTerminal does for a VPS, and records typing as activity.
-func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id string) {
+// When the pty's stream ends without the shell's exit, lost (if not nil) may
+// say why, and the browser gets that as the exit's reason.
+func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id string, lost func() string) {
 	done := make(chan struct{})
 	var once sync.Once
 	end := func() { once.Do(func() { close(done) }) }
@@ -943,6 +945,12 @@ func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id stri
 		for {
 			typ, payload, err := tunnel.ReadFrame(st)
 			if err != nil {
+				if lost != nil {
+					if why := lost(); why != "" {
+						b, _ := json.Marshal(map[string]any{"code": -1, "reason": why})
+						send(proto.TermExit, b)
+					}
+				}
 				return
 			}
 			if send(typ, payload) != nil || typ == proto.TermExit {
@@ -1221,6 +1229,7 @@ FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AN
 		log.Printf("labs: leases: %v", err)
 	}
 	s.db.Exec(`DELETE FROM lab_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds())
+	s.db.Exec(`DELETE FROM sandbox_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds()) // sandboxterminal.go
 	s.db.Exec(`DELETE FROM lab_idempotency WHERE created_at < ?`, now-labIdemKeep.Milliseconds())
 	seen := map[string]bool{}
 	for _, m := range touched {

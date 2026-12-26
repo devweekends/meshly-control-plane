@@ -379,6 +379,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /sandbox/v1/sandboxes/{id}/files", s.handleSandboxPutFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files", s.handleSandboxGetFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files/list", s.handleSandboxListFiles)
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/terminals", s.handleSandboxTerminal) // decision 0053
+	mux.HandleFunc("GET /sandbox/v1/terminal", s.handleSandboxTerminalSocket)
 	mux.HandleFunc("GET /v1/routes", s.member(s.handleRoutes))
 	mux.HandleFunc("POST /v1/workloads", s.member(s.handleCreateWorkload))
 	mux.HandleFunc("GET /v1/workloads", s.member(s.handleListWorkloads))
