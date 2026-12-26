@@ -87,8 +87,10 @@ install -m 755 "$tmp" /usr/local/bin/meshly
 rm -f "$tmp"
 
 # Piped into sh, this script's input is the download, not the keyboard: the
-# questions meshly join asks (how much to share) need the terminal.
-if [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then
+# questions meshly join asks (how much to share) need the terminal. With none
+# (cloud-init, a script over ssh), opening it fails, and in dash that ends the
+# shell it fails in: so try it in a subshell.
+if [ -r /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
   exec /usr/local/bin/meshly join --server "$SERVER" "$@" < /dev/tty
 fi
 exec /usr/local/bin/meshly join --server "$SERVER" "$@"
