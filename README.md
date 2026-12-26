@@ -237,7 +237,7 @@ Tests (`go test ./...`) use the same Postgres, VictoriaMetrics and VictoriaLogs,
 
 Before any npm command in `web/`, run the worm guard: `bash scripts/ci-guard.sh` (in WSL or Linux: it needs a real `python3`, and refuses to run without one). This repository was hit twice by a worm that hid code in `.vscode/`, npm scripts and build configs ([incident](docs/incidents/2026-10-21-repository-malware.md)); the guard fails on those signs, and on lock-file packages from outside the npm registry or with new install scripts.
 
-CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `dev` and `main`: the worm guard, then the dashboard's install (without install scripts), type check and build, which warns if the committed `internal/cp/ui` is not the build of `web/`; and `gofmt`, `go vet`, `go test -race` with Postgres, VictoriaMetrics and VictoriaLogs, and builds of the control plane, agent and CLI for Linux, the desktop app for Windows and for Macs, and the agent for a Mac's ARM VM. It also builds the lab kernels (x86-64 and ARM), kept in CI's cache until their scripts change, and on pushes, once every job passes, the release bundle the live server installs ([automatic deploys](docs/operations.md#automatic-deploys)).
+CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `main`, `staging` and `production` ([0050](docs/decisions/0050-staging-and-production-branches.md)): the worm guard, `gofmt`, `go vet`, `go test -race` with Postgres, VictoriaMetrics and VictoriaLogs, and builds of the control plane, the gateway and the admin CLI. The agent, the dashboard and the SDK have their own CI in their repositories.
 
 ## Deploy
 
