@@ -515,9 +515,18 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	if _, ok := s.labMachineWithRoom(mem, key.org, arches, false, false); !ok {
+	where, ok := s.labMachineWithRoom(mem, key.org, arches, false, false)
+	if !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
+	}
+	if key.payer != "" { // on a community machine the key's payer pays: none left, no session (billing.go)
+		var machineOrg string
+		s.db.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
+		if machineOrg == "" && s.outOfCredits(key.payer) {
+			labFail(w, http.StatusPaymentRequired, "no_credits", "the account that pays for this key's lab sessions on community machines has no credits left")
+			return
+		}
 	}
 	limit, idle := 3600, 1200
 	if req.TimeLimit != nil {
@@ -1283,7 +1292,9 @@ type labRunner interface {
 // session holds a lease, role "lab", while it is ready and switched on, from
 // the moment its agent reports it ready, so the minutes its template takes to
 // make are free. The meter bills the lease per minute at the app rate for
-// the memory the session holds (a unit per 256 MB): the owner of the machine
+// the memory the session holds (a unit per 256 MB), or, for a sandbox, for
+// its memory or its CPUs, whichever is more (a unit per 256 MB or quarter
+// core, as an app; decision 0052): the owner of the machine
 // earns, and the key's payer pays, if it has one. On an organization's own
 // server the lease carries the organization, and nobody pays, as for apps.
 // It runs after every change of a session's state and on every meter round;
@@ -1302,7 +1313,7 @@ WHERE s.id = l.instance_id AND l.role = 'lab' AND l.end_at = 0
 	if machine != "" {
 		cond, args = " AND s.machine_id = ?", []any{machine}
 	}
-	rows, err := q.Query(`SELECT s.id, s.machine_id, s.payer_id, m.owner_id, COALESCE(m.org_id, ''), s.mem_mb
+	rows, err := q.Query(`SELECT s.id, s.machine_id, s.payer_id, m.owner_id, COALESCE(m.org_id, ''), s.mem_mb, s.cpu_milli
 FROM lab_sessions s JOIN machines m ON m.id = s.machine_id
 WHERE s.state = 'ready' AND s.power = 'on'`+cond+`
   AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.instance_id = s.id AND l.end_at = 0)`, args...)
@@ -1311,17 +1322,17 @@ WHERE s.state = 'ready' AND s.power = 'on'`+cond+`
 	}
 	type open struct {
 		id, machine, payer, owner, org string
-		mem                            int
+		mem, cpu                       int
 	}
 	var opens []open
 	for rows.Next() {
 		var o open
-		rows.Scan(&o.id, &o.machine, &o.payer, &o.owner, &o.org, &o.mem)
+		rows.Scan(&o.id, &o.machine, &o.payer, &o.owner, &o.org, &o.mem, &o.cpu)
 		opens = append(opens, o)
 	}
 	rows.Close()
 	for _, o := range opens {
-		units := max(1, (o.mem+unitMem-1)/unitMem)
+		units := max(1, (o.mem+unitMem-1)/unitMem, (o.cpu+unitCPU-1)/unitCPU) // cpu is 0 for a lab's session
 		// leases_lab_open: a second open lease for a session (two rounds at
 		// once) is not made.
 		if _, err := q.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)

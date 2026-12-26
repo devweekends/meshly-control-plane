@@ -82,7 +82,7 @@ Found since:
 | The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore |
 | `main` on GitHub has no branch protection (checked 2026-11-08), so one compromised account can rewrite it again ([incident](incidents/2026-10-21-repository-malware.md)) | Require pull requests and disable force-pushes |
 | The main server's SSH rule was seen open to any address on 2026-11-06 (not re-checked since) | Restrict it to known addresses |
-| Nothing happens when a community balance reaches zero: apps keep running and it goes below zero. The dashboard warns from 2 hours left ([0030](decisions/0030-plain-words-and-prices.md)) | Decide what happens at zero (stop, pause, or a grace period) and say it in the warning |
+| ~~Nothing happens when a community balance reaches zero~~ **Built 2026-12-26** ([0052](decisions/0052-real-billing.md)): at zero new things are refused and sandboxes end; an hour later apps pause and VPSs power off; credits bring them back by themselves. People buy credits by bank transfer or Raast, confirmed by an admin | Card and wallet payments (Safepay; Creem or Polar abroad), limits that grow with money paid, deleting after 30 days at zero |
 
 Also worth doing: run containers with a read-only root and a small temporary disk, so someone who breaks into an app can't rewrite its code. Railpack images write to `/root/.npm` and mise's state, so those need temporary space.
 

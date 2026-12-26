@@ -59,8 +59,9 @@ func (s *Server) meterLoop() {
 }
 
 // meterOnce closes the leases of copies that stopped, then bills every lease
-// up to now (or up to its end). Billing moves billed_until forward in the same
-// transaction as the ledger rows, so no minute is billed twice.
+// up to now (or up to its end). Each lease's bill is a transaction of its own
+// (billLease), so one that fails can't hold up the others' (it is billed in a
+// later round), and no minute is billed twice.
 func (s *Server) meterOnce(now int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -85,15 +86,9 @@ WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
 	if err != nil {
 		return err
 	}
-	type bill struct {
-		id, consumer, provider, role, app string
-		units                             int64
-		start, from, to                   int64
-		inOrg                             bool
-	}
-	var bills []bill
+	var bills []leaseBill
 	for rows.Next() {
-		var b bill
+		var b leaseBill
 		var end int64
 		var kind string
 		rows.Scan(&b.id, &b.consumer, &b.provider, &b.units, &b.role, &b.from, &end, &b.app, &b.inOrg, &b.start, &kind)
@@ -107,23 +102,63 @@ WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)
 		bills = append(bills, b)
 	}
 	rows.Close()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	var failed []string
 	for _, b := range bills {
-		// What the lease owes from its start to `to`, less what it owed at the
-		// last bill: each bill rounds down, but the roundings don't add up, so a
-		// lease's bills always sum to its whole time (3 run-minutes, 3 credits).
-		owed := func(t int64) int64 { return b.units * rateMC(b.role) * (t - b.start) / 60_000 }
-		mc := owed(b.to) - owed(b.from)
-		if mc > 0 && !b.inOrg {
-			if b.consumer != "" {
-				tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, at) VALUES(?,?,?,?,?)`,
-					b.consumer, b.id, -mc, "ran "+b.app+" ("+b.role+")", now)
-			}
-			if b.provider != "" {
-				tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, at) VALUES(?,?,?,?,?)`,
-					b.provider, b.id, mc, "hosted "+b.app+" ("+b.role+")", now)
+		if err := s.billLease(b, now); err != nil {
+			failed = append(failed, b.id+": "+err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d lease(s) not billed this round: %s", len(failed), strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// leaseBill is what one lease owes since its last bill.
+type leaseBill struct {
+	id, consumer, provider, role, app string
+	units                             int64
+	start, from, to                   int64
+	inOrg                             bool
+}
+
+// billLease writes one lease's bill: the consumer's usage row and the
+// provider's earning row, and billed_until moved from exactly where the
+// round read it, all in one transaction. A bill another round already wrote
+// (billed_until moved meanwhile) is not written again.
+func (s *Server) billLease(b leaseBill, now int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE leases SET billed_until = ? WHERE id = ? AND billed_until = ?`, b.to, b.id, b.from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	// What the lease owes from its start to `to`, less what it owed at the
+	// last bill: each bill rounds down, but the roundings don't add up, so a
+	// lease's bills always sum to its whole time (3 run-minutes, 3 credits).
+	owed := func(t int64) int64 { return b.units * rateMC(b.role) * (t - b.start) / 60_000 }
+	if mc := owed(b.to) - owed(b.from); mc > 0 && !b.inOrg {
+		if b.consumer != "" {
+			if _, err := tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, kind, at) VALUES(?,?,?,?,'usage',?)`,
+				b.consumer, b.id, -mc, "ran "+b.app+" ("+b.role+")", now); err != nil {
+				return err
 			}
 		}
-		tx.Exec(`UPDATE leases SET billed_until = ? WHERE id = ?`, b.to, b.id)
+		if b.provider != "" {
+			if _, err := tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, kind, at) VALUES(?,?,?,?,'earning',?)`,
+				b.provider, b.id, mc, "hosted "+b.app+" ("+b.role+")", now); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }
@@ -170,11 +205,12 @@ type ledgerEntry struct {
 	At     int64   `json:"at"`
 	Delta  float64 `json:"delta"`
 	Reason string  `json:"reason"`
+	Kind   string  `json:"kind"` // usage, earning, storage, welcome, purchase, refund, grant, other
 }
 
 // handleCredits: the person's balance and their last ledger rows.
 func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request, u account) {
-	rows, err := s.db.Query(`SELECT at, delta_mc, reason FROM credit_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 200`, u.ID)
+	rows, err := s.db.Query(`SELECT at, delta_mc, reason, kind FROM credit_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 200`, u.ID)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -184,13 +220,14 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request, u account
 	for rows.Next() {
 		var e ledgerEntry
 		var mc int64
-		rows.Scan(&e.At, &mc, &e.Reason)
+		rows.Scan(&e.At, &mc, &e.Reason, &e.Kind)
 		e.Delta = float64(mc) / 1000
 		out = append(out, e)
 	}
 	writeJSON(w, 200, map[string]any{"credits": s.creditsOf(u.ID), "ledger": out,
 		"rates": map[string]any{"unit": map[string]int{"cpu_milli": unitCPU, "mem_mb": unitMem},
-			"per_unit_minute": float64(ratePrimaryMC) / 1000, "standby_per_unit_minute": float64(rateStandbyMC) / 1000}})
+			"per_unit_minute": float64(ratePrimaryMC) / 1000, "standby_per_unit_minute": float64(rateStandbyMC) / 1000,
+			"disk_gb_hour": s.cfg.Billing.DiskRate, "snapshot_gb_hour": s.cfg.Billing.SnapshotRate, "public_ip_hour": s.cfg.Billing.IPRate}})
 }
 
 type leaseView struct {

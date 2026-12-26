@@ -572,6 +572,30 @@ sudo systemd-run --unit=podman-install -p MemoryMax=650M -p MemorySwapMax=2G -p 
 
 Join with `meshly join`, then add `-reserve-mem 200` to the agent's service: the default 512 MB reserve leaves nothing for apps on 1 GB. Oracle's agent (about 200 MB) and PCP (about 100 MB) are disabled on `meshly-amd-2` to make room; `meshly-amd-1` still runs them.
 
+## Billing and payments
+
+Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-billing.md)). Set these in `/etc/meshly/meshly.env` and restart the control plane:
+
+| Setting | What it does | Default |
+|---|---|---|
+| `BILLING_PACKS` | What people can buy: `PKR 1000=40000, PKR 5000=220000` (a price, and the credits it buys) | empty: nobody can buy |
+| `BILLING_BANK` | The account for bank transfers, Raast and wallets, as people should see it, lines between `\|`: `Meezan Bank\|Title: Meshly\|IBAN: PK00 MEZN 0000 0000 0000 0000\|Raast ID: 0300 0000000` | empty: no bank transfers |
+| `BILLING_SELLER` | Who sells, on receipts | Meshly |
+| `BILLING_GRACE` | How long a person may stay at zero before apps pause and VPSs power off; sandboxes end at once | `1h` |
+| `BILLING_DISK_RATE` | Credits an hour per GB of a VPS's disk, on or off | `1` |
+| `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.5` |
+| `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `60` |
+
+**Pick the pack price and the address rate together.** A credit is worth what a pack sells it for. At `PKR 1000=40000`, an app unit (60 credits an hour) costs about PKR 1.50 an hour, a 2-CPU, 4 GB sandbox about half of what E2B charges, and an address at 60 credits an hour about what AWS charges for one ($3.65 a month). Sell credits cheaper and raise `BILLING_IP_RATE` with them, or the addresses cost more than they bring in.
+
+**Confirming a payment.** Someone picks a pack and pays by transfer with its `MSH-…` reference; when they press **I've sent it**, every platform admin gets an email. Find the money in the bank account, then open **Admin, Payments** and press **Confirm** on the payment with that reference. They get the credits and an emailed receipt (`R-000001` onwards), and anything stopped for want of credits starts again within a minute. Money that came after the payment expired (14 days) or was cancelled can still be confirmed. **Refund** takes the credits back with a note they see; send the money back yourself.
+
+**Giving credits.** **Admin, People, Credits** gives a person credits or takes some back (a negative number), with a reason they see.
+
+**What to watch.** The control plane logs `billing:` lines when someone runs out, when things stop and start again, and `billing: …kept balance was … mended from the ledger` if the balance table and the ledger ever disagree (nothing stops that round). `meter: N lease(s) not billed this round` means some leases' bills failed; they are billed in a later round.
+
+**Test it by hand** on a dev stack: set `BILLING_PACKS` and `BILLING_BANK`, sign up a second account, buy a pack, confirm it as the admin, then take its credits back (**Credits**, a negative number) while it runs an app: the bar says credits are out, an hour later (or `BILLING_GRACE=2m`) the app shows **paused**, and giving credits back starts it again.
+
 ## What must survive
 
 | On the main server | If lost |

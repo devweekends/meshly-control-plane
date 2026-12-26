@@ -122,7 +122,9 @@ type Config struct {
 	// Copies is where VPS copies are kept (vpscopies.go): a folder or an S3
 	// bucket; no URL = no copies. CopyEvery is how often a machine sends what
 	// changed; 0 = a minute.
-	Copies    objstore.Config
+	Copies objstore.Config
+	// Billing is how people pay and what happens at zero (billing.go, decision 0052).
+	Billing   BillingConfig
 	CopyEvery time.Duration
 }
 
@@ -135,7 +137,13 @@ type Server struct {
 	registry http.Handler
 	waits    *notifier
 	assign   chan struct{}
-	vault    *vault // nil without SECRETS_KEY
+	// billingKick runs the stop at zero now (billing.go): after a purchase or a gift.
+	billingKick chan struct{}
+	// packs are what people can buy; providers, the card and wallet checkouts set
+	// up (payments.go). None is built in yet.
+	packs     []pack
+	providers map[string]paymentProvider
+	vault     *vault // nil without SECRETS_KEY
 	// egressTransport calls the APIs behind /egress (public addresses only).
 	egressTransport http.RoundTripper
 	egressLimit     *egressLimiter
@@ -217,6 +225,10 @@ func New(cfg Config) (*Server, error) {
 	if err := checkDomainsConfig(&cfg); err != nil {
 		return nil, err
 	}
+	packs, err := parsePacks(cfg.Billing.Packs)
+	if err != nil {
+		return nil, fmt.Errorf("BILLING_PACKS: %w", err)
+	}
 	if cfg.CopyEvery <= 0 {
 		cfg.CopyEvery = time.Minute
 	}
@@ -276,7 +288,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	resolver := newResolver(cfg.DomainsResolver)
 	rc := newRegistryClient(cfg.PrivateRegistries)
-	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), stopping: make(chan struct{}), vault: vault,
+	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get,
 		imageLimit: &egressLimiter{rate: imageLookRate, burst: imageLookBurst, buckets: map[string]*bucket{}},
@@ -1060,6 +1072,25 @@ func (s *Server) handleDeleteWorkload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"removed": name})
 }
 
+// stopCopies stops every copy of a workload that holds capacity, in tx, and
+// bumps the version of each machine they ran on; it returns those machines,
+// to wake once tx commits.
+func stopCopies(tx *sql.Tx, workloadID string, now int64) []string {
+	machines := []string{}
+	rows, _ := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND state IN `+active, workloadID)
+	for rows.Next() {
+		var m string
+		rows.Scan(&m)
+		machines = append(machines, m)
+	}
+	rows.Close()
+	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, workloadID)
+	for _, m := range machines {
+		bumpVersion(tx, m)
+	}
+	return machines
+}
+
 // stopWorkload stops every instance of the workload. "removed" also frees its
 // name (the row stays for history); "expired" (an organization's lease ran
 // out) keeps the app listed until its consumer removes it.
@@ -1073,16 +1104,8 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 	if err := tx.QueryRow(`SELECT id FROM workloads WHERE name = ?`, name).Scan(&id); err != nil {
 		return 404, errors.New("no such workload")
 	}
-	machines := []string{}
-	rows, _ := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND state IN `+active, id)
-	for rows.Next() {
-		var m string
-		rows.Scan(&m)
-		machines = append(machines, m)
-	}
-	rows.Close()
 	now := nowMS()
-	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, id)
+	machines := stopCopies(tx, id, now)
 	var hosts []string // its custom domains, which go with it
 	if final == "removed" {
 		tx.Exec(`UPDATE workloads SET state = 'removed', name = name || '~' || ? WHERE id = ?`, strconv.FormatInt(now, 10), id)
@@ -1092,9 +1115,6 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 		}
 	} else {
 		tx.Exec(`UPDATE workloads SET state = ? WHERE id = ?`, final, id)
-	}
-	for _, m := range machines {
-		bumpVersion(tx, m)
 	}
 	if err := tx.Commit(); err != nil {
 		return 500, err

@@ -1009,6 +1009,9 @@ func (s *Server) handleCreateVPS(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 400, err.Error())
 		return
 	}
+	if u.OrgID == "" && s.refuseRunway(w, u.ID, int64(units)*ratePrimaryMC, "this VPS can't start") {
+		return // in the community cloud its creator pays (billing.go)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -1069,6 +1072,9 @@ func (s *Server) handleVPSPower(w http.ResponseWriter, r *http.Request, u accoun
 	switch v.state {
 	case vpsDeleting, vpsLost:
 		fail(w, 409, "this VPS is "+v.state)
+		return
+	}
+	if req.Action == "start" && v.orgID == "" && s.refuseRunway(w, v.createdBy, int64(v.units)*ratePrimaryMC, "this VPS can't start") {
 		return
 	}
 	var q, what string

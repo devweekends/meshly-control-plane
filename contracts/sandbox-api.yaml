@@ -22,8 +22,12 @@ info:
     agent has the sandbox calls. A person in an organization runs on its own
     trusted servers first (free), then on community ones; never on another
     organization's. On a community machine a sandbox costs 1 credit a minute
-    per 256 MB of its memory, from the report that it runs until it ends, as
-    labs do; with no credits left, creating one answers 402.
+    per 256 MB of its memory or quarter core of its CPUs, whichever is more,
+    from the report that it runs until it ends. Creating one holds credits
+    for its whole time limit, on top of the time left on the caller's other
+    sandboxes, so it needs that much to start (402 otherwise); so does giving
+    one more time. If the credits still run out, running ones end
+    (end_reason no_credits).
 
     Inside: Linux with the template's tools, commands run as root in /work
     unless told otherwise, /tmp is a tmpfs of half its memory (at least 64 MB).
@@ -119,7 +123,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "402":
-          description: "no_credits: the person has no credits for a community machine."
+          description: "no_credits: the person's credits don't cover this sandbox's time limit on a community machine, with the time left on their other sandboxes set aside. The body says balance, needed and add_credits_url."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -404,6 +408,9 @@ components:
           type: string
           enum: [invalid_request, unauthorized, not_found, not_ready, conflict, gone, too_large, no_credits, rate_limited, no_capacity, unavailable, failed, not_implemented, internal]
         field: { type: string }
+        balance: { type: number, description: "no_credits: the person's credits now" }
+        needed: { type: number, description: "no_credits: what this would have needed" }
+        add_credits_url: { type: string, description: "no_credits: where a person adds credits" }
     Template:
       type: object
       required: [name, description, image, memory_mb, cpus]
@@ -459,7 +466,7 @@ components:
             step: { type: string, enum: [queued, place, image, boot, setup] }
             percent: { type: integer }
             detail: { type: string }
-        end_reason: { type: string, enum: [deleted, timeout] }
+        end_reason: { type: string, enum: [deleted, timeout, no_credits], description: "no_credits: its account ran out of credits (decision 0052)." }
         memory_mb: { type: integer }
         cpus: { type: number }
         timeout_seconds: { type: integer }

@@ -28,11 +28,13 @@ package cp
 //     is ready, its agent sets its clock and gives it fresh randomness
 //     (labguest's init).
 //   - The person whose key made it pays for it on community machines, as for
-//     an app (a unit per 256 MB a minute), from the moment it is ready; on
-//     their organization's own trusted servers, nobody pays.
+//     an app (a unit a minute per 256 MB or quarter core, whichever is more;
+//     decision 0052), from the moment it is ready; on their organization's
+//     own trusted servers, nobody pays.
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -329,7 +331,7 @@ type sandboxView struct {
 	Image          string            `json:"image"`
 	State          string            `json:"state"` // starting, running, ended or failed
 	Progress       *labProgress      `json:"progress,omitempty"`
-	EndReason      string            `json:"end_reason,omitempty"` // ended: deleted or timeout
+	EndReason      string            `json:"end_reason,omitempty"` // ended: deleted, timeout or no_credits
 	MemoryMB       int               `json:"memory_mb"`
 	CPUs           float64           `json:"cpus"`
 	TimeoutSeconds int               `json:"timeout_seconds"`
@@ -384,8 +386,11 @@ func (b sandboxRow) view() sandboxView {
 		v.State, v.ExpiresAt = "running", rfc3339(b.expires)
 	case "ended", "expired":
 		v.State, v.EndReason = "ended", "deleted"
-		if b.state == "expired" {
+		switch {
+		case b.state == "expired":
 			v.EndReason = "timeout"
+		case b.errMsg == noCreditsNote: // the stop at zero (billing.go)
+			v.EndReason = "no_credits"
 		}
 	default:
 		v.State = "failed"
@@ -637,13 +642,6 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", msg)
 		return
 	}
-	// On a community machine the caller pays, so they need credits left.
-	var machineOrg string
-	s.db.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
-	if machineOrg == "" && s.creditsOf(c.user).Balance <= 0 {
-		labFail(w, http.StatusPaymentRequired, "no_credits", "your account has no credits left: sandboxes on community machines cost a credit a minute per 256 MB")
-		return
-	}
 	meta := "{}"
 	if len(req.Metadata) > 0 {
 		b, _ := json.Marshal(req.Metadata)
@@ -652,11 +650,28 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	spec, _ := json.Marshal([]proto.LabMachineSpec{machine})
 	id := newSandboxID()
 	now := nowMS()
-	if _, err := s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, arches, state, progress,
+	tx, err := s.db.Begin()
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	// On a community machine the caller pays, and a sandbox holds credits for
+	// its whole time limit (decision 0052).
+	var machineOrg string
+	tx.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
+	if machineOrg == "" && !s.sandboxHold(w, tx, c.user, "", machine.MemMB, int(machine.CPUs*1000), secs, now) {
+		return
+	}
+	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
   idle_seconds, timeout_seconds, metadata, internet, kind, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,'sandbox',?,?,?)`,
-		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, arches,
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,'sandbox',?,?,?)`,
+		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
 		secs, secs, meta, internetJSON(plan.allow), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -667,6 +682,65 @@ ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 	s.kickAssigner()
 	b, _ := scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, id))
 	writeJSON(w, 201, b.view())
+}
+
+// sandboxCost is what a sandbox of mem MB and cpu millicores costs on a
+// community machine for secs seconds, in millicredits: a unit per 256 MB or
+// quarter core, whichever is more, as its lease will bill it.
+func sandboxCost(mem, cpu, secs int) int64 {
+	units := max(1, (mem+unitMem-1)/unitMem, (cpu+unitCPU-1)/unitCPU)
+	return int64(units) * rateMC("lab") * int64(secs) / 60
+}
+
+// sandboxHold checks, in tx, that user's credits cover a sandbox of mem MB and
+// cpu millicores for its whole time limit (secs) on top of what their other
+// sandboxes on community machines could still cost (decision 0052): so one
+// credit can't start twenty sandboxes that run an hour each. Their balance
+// row is locked first, so creates at the same moment go one at a time: of K
+// at once that the balance covers M of, exactly M start. skip is a sandbox
+// not to count among the others (one whose time is changing). It answers 402
+// and reports false when the credits fall short.
+func (s *Server) sandboxHold(w http.ResponseWriter, tx *sql.Tx, user, skip string, mem, cpu, secs int, now int64) bool {
+	var balance int64
+	if err := tx.QueryRow(`SELECT balance_mc FROM credit_balances WHERE user_id = ? FOR UPDATE`, user).Scan(&balance); err != nil && err != sql.ErrNoRows {
+		labFail(w, 500, "internal", err.Error())
+		return false
+	}
+	rows, err := tx.Query(`SELECT mem_mb, cpu_milli, state, timeout_seconds, expires_at FROM lab_sessions
+WHERE kind = 'sandbox' AND payer_id = ? AND id != ? AND state IN ('starting','ready')
+  AND (machine_id = '' OR machine_id IN (SELECT id FROM machines WHERE org_id IS NULL))`, user, skip)
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return false
+	}
+	var held int64
+	others := 0
+	for rows.Next() {
+		var m, c, timeout int
+		var state string
+		var expires int64
+		rows.Scan(&m, &c, &state, &timeout, &expires)
+		left := timeout // a starting sandbox's time starts once it is ready
+		if state == "ready" {
+			left = int(max(0, expires-now) / 1000)
+		}
+		held += sandboxCost(m, c, left)
+		others++
+	}
+	rows.Close()
+	need := sandboxCost(mem, cpu, secs)
+	if balance-held >= need {
+		return true
+	}
+	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s a minute), and your account has %s",
+		creditWords(need), roughly(time.Duration(secs)*time.Second), creditWords(need*60/int64(max(secs, 1))), creditWords(max(balance-held, 0)))
+	if others > 0 {
+		msg += fmt.Sprintf(" once the time left on your %d other sandbox(es) is set aside", others)
+	}
+	msg += ": add credits on the dashboard's Credits page, give it a shorter timeout_seconds, or end another sandbox"
+	writeJSON(w, http.StatusPaymentRequired, map[string]any{"code": "no_credits", "error": msg,
+		"balance": float64(balance) / 1000, "needed": float64(need) / 1000, "add_credits_url": s.dashboardURL() + "/credits"})
+	return false
 }
 
 // sandboxMachines counts the online machines that may run org's sandboxes;
@@ -779,14 +853,33 @@ func (s *Server) handleSandboxTimeout(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", fmt.Sprintf("timeout_seconds is %d to %d", sandboxMinSecs, sandboxMaxSecs), "timeout_seconds")
 		return
 	}
-	switch b.state {
-	case "starting":
-		s.db.Exec(`UPDATE lab_sessions SET timeout_seconds = ? WHERE id = ? AND state = 'starting'`, req.TimeoutSeconds, b.id)
-	case "ready":
-		s.db.Exec(`UPDATE lab_sessions SET timeout_seconds = ?, expires_at = ? WHERE id = ? AND state = 'ready'`,
-			req.TimeoutSeconds, nowMS()+int64(req.TimeoutSeconds)*1000, b.id)
-	default:
+	if b.state != "starting" && b.state != "ready" {
 		sandboxRunning(w, b)
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	// More time holds more credits, on a community machine (decision 0052).
+	now := nowMS()
+	var mem, cpu int
+	var pays bool
+	tx.QueryRow(`SELECT s.mem_mb, s.cpu_milli, CASE WHEN s.machine_id = '' THEN s.org_id IS NULL ELSE m.org_id IS NULL END
+FROM lab_sessions s LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = ?`, b.id).Scan(&mem, &cpu, &pays)
+	if pays && !s.sandboxHold(w, tx, b.owner, b.id, mem, cpu, req.TimeoutSeconds, now) {
+		return
+	}
+	if b.state == "starting" {
+		tx.Exec(`UPDATE lab_sessions SET timeout_seconds = ? WHERE id = ? AND state = 'starting'`, req.TimeoutSeconds, b.id)
+	} else {
+		tx.Exec(`UPDATE lab_sessions SET timeout_seconds = ?, expires_at = ? WHERE id = ? AND state = 'ready'`,
+			req.TimeoutSeconds, now+int64(req.TimeoutSeconds)*1000, b.id)
+	}
+	if err := tx.Commit(); err != nil {
+		labFail(w, 500, "internal", err.Error())
 		return
 	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))

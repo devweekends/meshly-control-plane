@@ -99,6 +99,7 @@ Date · Status: Fixed | Open
 | [0045](decisions/0045-vps-console-and-firewall.md) | A VPS console like a cloud's: one place for everything, a firewall, delete protection and moving an address | Accepted |
 | [0046](decisions/0046-agent-sandboxes.md) | Agent sandboxes: throw-away microVMs from labs, through an API of their own | Accepted |
 | [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
+| [0052](decisions/0052-real-billing.md) | Real billing: credits people buy, a stop at zero, sandboxes that hold their time, and storage | Accepted |
 
 ## Incidents
 
