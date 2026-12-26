@@ -96,6 +96,7 @@ Date · Status: Fixed | Open
 | [0042](decisions/0042-vps-link-allow-lists.md) | Who may open a VPS link: addresses the platform knows for sure | Accepted |
 | [0043](decisions/0043-reset-a-forgotten-password.md) | Reset a forgotten password, and limit password guessing | Accepted |
 | [0044](decisions/0044-vps-network-through-gateways.md) | A VPS's own place on the network: a private address, a fixed way out and a public address, through Meshly's gateways | Accepted |
+| [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
 
 ## Incidents
 
