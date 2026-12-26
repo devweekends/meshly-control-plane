@@ -207,6 +207,9 @@ const (
 	VPSCanSnapshot = "snapshot" // Spec.CopyNow and VPSCopy.Now (decision 0039)
 	VPSCanGrow     = "grow"     // a bigger Spec.DiskMB grows its disk while it runs (decision 0038)
 	VPSCanNet      = "net"      // Spec.Net: a WireGuard tunnel to a gateway (decision 0044)
+	// SyncResponse.VPSPrefetch: a VPS moving here is restored ahead of its
+	// move, while it runs on where it is (decision 0054).
+	VPSCanPrecopy = "precopy"
 )
 
 // Sample is one metrics reading. Instance "" is the whole device, "*" is all of
@@ -271,6 +274,9 @@ type SyncRequest struct {
 	Builds []BuildReport `json:"builds,omitempty"`
 	// VPS: how each VPS the control plane listed (in vps or vps_remove) is.
 	VPS []VPSReport `json:"vps,omitempty"`
+	// VPSPrefetch: how far this machine is with each VPS it restores ahead
+	// of its move here (SyncResponse.VPSPrefetch, decision 0054).
+	VPSPrefetch []VPSPrefetchReport `json:"vps_prefetch,omitempty"`
 	// Labs (lab machines only): how each lab session the control plane listed is.
 	Labs []LabReport `json:"labs,omitempty"`
 }
@@ -533,8 +539,14 @@ type VPSReport struct {
 	FailedUnits []string `json:"failed_units,omitempty"`
 	Note        string   `json:"note,omitempty"`
 	// Doing is what its machine is doing to it right now, for its page:
-	// DoingSystemd while systemd is installed (it is stopped meanwhile).
+	// DoingSystemd while systemd is installed (it is stopped meanwhile);
+	// DoingRestore and how far, while its disk is restored from its copy.
 	Doing string `json:"doing,omitempty"`
+	// FailingSince (Unix ms) is when its machine's tries to make or start
+	// it began to fail with nothing gained since (a restore that writes some
+	// of its disk gains): 0 while they don't. The control plane moves a VPS
+	// that fails long enough, when that loses nothing.
+	FailingSince int64 `json:"failing_since,omitempty"`
 	// Listening are the TCP ports programs in it listen on, while it runs
 	// (decision 0036): what its owner may give a link.
 	Listening []ListenPort `json:"listening,omitempty"`
@@ -551,6 +563,35 @@ type VPSReport struct {
 
 // DoingSystemd: its machine is installing systemd into its disk (decision 0035).
 const DoingSystemd = "installing systemd"
+
+// DoingRestore begins Doing while its machine restores its disk from its
+// newest copy; how far follows, as in "restoring its newest copy: 420 of
+// 940 MB (45%)".
+const DoingRestore = "restoring its newest copy"
+
+// VPSPrefetch is a VPS moving to this machine in a planned move that copies
+// first (decision 0054): while it runs on where it is, this machine restores
+// its newest copy into a folder of its own, packs only, and catches up with
+// the copies it sends meanwhile. The move stops it once this machine holds
+// the newest; then only what changed since is fetched.
+type VPSPrefetch struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Generation is its placement now, where it runs: the copies are read at it.
+	Generation int64  `json:"generation"`
+	CopyKey    string `json:"copy_key"`
+	DiskMB     int    `json:"disk_mb"`
+	CopySeq    int64  `json:"copy_seq"` // its newest copy
+}
+
+// VPSPrefetchReport is how far a machine is with a VPSPrefetch.
+type VPSPrefetchReport struct {
+	ID         string `json:"id"`
+	Generation int64  `json:"generation"`
+	Seq        int64  `json:"seq,omitempty"`   // the newest copy it holds in full
+	Doing      string `json:"doing,omitempty"` // how far it is with the next
+	Error      string `json:"error,omitempty"` // why its last try stopped
+}
 
 // The agent's tunnel (GET /agent/v1/tunnel, a WebSocket carrying yamux): the
 // control plane opens one stream per terminal or SSH session. A stream starts
@@ -718,6 +759,9 @@ type SyncResponse struct {
 	// good, disk included (each stays listed until it is reported removed).
 	VPS       []VPSSpec `json:"vps,omitempty"`
 	VPSRemove []string  `json:"vps_remove,omitempty"`
+	// VPSPrefetch are VPSs moving here, to restore ahead of their move
+	// (decision 0054). One no longer listed isn't fetched any more.
+	VPSPrefetch []VPSPrefetch `json:"vps_prefetch,omitempty"`
 	// Labs are the lab sessions this machine keeps (lab machines only). Like
 	// instances, a session no longer listed is stopped and thrown away.
 	Labs []LabSpec `json:"labs,omitempty"`

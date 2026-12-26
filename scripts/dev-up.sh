@@ -61,6 +61,13 @@ down)
   stop; echo stopped; exit 0 ;;
 reset)
   stop
+  # vps_dev B V: the device whose backend file is B serves VPS V's disk. It
+  # is named meshly-vps:V by agents before 2026-12-27, meshly-vps:V@<folder>
+  # after (the folder's hash: another agent's device for V isn't it).
+  vps_dev() {
+    case "$(cat "$1" 2>/dev/null)" in "meshly-vps:$2" | "meshly-vps:$2@"*) return 0 ;; esac
+    return 1
+  }
   # stop keeps the local machines' VPSs (their disks), as a restarted agent
   # does; reset deletes the data that knows about them, so they go too.
   for f in $W/agents/*/identity.json; do
@@ -72,7 +79,7 @@ reset)
       # A disk served through NBD whose agent is gone waits up to 10 minutes
       # for the next one, and so would its container's removal: let it go.
       for b in /sys/block/nbd*/backend; do
-        [ -n "$v" ] && [ "$(cat "$b" 2>/dev/null)" = "meshly-vps:$v" ] || continue
+        [ -n "$v" ] && vps_dev "$b" "$v" || continue
         n=${b#/sys/block/nbd}; n=${n%%/*}
         [ -x $W/agent ] && $W/agent -release-nbd "$n" >/dev/null 2>&1
       done
@@ -86,7 +93,7 @@ reset)
   for d in $W/agents/*/vps-store/*/; do
     v=$(basename "$d")
     for b in /sys/block/nbd*/backend; do
-      [ "$(cat "$b" 2>/dev/null)" = "meshly-vps:$v" ] || continue
+      vps_dev "$b" "$v" || continue
       n=${b#/sys/block/nbd}; n=${n%%/*}
       [ -x $W/agent ] && $W/agent -release-nbd "$n" >/dev/null 2>&1
     done

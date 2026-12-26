@@ -426,6 +426,14 @@ VPSs on the machine keep running through an agent restart (checked on the local 
 - **Disks are checked before they open.** `e2fsck` runs on a VPS's disk at its start when its filesystem recorded an error, and once for each disk an older agent made (no `checked` file in its folder in the store). A VPS running through the upgrade is checked at its next start, not before. Most checks take seconds. A disk e2fsck can't mend doesn't start: restore a copy.
 - **The VPS store gives its free room back** to the machine's disk, when the store is an XFS file (as on WSL): `fstrim` a minute after a disk is deleted, 15 minutes after the agent starts, then every day. Its log says `the VPS store gave … MB back`.
 
+**From the agent of 2026-12-27 on** ([0054](decisions/0054-vps-moves-after-the-move-test.md)). The control plane and the agents can be updated in either order.
+
+- **Planned moves copy first** to a machine whose agent lists `precopy` in `vps_can`. While it copies, that machine's VPS store holds a folder `<id>.pre` the size of the VPS's disk, counted against its room. Its log says `copy N is here ahead of its move`, and the VPS's page says how far it is. A folder whose move is off goes within 10 minutes (`…, fetched ahead of a move that is off, is deleted`). Moves to machines with older agents work as before.
+- **A restore keeps its progress** beside the disk it makes: `restore.json` and `restore-map.json` in the VPS's folder in the store. A restore that stops (a dropped link, a restart) goes on from them; they go once the disk is whole. To make one start from nothing, delete the two files.
+- **A VPS that can't start moves.** One that has failed for 10 minutes on an online machine, which saved nothing of it, is moved from its copy (at most 3 times in a row). Its activity says `couldn't start it`.
+- **The hub keeps less.** A write-log batch a newer copy holds is deleted 30 minutes later, not 6 hours, so the copies bucket (`VPS_COPIES`) shrinks for VPSs that write a lot. Packs keep their 6 hours.
+- **Disk devices have new names**, `meshly-vps:<id>@<8 hex digits>` in `/sys/block/nbdN/backend`. Disks attached by an older agent keep the old name, `meshly-vps:<id>`, until they are next attached; both are found.
+
 ## Set up from scratch
 
 The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to `~/cc-upload`, then run it with `sudo`. They are safe to run again.

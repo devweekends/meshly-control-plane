@@ -374,6 +374,19 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS daily_snapshots BOOLEAN NOT NULL DEFAUL
 -- once move_at has passed; until then programs inside are warned (metadata).
 -- 0: it starts at once (or has started).
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_at BIGINT NOT NULL DEFAULT 0;
+-- A planned move that copies first (decision 0054). move_precopy: its new
+-- machine (move_to) restores its newest copy ahead of the move while it runs
+-- on, and its machine drains it only after; move_ready_seq is the copy the
+-- new machine holds in full, move_doing how far it is with the next.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_precopy BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_ready_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_doing TEXT NOT NULL DEFAULT '';
+-- A VPS that keeps failing to start on its machine (O-5 in the VPS move test
+-- of 2026-12-25): failing_since, as its machine says, is when its tries began
+-- to fail with nothing gained since (0: they don't); fail_moves counts the
+-- moves that made since it last ran (at most failMovesMax).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS failing_since BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS fail_moves INTEGER NOT NULL DEFAULT 0;
 -- Who may open a shared port's link (decision 0042): comma-separated CIDR
 -- ranges; '' for anyone.
 ALTER TABLE vps_ports ADD COLUMN IF NOT EXISTS allow TEXT NOT NULL DEFAULT '';

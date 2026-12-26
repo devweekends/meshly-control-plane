@@ -152,8 +152,14 @@ func TestVPSLog(t *testing.T) {
 	a.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning, DiskMode: proto.DiskLog,
 		LagMS: 7000, BacklogBytes: 3 << 20, UploadBps: 1 << 20, Throttled: true}}})
 	v, _ = vpsOf(t, carol, "box")
-	if c := v.Copies; c.Mode != "log" || c.LagMS != 7000 || c.BacklogBytes != 3<<20 || !c.Throttled || c.LagBudget != 300 || c.LoggedAt == 0 {
+	if c := v.Copies; c.Mode != "log" || c.LagMS < 7000 || c.LagMS > 9000 || c.BacklogBytes != 3<<20 || !c.Throttled || c.LagBudget != 300 || c.LoggedAt == 0 {
 		t.Fatalf("the page's copies: %+v", c)
+	}
+	// While the hub is behind, the lag grows from the machine's report: the
+	// page adds the time since it (O-6 in the VPS move test of 2026-12-25).
+	s.db.Exec(`UPDATE vps SET seen_at = seen_at - 3000 WHERE id = ?`, id)
+	if v, _ = vpsOf(t, carol, "box"); v.Copies.LagMS < 10000 || v.Copies.LagMS > 12000 {
+		t.Fatalf("the lag 3 s after a report of 7 s: %d ms", v.Copies.LagMS)
 	}
 	if code := carol.do("PUT", "/api/v1/vps/box/settings", map[string]any{"lag_budget": 5000}, nil); code != 400 {
 		t.Fatalf("a lag budget of 5000 s: %d", code)

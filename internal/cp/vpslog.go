@@ -184,15 +184,25 @@ func (s *Server) handleVPSLogBatch(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
+// logBatchGrace is how long a batch is kept once a newer copy holds it. A
+// restore lists the batches after the copy it restores, and only the
+// machine restoring can send a newer copy, so none it needs is marked
+// unused while it runs; the grace only covers the moments between. It was
+// copyPackGrace (6 hours): the hub kept everything a VPS wrote in the last
+// six hours, 4 GB of batches for a VPS of 0.9 GB in the lab (O-3 in the VPS
+// move test of 2026-12-25). Packs keep the longer grace: a planned move's
+// target fetches them while the VPS runs on and sends newer copies
+// (decision 0054).
+const logBatchGrace = 30 * time.Minute
+
 // logCleanup marks unused the batches the newest copy of each VPS holds
-// (deleted after copyPackGrace, so a restore under way still finds them),
-// and deletes those of deleted VPSs at once, as their packs are: nothing can
-// restore those any more.
+// (deleted after logBatchGrace), and deletes those of deleted VPSs at once,
+// as their packs are: nothing can restore those any more.
 func (s *Server) logCleanup(now int64) {
 	s.db.Exec(`UPDATE vps_log SET unused_at = 1 WHERE vps_id IN (SELECT id FROM vps WHERE state = 'deleted') AND unused_at <> 1`)
 	s.db.Exec(`UPDATE vps_log l SET unused_at = ? FROM vps v WHERE l.vps_id = v.id AND l.unused_at = 0
   AND l.to_seq <= (SELECT COALESCE(MAX(p.log_seq), 0) FROM vps_photos p WHERE p.vps_id = v.id AND p.seq = v.copy_seq)`, now)
-	rows, err := s.db.Query(`SELECT id, key FROM vps_log WHERE unused_at > 0 AND unused_at < ?`, now-copyPackGrace.Milliseconds())
+	rows, err := s.db.Query(`SELECT id, key FROM vps_log WHERE unused_at > 0 AND unused_at < ?`, now-logBatchGrace.Milliseconds())
 	if err != nil {
 		return
 	}

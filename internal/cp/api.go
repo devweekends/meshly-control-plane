@@ -653,6 +653,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 	if drainedReported(req.VPS) {
 		defer s.kickAssigner() // a planned move can finish (vpsmove.go)
 	}
+	if len(req.VPSPrefetch) > 0 && applyPrefetch(tx, machineID, req.VPSPrefetch) {
+		defer s.kickAssigner() // a planned move can stop its VPS now (decision 0054)
+	}
 	if req.Leaving {
 		if err := markLost(tx, machineID, "lost", now); err != nil {
 			return err

@@ -29,10 +29,28 @@ import (
 // The owner can cancel until step 3 (DELETE move); a move not done within
 // plannedMoveMax is called off. A machine that goes offline meanwhile is
 // handled as any offline machine (moveVPS), which calls the planned move off.
+//
+// A move to a machine that can copies first (decision 0054, move_precopy):
+// before step 2, while the VPS runs on, its new machine restores its newest
+// copy ahead (SyncResponse.VPSPrefetch) and catches up with the copies it
+// sends meanwhile. Step 2 begins once that machine holds the newest copy (or
+// the one before, after precopyNear), or after precopyMax; then the new
+// machine fetches only what the last copy changed, and the VPS is down for
+// that, not for its whole disk.
 
-// plannedMoveMax: a planned move not finished this long after it was asked
-// is called off, and the VPS starts again where it was.
+// plannedMoveMax: a planned move not finished this long after its VPS began
+// to stop for it is called off, and the VPS starts again where it was.
 const plannedMoveMax = time.Hour
+
+// precopyNear: copying first, a new machine one copy behind the newest is
+// near enough after this long (a VPS that changes much sends copies about as
+// fast as a slow link catches up with them). precopyMax: the VPS stops for
+// its move after this long however far its new machine is, which then
+// restores the rest from where it got to.
+const (
+	precopyNear = time.Hour
+	precopyMax  = 6 * time.Hour
+)
 
 // moveOption is a machine a VPS can move to, for its page.
 type moveOption struct {
@@ -81,8 +99,10 @@ func (s *Server) planMove(v vpsRow, to, by string, at int64) (string, error) {
 	switch {
 	case moveTo != "":
 		return "", errors.New("it is moving already")
-	case state != vpsRunning && state != vpsStopped:
-		return "", errors.New("only a VPS that is running or stopped can move")
+	case state != vpsRunning && state != vpsStopped && state != vpsFailed:
+		// failed: its machine is online but can't start it; it sends what
+		// it saved from its disk (O-5 in the VPS move test of 2026-12-25).
+		return "", errors.New("only a VPS that is running, stopped or failed can move")
 	case copySeq == 0:
 		return "", errors.New("it has no copy yet: it can move once its first copy is saved")
 	}
@@ -108,31 +128,59 @@ func (s *Server) planMove(v vpsRow, to, by string, at int64) (string, error) {
 	if at <= now {
 		at = 0
 	}
-	if _, err := tx.Exec(`UPDATE vps SET move_to = ?, move_by = ?, move_asked_at = ?, move_at = ?, drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ?`,
-		target.ID, by, now, at, now, v.id); err != nil {
+	// Its new machine copies it first when its agent can (decision 0054).
+	// One that is failed is down already: it sends what it saved at once.
+	var precopy bool
+	tx.QueryRow(`SELECT (',' || vps_can || ',') LIKE '%,`+proto.VPSCanPrecopy+`,%' FROM machines WHERE id = ?`, target.ID).Scan(&precopy)
+	precopy = precopy && state != vpsFailed
+	if _, err := tx.Exec(`UPDATE vps SET move_to = ?, move_by = ?, move_asked_at = ?, move_at = ?, drained_seq = 0, drained_gen = 0,
+  move_precopy = ?, move_ready_seq = 0, move_doing = '', updated_at = ? WHERE id = ?`,
+		target.ID, by, now, at, precopy, now, v.id); err != nil {
 		return "", err
 	}
 	when := "it stops"
 	if at > 0 {
 		when = fmt.Sprintf("at %s it stops", time.UnixMilli(at).UTC().Format("15:04 UTC"))
 	}
-	vpsEvent(tx, v.id, fmt.Sprintf("move to %s asked by %s: %s on %s, sends everything it has saved, then starts on %s. Nothing is lost",
-		target.Name, by, when, v.machineName, target.Name), now)
+	switch {
+	case precopy && at > 0:
+		vpsEvent(tx, v.id, fmt.Sprintf("move to %s asked by %s: %s copies its disk meanwhile; %s on %s, sends what changed since, then starts on %s. Nothing is lost",
+			target.Name, by, target.Name, when, v.machineName, target.Name), now)
+	case precopy:
+		vpsEvent(tx, v.id, fmt.Sprintf("move to %s asked by %s: %s copies its disk first, while it runs on; then it stops on %s, sends what changed since, and starts on %s. Nothing is lost",
+			target.Name, by, target.Name, v.machineName, target.Name), now)
+	default:
+		vpsEvent(tx, v.id, fmt.Sprintf("move to %s asked by %s: %s on %s, sends everything it has saved, then starts on %s. Nothing is lost",
+			target.Name, by, when, v.machineName, target.Name), now)
+	}
 	if err := bumpVersion(tx, machine); err != nil {
 		return "", err
+	}
+	if precopy {
+		if err := bumpVersion(tx, target.ID); err != nil { // it fetches ahead from now
+			return "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	s.waits.wake(machine)
-	log.Printf("vps: %s moves from %s to %s, asked by %s", v.name, machine, target.ID, by)
+	if precopy {
+		s.waits.wake(target.ID)
+	}
+	log.Printf("vps: %s moves from %s to %s, asked by %s (copying first: %v)", v.name, machine, target.ID, by, precopy)
 	return target.Name, nil
 }
 
 // cancelMove calls a planned move off: the VPS starts again where it is.
 func cancelMove(tx *sql.Tx, id, why string, now int64) (bool, error) {
-	var machine string
-	if err := tx.QueryRow(`UPDATE vps SET move_to = '', move_by = '', drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ? AND move_to <> ''
+	var machine, to string
+	tx.QueryRow(`SELECT move_to FROM vps WHERE id = ?`, id).Scan(&to)
+	if to != "" {
+		bumpVersion(tx, to) // it stops fetching ahead (decision 0054)
+	}
+	if err := tx.QueryRow(`UPDATE vps SET move_to = '', move_by = '', drained_seq = 0, drained_gen = 0,
+  move_precopy = FALSE, move_ready_seq = 0, move_doing = '', updated_at = ? WHERE id = ? AND move_to <> ''
 RETURNING machine_id`, now, id).Scan(&machine); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -152,7 +200,9 @@ func (s *Server) startMoveNow(id, by string) error {
 	}
 	defer tx.Rollback()
 	var machine string
-	if err := tx.QueryRow(`UPDATE vps SET move_at = 0, move_asked_at = ?, updated_at = ? WHERE id = ? AND move_to <> '' AND move_at > 0
+	// It stops now however far its new machine is with copying it first
+	// (decision 0054): the warning was its time for that.
+	if err := tx.QueryRow(`UPDATE vps SET move_at = 0, move_asked_at = ?, move_precopy = FALSE, updated_at = ? WHERE id = ? AND move_to <> '' AND move_at > 0
 RETURNING machine_id`, nowMS(), nowMS(), id).Scan(&machine); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // started already, or called off
@@ -179,13 +229,23 @@ func (s *Server) finishMoves(now int64) {
 			log.Printf("vps: starting the planned move of %s: %v", id, err)
 		}
 	}
+	// Moves that copy first (decision 0054): the VPS stops once its new
+	// machine holds its newest copy, or near enough, or has had long enough.
+	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND move_precopy AND move_at = 0 AND (
+  (move_ready_seq > 0 AND move_ready_seq >= copy_seq)
+  OR (move_ready_seq > 0 AND move_ready_seq >= copy_seq - 1 AND move_asked_at < ?)
+  OR move_asked_at < ?)`, now-precopyNear.Milliseconds(), now-precopyMax.Milliseconds()) {
+		if err := s.startDrain(id, now); err != nil {
+			log.Printf("vps: stopping %s for its planned move: %v", id, err)
+		}
+	}
 	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND drained_seq > 0 AND drained_seq = copy_seq AND drained_gen = generation
   AND state = 'stopped'`) {
 		if err := s.finishMove(id, now); err != nil {
 			log.Printf("vps: finishing the move of %s: %v", id, err)
 		}
 	}
-	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND move_at = 0 AND move_asked_at < ?`, now-plannedMoveMax.Milliseconds()) {
+	for _, id := range s.ids(`SELECT id FROM vps WHERE move_to <> '' AND move_at = 0 AND NOT move_precopy AND move_asked_at < ?`, now-plannedMoveMax.Milliseconds()) {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return
@@ -251,12 +311,16 @@ ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation,
 	}
 	tx.Exec(`DELETE FROM vps_leftovers WHERE vps_id = ? AND machine_id = ?`, id, to.ID)
 	if _, err := tx.Exec(`UPDATE vps SET machine_id = ?, generation = generation + 1, state = 'creating', error = '', move_held = 0, adopting = ?,
-  move_to = '', move_by = '', drained_seq = 0, drained_gen = 0, updated_at = ? WHERE id = ?`, to.ID, to.holds, now, id); err != nil {
+  move_to = '', move_by = '', drained_seq = 0, drained_gen = 0, move_precopy = FALSE, move_ready_seq = 0, move_doing = '',
+  updated_at = ? WHERE id = ?`, to.ID, to.holds, now, id); err != nil {
 		return err
 	}
 	tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, id)
 	vpsEvent(tx, id, fmt.Sprintf("moved by %s: it stopped on %s and sent everything it had saved, so nothing is lost. It starts on %s from that copy",
 		moveBy, name, to.Name), now)
+	if to.ID != moveTo {
+		log.Printf("vps: %s goes to %s, not %s (no room there any more): what %s fetched ahead is of no use", id, to.ID, moveTo, moveTo)
+	}
 	if err := bumpVersion(tx, machine); err != nil {
 		return err
 	}
@@ -269,6 +333,106 @@ ON CONFLICT (vps_id, machine_id) DO UPDATE SET generation = EXCLUDED.generation,
 	log.Printf("vps: %s moved from %s to %s (planned)", id, machine, to.ID)
 	s.waits.wake(to.ID)
 	return nil
+}
+
+// startDrain ends a planned move's copying first (decision 0054): its
+// machine stops the VPS now and sends what changed since.
+func (s *Server) startDrain(id string, now int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var machine, moveTo string
+	var ready, copySeq, asked int64
+	if err := tx.QueryRow(`SELECT machine_id, move_to, move_ready_seq, copy_seq, move_asked_at FROM vps
+WHERE id = ? AND move_to <> '' AND move_precopy FOR UPDATE`, id).Scan(&machine, &moveTo, &ready, &copySeq, &asked); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // started already, or called off
+		}
+		return err
+	}
+	var to string
+	tx.QueryRow(`SELECT name FROM machines WHERE id = ?`, moveTo).Scan(&to)
+	why := fmt.Sprintf("%s holds its disk as it was at copy %d: it stops now, sends what changed since, and starts on %s", to, ready, to)
+	if ready == 0 || ready < copySeq-1 {
+		why = fmt.Sprintf("copying its disk to %s first took %s: it stops now, and %s fetches the rest after", to,
+			(time.Duration(now-asked) * time.Millisecond).Round(time.Minute), to)
+	}
+	// plannedMoveMax counts from now: the VPS is down from here.
+	if _, err := tx.Exec(`UPDATE vps SET move_precopy = FALSE, move_asked_at = ?, updated_at = ? WHERE id = ?`, now, now, id); err != nil {
+		return err
+	}
+	vpsEvent(tx, id, why, now)
+	if err := bumpVersion(tx, machine); err != nil {
+		return err
+	}
+	if err := bumpVersion(tx, moveTo); err != nil { // it fetches no more ahead
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.waits.wake(machine)
+	s.waits.wake(moveTo)
+	log.Printf("vps: %s stops for its move to %s (%s holds copy %d of %d)", id, moveTo, moveTo, ready, copySeq)
+	return nil
+}
+
+// prefetchFor lists the VPSs moving to machine that it fetches ahead of
+// their moves (decision 0054).
+func (s *Server) prefetchFor(machine string) []proto.VPSPrefetch {
+	if s.copies == nil {
+		return nil
+	}
+	rows, err := s.db.Query(`SELECT id, name, generation, copy_key, disk_mb, copy_seq FROM vps
+WHERE move_to = ? AND move_precopy AND copy_seq > 0 AND state IN ('running','stopped') ORDER BY created_at`, machine)
+	if err != nil {
+		return nil
+	}
+	type row struct {
+		p   proto.VPSPrefetch
+		key string
+	}
+	var rs []row
+	for rows.Next() {
+		var r row
+		if rows.Scan(&r.p.ID, &r.p.Name, &r.p.Generation, &r.key, &r.p.DiskMB, &r.p.CopySeq) == nil {
+			rs = append(rs, r)
+		}
+	}
+	rows.Close()
+	var out []proto.VPSPrefetch
+	for _, r := range rs {
+		if r.p.CopyKey = s.copyKeyOf(r.p.ID, r.key); r.p.CopyKey != "" {
+			out = append(out, r.p)
+		}
+	}
+	return out
+}
+
+// applyPrefetch keeps what a machine says about the VPSs it fetches ahead of
+// their moves there. It says whether one holds its VPS's newest copy now
+// (the scheduler then stops that VPS for its move at once).
+func applyPrefetch(tx *sql.Tx, machine string, reps []proto.VPSPrefetchReport) bool {
+	ready := false
+	for _, r := range reps {
+		doing := r.Doing
+		if r.Error != "" {
+			doing = "its last try stopped: " + r.Error
+		}
+		if len(doing) > 300 {
+			doing = doing[:300]
+		}
+		seq := max(r.Seq, 0)
+		var copySeq int64
+		if tx.QueryRow(`UPDATE vps SET move_ready_seq = ?, move_doing = ? WHERE id = ? AND move_to = ? AND move_precopy AND generation = ?
+  AND (move_ready_seq <> ? OR move_doing <> ?) RETURNING copy_seq`, seq, doing, r.ID, machine, r.Generation, seq, doing).Scan(&copySeq) == nil &&
+			seq > 0 && seq >= copySeq {
+			ready = true
+		}
+	}
+	return ready
 }
 
 // drainedReported says whether any report says a VPS is drained (the
