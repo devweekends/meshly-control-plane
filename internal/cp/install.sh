@@ -58,8 +58,9 @@ fi
 [ "$(id -u)" = 0 ] || die "run it as root: curl -fsSL $SERVER/install.sh | sudo sh"
 [ "$(uname -s)" = Linux ] || die "this installs the agent on Linux and on Macs. On Windows, download Meshly from $SERVER."
 case "$(uname -m)" in
-  x86_64 | amd64) ;;
-  *) die "this computer is $(uname -m): the agent runs on x86-64 (amd64) only for now" ;;
+  x86_64 | amd64) ARCH=amd64 ;;
+  aarch64 | arm64) ARCH=arm64 ;;
+  *) die "this computer is $(uname -m): the agent runs on 64-bit x86 (x86_64) and ARM (aarch64) only" ;;
 esac
 command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] ||
   die "this computer has no systemd running: the agent runs as a systemd service"
@@ -82,13 +83,15 @@ fi
 
 say "installing the meshly command…"
 tmp=$(mktemp)
-curl -fsSL "$SERVER/download/meshly-linux-amd64" -o "$tmp" || die "could not download meshly from $SERVER"
+curl -fsSL "$SERVER/download/meshly-linux-$ARCH" -o "$tmp" || die "could not download meshly from $SERVER"
 install -m 755 "$tmp" /usr/local/bin/meshly
 rm -f "$tmp"
 
 # Piped into sh, this script's input is the download, not the keyboard: the
-# questions meshly join asks (how much to share) need the terminal.
-if [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then
+# questions meshly join asks (how much to share) need the terminal. With none
+# (cloud-init, a script over ssh), opening it fails, and in dash that ends the
+# shell it fails in: so try it in a subshell.
+if [ -r /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
   exec /usr/local/bin/meshly join --server "$SERVER" "$@" < /dev/tty
 fi
 exec /usr/local/bin/meshly join --server "$SERVER" "$@"

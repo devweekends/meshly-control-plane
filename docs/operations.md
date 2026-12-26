@@ -544,6 +544,10 @@ Join with `meshly join`, then add `-reserve-mem 200` to the agent's service: the
 
 See the README's "Run it locally". `scripts/dev-up.sh` must only ever remove the local machines' containers ([incident](incidents/2026-11-01-dev-script-removed-real-containers.md)). Never commit `dist/`.
 
+## Before ARM Linux servers join
+
+`install.sh` downloads `meshly-linux-arm64` on an ARM server, so release a bundle that holds it (`ccloud-linux-arm64`, from meshly-agent's `scripts/package-provider.sh`) before, or together with, the control plane that serves this `install.sh`. Then `curl -sI https://meshlycloud.com/download/meshly-linux-arm64 | head -1` should show 200. Until it does, an ARM server's install stops at that download with a 404; x86-64 servers are not affected.
+
 ## Renaming the CLI's files
 
 The CLI is `meshly` since 2026-11-23 ([0033](decisions/0033-the-cli-is-called-meshly.md)). Its release files are still called `ccloud-linux-amd64` and so on, because the `meshly-deploy` installed on the main server (`/opt/meshly/bin/meshly-deploy`) refuses a bundle with any other name. The control plane hands each file out under both names, so `meshly-linux-amd64` already works. To finish the rename:
