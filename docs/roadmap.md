@@ -52,6 +52,8 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 **The meshly command signs in in the browser, and Linux joins with one line: built 2026-11-23** ([0034](decisions/0034-sign-in-a-terminal-in-the-browser.md)). Next: serve the CLI and the installer from `get.meshlycloud.com` (Cloudflare R2), with versions, checksums and `meshly update`; Homebrew, Scoop and an apt repository after.
 
+**Agent sandboxes: built 2026-12-25** ([0046](decisions/0046-agent-sandboxes.md), [0049](decisions/0049-sandbox-internet.md)): throw-away microVMs for AI agents, with the websites they may reach, a browser template and an MCP server. **The Python SDK: built 2026-12-26** (meshly-sdk's `python/`, with an async client). Next for sandboxes: private links to a port in a sandbox, pausing one and sessions longer than an hour, a proxy that adds API keys to a sandbox's requests so the keys never enter it, a terminal, templates from a Dockerfile, a fixed outgoing address through a gateway, and plug-ins for agent frameworks.
+
 **The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
 
 ## Phase 0: Safe for strangers

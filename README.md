@@ -235,6 +235,7 @@ Throw-away Linux computers for AI agents and scripts ([0046](docs/decisions/0046
 - **Billing:** on a community machine, 1 credit a minute per 256 MB or quarter core, whichever is more, as for apps: the `python` template (512 MB, 1 CPU) costs 4 credits a minute. Free on an organization's own servers. At zero credits, running sandboxes end at once ([0052](docs/decisions/0052-real-billing.md)).
 - **From code:** `Sandboxes` in `@community-cloud/labs` ([meshly-sdk](https://github.com/devweekends/meshly-sdk)), or curl as the page's quick start shows.
 - **From an AI agent:** meshly-sdk's `mcp/` is an MCP server with tools to start sandboxes, run commands and code, see web pages (`sandbox_screenshot` answers a picture from a browser sandbox), give them websites, move files and end them; `claude mcp add` adds it to Claude Code ([its README](https://github.com/devweekends/meshly-sdk#use-sandboxes-from-an-ai-agent-mcp)).
+- **From Python:** `meshly` in meshly-sdk's [`python/`](https://github.com/devweekends/meshly-sdk/tree/main/python): the same client for Python, and an async one, using only the standard library.
 
 ## Run it locally (WSL Ubuntu as root, Podman installed)
 
