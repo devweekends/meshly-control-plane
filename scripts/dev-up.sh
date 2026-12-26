@@ -80,6 +80,17 @@ reset)
       [ -n "$v" ] && podman network rm "fyp-vpsnet-$v" >/dev/null 2>&1
     done
   done
+  # A VPS its agent was removing when stop came may have no container left,
+  # but its disk device still there with nothing serving it: the unmounts and
+  # the deletion below would wait on it. Its folder in the store names it.
+  for d in $W/agents/*/vps-store/*/; do
+    v=$(basename "$d")
+    for b in /sys/block/nbd*/backend; do
+      [ "$(cat "$b" 2>/dev/null)" = "meshly-vps:$v" ] || continue
+      n=${b#/sys/block/nbd}; n=${n%%/*}
+      [ -x $W/agent ] && $W/agent -release-nbd "$n" >/dev/null 2>&1
+    done
+  done
   # Their disks and the agents' VPS stores are mounted under $W: unmount them
   # (deepest first) before the files go.
   for mnt in $(awk -v w="$W/" -v d="$D/" 'index($2, w) == 1 || index($2, d) == 1 {print $2}' /proc/mounts | sort -r); do

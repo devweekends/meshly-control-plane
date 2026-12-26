@@ -100,7 +100,8 @@ Date · Status: Fixed | Open
 | [0046](decisions/0046-agent-sandboxes.md) | Agent sandboxes: throw-away microVMs from labs, through an API of their own | Accepted |
 | [0047](decisions/0047-desktop-app-signs-in-in-the-browser.md) | The desktop app signs in with Google and GitHub in the browser | Accepted |
 | [0048](decisions/0048-desktop-app-addresses-are-built-in.md) | The desktop app's server addresses are built in, and never saved | Accepted |
-| [0047](decisions/0047-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
+| [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
+| [0050](decisions/0050-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
 | [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
 
 ## Incidents
@@ -127,3 +128,5 @@ Date · Status: Fixed | Open
 | 2026-12-13 | [The password reset didn't deploy: a sign-in test was too strict about time](incidents/2026-12-13-signin-wait-test-failed-in-ci.md) | Fixed |
 | 2026-12-14 | [A VPS link test failed in CI: an SSH greeting raced the visit](incidents/2026-12-14-link-test-ssh-greeting-raced-the-visit.md) | Fixed |
 | 2026-12-15 | [The first real gateway: Ubuntu's AppArmor stopped wg, and the installer failed in /home](incidents/2026-12-15-first-gateway-on-ubuntu-aws.md) | Fixed |
+| 2026-12-24 | [An agent restart left a laptop's VPS disks read-only](incidents/2026-12-24-agent-restart-left-vps-disks-read-only.md) | Fixed |
+| 2026-12-25 | [Every new VPS disk was damaged when it was made: two mounts of one image](incidents/2026-12-25-new-vps-disks-damaged-at-birth.md) | Fixed |
