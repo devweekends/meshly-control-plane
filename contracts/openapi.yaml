@@ -2071,6 +2071,10 @@ components:
               description: "one VPS only, its machine online: where it could move now, best first"
               items: { type: object, properties: { name: { type: string }, online_pct: { type: integer } } }
             machine_online_pct: { type: integer, description: "one VPS only: how much of its life its machine has been online" }
+            move_copying: { type: boolean, description: "a planned move that copies first (decision 0054): its new machine fetches its disk ahead while it runs on" }
+            move_copied: { type: integer, description: "copying first: the copy its new machine holds in full" }
+            move_progress: { type: string, description: "copying first: how far its new machine is with the next, e.g. 420 of 940 MB (45%)" }
+            restoring: { type: string, description: "while it is made: how far its machine is with restoring its copy, e.g. 420 of 940 MB (45%)" }
         ssh:
           type: object
           description: one VPS only

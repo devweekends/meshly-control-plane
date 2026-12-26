@@ -103,6 +103,7 @@ Date · Status: Fixed | Open
 | [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
 | [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
 | [0051](decisions/0051-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
+| [0054](decisions/0054-vps-moves-after-the-move-test.md) | VPS moves after the move test: restores that go on, planned moves that copy first, a VPS that can't start moves | Accepted |
 
 ## Incidents
 
