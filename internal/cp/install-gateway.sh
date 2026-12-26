@@ -4,7 +4,7 @@
 # address and public addresses of their own. Run it as root on a fresh Ubuntu
 # or Debian server (nothing else on it: the gateway keeps its own firewall),
 # with the token from Admin -> Gateways:
-#   curl -fsSL __SERVER__/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh TOKEN
+#   curl -fsSL __SERVER__/install-gateway.sh -o /tmp/install-gateway.sh && sudo bash /tmp/install-gateway.sh TOKEN
 # Run it again, without a token, to update the gateway to the newest build.
 set -euo pipefail
 SERVER=__SERVER__
@@ -13,8 +13,8 @@ TOKEN=${1:-}
 if [ -z "$TOKEN" ] && [ -f "$ENV" ]; then
   TOKEN=$(sed -n 's/^TOKEN=//p' "$ENV")
 fi
-[ -n "$TOKEN" ] || { echo "usage: sudo bash install-gateway.sh TOKEN   (the token is on $SERVER, Admin -> Gateways)"; exit 1; }
-[ "$(id -u)" = 0 ] || { echo "run it as root: sudo bash install-gateway.sh TOKEN"; exit 1; }
+[ -n "$TOKEN" ] || { echo "usage: sudo bash /tmp/install-gateway.sh TOKEN   (the token is on $SERVER, Admin -> Gateways)"; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "run it as root: sudo bash /tmp/install-gateway.sh TOKEN"; exit 1; }
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
@@ -46,7 +46,11 @@ chmod 755 /usr/local/bin/meshly-gateway.new
 mv /usr/local/bin/meshly-gateway.new /usr/local/bin/meshly-gateway
 
 echo "[3/5] Saving its token, and turning on forwarding..."
-install -d -m 700 /etc/meshly-gateway /var/lib/meshly-gateway
+# wg reads its peers' file from /etc/wireguard/meshly: Ubuntu's AppArmor
+# lets wg read files only under /etc/wireguard. Older builds wrote it in
+# /var/lib/meshly-gateway, where it held the gateway's key twice.
+install -d -m 700 /etc/meshly-gateway /var/lib/meshly-gateway /etc/wireguard /etc/wireguard/meshly
+rm -f /var/lib/meshly-gateway/wg.conf /var/lib/meshly-gateway/wg.conf.new
 ( umask 077; printf 'SERVER=%s\nTOKEN=%s\n' "$SERVER" "$TOKEN" > "$ENV" )
 echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/90-meshly-gateway.conf
 sysctl -q -p /etc/sysctl.d/90-meshly-gateway.conf
@@ -90,7 +94,9 @@ sleep 3
 if systemctl is-active --quiet meshly-gateway; then
   echo
   echo "Done. Within a minute it shows as online on $SERVER, Admin -> Gateways."
-  echo "Make sure UDP port 51820 is open to the internet in your provider's firewall."
+  echo "In your provider's firewall (on AWS: the security group), let in UDP port 51820 for the"
+  echo "tunnels, and, if this gateway gives VPSs public addresses, all TCP, UDP and ICMP too:"
+  echo "visits to those addresses can come in on any port."
   echo "Its log: journalctl -u meshly-gateway -f"
 else
   echo "It stopped right away:"

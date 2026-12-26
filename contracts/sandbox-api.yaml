@@ -1,0 +1,520 @@
+openapi: 3.1.0
+info:
+  title: Meshly Sandbox API
+  version: 0.2.0
+  summary: Throw-away Linux microVMs for AI agents and scripts.
+  description: |
+    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), and 0049 for the
+    internet and the browser template (docs/decisions/0049-sandbox-internet.md);
+    built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
+    internal/labguest). A sandbox is one Firecracker microVM restored from its
+    template's snapshot, usually in under a second. Code (an AI agent, a
+    notebook, a grader) starts one, runs commands in it, moves files in and
+    out, and ends it, or it ends by itself when its time is up.
+
+    Keys: a person makes sandbox keys (sbk_...) on the dashboard's Sandboxes
+    page (POST /api/v1/sandbox-keys, openapi.yaml) and sends one as a bearer
+    token. A key sees only its person's sandboxes, whichever of their keys
+    made them. Keep it on a server: it starts sandboxes its person pays for.
+
+    Where they run: only on lab machines the platform's admin trusts with
+    sandboxes (PUT /api/v1/admin/machines/{id}/sandboxes) and whose guest
+    agent has the sandbox calls. A person in an organization runs on its own
+    trusted servers first (free), then on community ones; never on another
+    organization's. On a community machine a sandbox costs 1 credit a minute
+    per 256 MB of its memory, from the report that it runs until it ends, as
+    labs do; with no credits left, creating one answers 402.
+
+    Inside: Linux with the template's tools, commands run as root in /work
+    unless told otherwise, /tmp is a tmpfs of half its memory (at least 64 MB).
+    No network unless asked for: no internet, no other sandbox. What a sandbox
+    needs comes with its template; a custom template's packages and build
+    script run with internet once, when the template is made. Before a sandbox
+    is handed out, its guest agent sets the clock, gets fresh randomness from
+    the host, and a new machine id; its hostname is sandbox.
+
+    Internet: a sandbox made with internet.allow, a list of websites, reaches
+    those by name, on ports 80 and 443 (HTTP and HTTPS), through a filter on
+    its machine; HTTPS stays end to end. example.com is that name only,
+    *.example.com any name under it (not example.com itself), * any public
+    website; at most 100. Any other name doesn't exist for it, nor does
+    anything on a private network (its machine's, a home's, a cloud's
+    metadata). It runs only on a machine whose owner allows sandboxes there
+    the internet (meshly labs internet on); websites see that machine's
+    address. Limits: 256 connections at once, 20 new ones a second, 10 MB a
+    second and 10 GB in all. The list can change while it runs
+    (POST /sandboxes/{id}/internet); the sandbox shows the last names its
+    filter turned away (internet.blocked). The list keeps a sandbox to the
+    names it shows, not to what a website's servers do with them: a CDN that
+    serves one name's connection as another site's is a way around it.
+
+    Templates: base (Ubuntu 24.04 with Python 3 and the usual tools), python
+    (Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and
+    more), node (Node.js 22 with TypeScript and tsx) and browser (Chromium
+    with Playwright for Python, 2048 MB and 2 CPUs by default, at least
+    1024 MB). Trusted machines make the built-in templates ahead of time. A
+    custom template (image, packages, build) is made on its first use, which
+    can take minutes; later sandboxes of it restore in about a second. A
+    sandbox that has not started 20 minutes after it was made fails.
+
+    Errors: the body is {"error": "message", "code": "..."} and, for
+    invalid_request, the field. 429 and 503 carry Retry-After.
+servers:
+  - url: https://meshlycloud.com/sandbox/v1
+security:
+  - sandboxKey: []
+tags:
+  - name: sandboxes
+  - name: commands
+  - name: files
+paths:
+  /templates:
+    get:
+      tags: [sandboxes]
+      operationId: listTemplates
+      summary: The built-in templates
+      responses:
+        "200":
+          description: The templates.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [templates]
+                properties:
+                  templates:
+                    type: array
+                    items: { $ref: "#/components/schemas/Template" }
+        "401": { $ref: "#/components/responses/Error" }
+  /sandboxes:
+    post:
+      tags: [sandboxes]
+      operationId: createSandbox
+      summary: Start a sandbox
+      description: |
+        Answers at once (201) with the sandbox in state starting; poll GET
+        /sandboxes/{id} until it is running (or failed). From a ready
+        template that takes about a second. Give template, or image (with
+        packages and build) for a custom template, not both; neither is base.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: 8 to 128 characters. A create sent again with the same key and body answers the same sandbox (200); with another body, 409.
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRequest" }
+      responses:
+        "201":
+          description: Made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "200":
+          description: The sandbox this Idempotency-Key made before.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402":
+          description: "no_credits: the person has no credits for a community machine."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429":
+          description: "rate_limited: the person has 20 sandboxes running or starting."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      tags: [sandboxes]
+      operationId: listSandboxes
+      summary: The person's sandboxes that start or run; with all=1 also those that ended in the last 24 hours
+      parameters:
+        - name: all
+          in: query
+          schema: { type: string, enum: ["1"] }
+      responses:
+        "200":
+          description: Newest first, at most 200.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sandboxes]
+                properties:
+                  sandboxes:
+                    type: array
+                    items: { $ref: "#/components/schemas/Sandbox" }
+        "401": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [sandboxes]
+      operationId: getSandbox
+      summary: One sandbox
+      responses:
+        "200":
+          description: The sandbox.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [sandboxes]
+      operationId: deleteSandbox
+      summary: End it at once; its files are gone
+      description: Ending an ended sandbox is fine.
+      responses:
+        "204": { description: Ended. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/timeout:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: setTimeout
+      summary: Change how long it lives, from now
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [timeout_seconds]
+              properties:
+                timeout_seconds: { type: integer, minimum: 10, maximum: 3600 }
+      responses:
+        "200":
+          description: The sandbox, with its new expires_at once it runs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/internet:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: setInternet
+      summary: Change the websites it may reach
+      description: |
+        Its machine applies the change within seconds; a sandbox still
+        starting gets it as it starts. Connections it has open stay. An empty
+        list takes the internet away. Giving it the internet needs a machine
+        whose owner allows it: one placed on a machine that doesn't answers
+        409 (start a new sandbox with internet instead).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Internet" }
+      responses:
+        "200":
+          description: The sandbox, with its new list.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/exec:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [commands]
+      operationId: exec
+      summary: Run a command
+      description: |
+        Runs command with bash -c, or args as a program and its arguments.
+        Its time limit is timeout_seconds (default 60, at most 3600 and at
+        most the sandbox's time left); then it is killed and timed_out is
+        true. If the caller hangs up, the command is killed.
+
+        Without stream: the answer is one JSON object, with at most 1 MiB of
+        each output kept (the *_truncated flags say when more was dropped).
+        During a long command the API writes a space every 10 seconds before
+        the object, so proxies keep the connection: JSON parsers skip them.
+
+        With ?stream=1 (or Accept: application/x-ndjson): one JSON object a
+        line, as the output comes: {"type": "stdout"|"stderr", "data": text},
+        {"type": "keepalive"} every 10 seconds of quiet, and last
+        {"type": "exit", "exit_code", "timed_out", "duration_ms"} or
+        {"type": "error", "error"} when the run's connection was lost. Output
+        is UTF-8 text; bytes that are not UTF-8 become U+FFFD.
+
+        A command that cannot start (no such program, a bad folder or user)
+        answers 500 failed before any output.
+      parameters:
+        - name: stream
+          in: query
+          schema: { type: string, enum: ["1"] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecRequest" }
+      responses:
+        "200":
+          description: The run's result, or its stream.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecResult" }
+            application/x-ndjson:
+              schema: { $ref: "#/components/schemas/ExecEvent" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: "not_ready: it is still starting."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "500":
+          description: "failed: the command could not start."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: "unavailable: the sandbox stopped answering."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: "unavailable: its machine cannot be reached now."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /sandboxes/{id}/files:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - $ref: "#/components/parameters/Path"
+    put:
+      tags: [files]
+      operationId: writeFile
+      summary: Write a file, making its folders
+      description: The body is the file, at most 100 MiB, with Content-Length. It replaces a file already there whole.
+      parameters:
+        - name: mode
+          in: query
+          description: Octal, for example 755. Default 644.
+          schema: { type: string, pattern: "^[0-7]{1,4}$" }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: Written. }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "411": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [files]
+      operationId: readFile
+      summary: Read a file
+      responses:
+        "200":
+          description: The file, with Content-Length and its mode in X-File-Mode.
+          headers:
+            X-File-Mode:
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/files/list:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: path
+        in: query
+        description: A folder; default /work. A relative path is under /work.
+        schema: { type: string }
+    get:
+      tags: [files]
+      operationId: listFiles
+      summary: What is in a folder, by name
+      responses:
+        "200":
+          description: At most 10000 entries; truncated says when there were more.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, entries, truncated]
+                properties:
+                  path: { type: string }
+                  truncated: { type: boolean }
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/FileEntry" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    sandboxKey:
+      type: http
+      scheme: bearer
+      description: A sandbox key, sbk_... (the dashboard's Sandboxes page).
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^sbx_[a-z0-9]{20}$" }
+    Path:
+      name: path
+      in: query
+      required: true
+      description: The file's path; a relative path is under /work.
+      schema: { type: string }
+  responses:
+    Error:
+      description: "An error: see code."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string }
+        code:
+          type: string
+          enum: [invalid_request, unauthorized, not_found, not_ready, conflict, gone, too_large, no_credits, rate_limited, no_capacity, unavailable, failed, not_implemented, internal]
+        field: { type: string }
+    Template:
+      type: object
+      required: [name, description, image, memory_mb, cpus]
+      properties:
+        name: { type: string, enum: [base, python, node, browser] }
+        description: { type: string }
+        image: { type: string }
+        packages: { type: array, items: { type: string } }
+        memory_mb: { type: integer, description: "What a sandbox of it gets unless it asks for other." }
+        min_memory_mb: { type: integer, description: "The least it may ask for, when more than 512." }
+        cpus: { type: number }
+    Internet:
+      type: object
+      additionalProperties: false
+      required: [allow]
+      properties:
+        allow:
+          type: array
+          maxItems: 100
+          items: { type: string }
+          description: "Websites by name: example.com (that name only), *.example.com (any name under it, not itself), or * (any public website). No addresses, ports or paths. Empty: no internet."
+    CreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        template: { type: string, enum: [base, python, node, browser], description: "Default base." }
+        image: { type: string, description: "A custom template's image, pinned by tag or digest (not latest).", maxLength: 512 }
+        packages: { type: array, maxItems: 100, items: { type: string }, description: "A custom template's system packages, installed with internet when it is made." }
+        build: { type: string, maxLength: 65536, description: "A custom template's shell script, run once with internet when it is made." }
+        memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], description: "Default: its template's (512; browser 2048)." }
+        cpus: { type: integer, enum: [1, 2], description: "Default: its template's (1; browser 2)." }
+        timeout_seconds: { type: integer, minimum: 10, maximum: 3600, default: 300, description: "How long it lives once it runs." }
+        metadata:
+          type: object
+          maxProperties: 16
+          additionalProperties: { type: string, maxLength: 512 }
+          description: Labels of the caller's own; names are 1 to 64 letters, digits, _ . or -.
+        internet:
+          $ref: "#/components/schemas/Internet"
+          description: "The websites it may reach. Without it, no network at all."
+    Sandbox:
+      type: object
+      required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
+      properties:
+        id: { type: string }
+        template: { type: string, description: "A built-in template's name, or custom." }
+        image: { type: string }
+        state: { type: string, enum: [starting, running, ended, failed] }
+        progress:
+          type: object
+          description: While it starts.
+          properties:
+            step: { type: string, enum: [queued, place, image, boot, setup] }
+            percent: { type: integer }
+            detail: { type: string }
+        end_reason: { type: string, enum: [deleted, timeout] }
+        memory_mb: { type: integer }
+        cpus: { type: number }
+        timeout_seconds: { type: integer }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, description: "While it runs: when it ends unless its time changes." }
+        ended_at: { type: string, format: date-time }
+        error: { type: string, description: "A failed sandbox: why." }
+        metadata: { type: object, additionalProperties: { type: string } }
+        internet:
+          type: object
+          description: "Only with the internet: the websites it may reach, and the last names (at most 20, newest last) its machine's filter turned away: not on its list, or only on a private network. A name drops off once a change to the list allows it."
+          required: [allow]
+          properties:
+            allow: { type: array, items: { type: string } }
+            blocked: { type: array, items: { type: string } }
+    ExecRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        command: { type: string, maxLength: 262144, description: "Run with bash -c. Give command or args." }
+        args: { type: array, maxItems: 4096, items: { type: string }, description: "A program and its arguments, run directly." }
+        cwd: { type: string, description: "Default /work. A relative path is under /work." }
+        env: { type: object, maxProperties: 200, additionalProperties: { type: string } }
+        stdin: { type: string, description: "At most 10 MiB, given on its standard input. Without it, standard input is empty." }
+        timeout_seconds: { type: integer, minimum: 1, maximum: 3600, default: 60 }
+        user: { type: string, description: "Run as this user of the image instead of root." }
+    ExecResult:
+      type: object
+      required: [exit_code, stdout, stderr, timed_out, duration_ms]
+      properties:
+        exit_code: { type: integer, description: "-1 when it was killed or its connection was lost." }
+        stdout: { type: string }
+        stderr: { type: string }
+        stdout_truncated: { type: boolean }
+        stderr_truncated: { type: boolean }
+        timed_out: { type: boolean }
+        duration_ms: { type: integer }
+        error: { type: string, description: "The run's connection was lost." }
+    ExecEvent:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [stdout, stderr, keepalive, exit, error] }
+        data: { type: string }
+        exit_code: { type: integer }
+        timed_out: { type: boolean }
+        duration_ms: { type: integer }
+        error: { type: string }
+    FileEntry:
+      type: object
+      required: [name, path, type, size, mode, modified_at]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        type: { type: string, enum: [file, dir, link, other] }
+        size: { type: integer }
+        mode: { type: string, description: "Octal, for example 644." }
+        modified_at: { type: string, format: date-time }

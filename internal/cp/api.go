@@ -354,6 +354,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /labs/v1/images", s.handleLabImages)
 	mux.HandleFunc("GET /labs/v1/images/{id}", s.handleLabImages)
 	mux.HandleFunc("GET /labs/v1/terminal", s.handleLabTerminalSocket)
+	// The Sandbox API (sandboxes.go, contracts/sandbox-api.yaml, decision
+	// 0046): agent sandboxes, with a sandbox key a person makes on the dashboard.
+	mux.HandleFunc("GET /sandbox/v1/templates", s.handleSandboxTemplates)
+	mux.HandleFunc("POST /sandbox/v1/sandboxes", s.handleSandboxCreate)
+	mux.HandleFunc("GET /sandbox/v1/sandboxes", s.handleSandboxList)
+	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}", s.handleSandboxGet)
+	mux.HandleFunc("DELETE /sandbox/v1/sandboxes/{id}", s.handleSandboxDelete)
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/timeout", s.handleSandboxTimeout)
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/internet", s.handleSandboxInternet) // decision 0049
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/exec", s.handleSandboxExec)
+	mux.HandleFunc("PUT /sandbox/v1/sandboxes/{id}/files", s.handleSandboxPutFile)
+	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files", s.handleSandboxGetFile)
+	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files/list", s.handleSandboxListFiles)
 	mux.HandleFunc("GET /v1/routes", s.member(s.handleRoutes))
 	mux.HandleFunc("POST /v1/workloads", s.member(s.handleCreateWorkload))
 	mux.HandleFunc("GET /v1/workloads", s.member(s.handleListWorkloads))

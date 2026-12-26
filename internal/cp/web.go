@@ -184,10 +184,20 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("PUT /api/v1/vps/{name}/network", s.signedIn(s.handleVPSNetwork)) // decision 0044 (vpsnet.go)
 	api("POST /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSTakeIP))
 	api("DELETE /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSReleaseIP))
+	api("POST /api/v1/vps/{name}/public-ip/move", s.signedIn(s.handleVPSMoveIP)) // decision 0045 (vpsfirewall.go)
+	api("PUT /api/v1/vps/{name}/firewall", s.signedIn(s.handleVPSFirewall))
+	api("PUT /api/v1/vps/{name}/protection", s.signedIn(s.handleVPSProtection))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))
 	api("GET /api/v1/vps/{name}/terminal", s.handleVPSTerminal) // WebSockets: their own checks
 	api("POST /api/v1/vps/{name}/terminal/ticket", s.signedIn(s.handleVPSTerminalTicket))
 	api("GET /api/v1/vps/{name}/ssh", s.handleVPSSSH)
+	// Agent sandboxes (sandboxes.go, decision 0046): keys and the person's sandboxes
+	api("GET /api/v1/sandbox-info", s.signedIn(s.handleSandboxInfo))
+	api("GET /api/v1/sandbox-keys", s.signedIn(s.handleListSandboxKeys))
+	api("POST /api/v1/sandbox-keys", s.signedIn(s.handleCreateSandboxKey))
+	api("DELETE /api/v1/sandbox-keys/{prefix}", s.signedIn(s.handleRevokeSandboxKey))
+	api("GET /api/v1/sandboxes", s.signedIn(s.handleListMySandboxes))
+	api("DELETE /api/v1/sandboxes/{id}", s.signedIn(s.handleEndMySandbox))
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
 	api("DELETE /api/v1/ssh-keys/{id}", s.signedIn(s.handleDeleteSSHKey))
@@ -226,6 +236,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/trends", s.staffOnly(s.handleTrends))
 	api("DELETE /api/v1/admin/machines/{id}", s.staffOnly(s.handleAdminRemoveMachine))
 	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
+	api("GET /api/v1/admin/sandbox-machines", s.adminOnly(s.handleListSandboxMachines))    // sandboxes.go
+	api("PUT /api/v1/admin/machines/{id}/sandboxes", s.adminOnly(s.handleSetSandboxTrust)) // sandboxes.go
 	// Gateways: the private network, fixed outgoing and public addresses (gateways.go, decision 0044)
 	api("GET /api/v1/admin/gateways", s.adminOnly(s.handleListGateways))
 	api("POST /api/v1/admin/gateways", s.adminOnly(s.handleAddGateway))
