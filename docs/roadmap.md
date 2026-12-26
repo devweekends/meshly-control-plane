@@ -19,7 +19,7 @@ The October brief, item by item:
 | 3. Templates | Not started (step 26) |
 | 4. Update and rollback | Partly. Redeploy rolls out one copy at a time and rolls back by itself; a source app can go back to an older build; variables and secrets can be changed while it runs. The command, port and size cannot be changed after deploy (step 12) |
 | 5. Health checks | Partly. A tunnel opens only once the app accepts connections. There is no HTTP health path (step 18) |
-| 6. Terminal access | **Built for VPSs 2026-11-15** ([0020](decisions/0020-vps-first-version.md)): a terminal in the dashboard and `meshly ssh`, over the agent's own tunnel. Not yet into apps' containers (step 24) |
+| 6. Terminal access | **Built for VPSs 2026-11-15** ([0020](decisions/0020-vps-first-version.md)): a terminal in the dashboard and `meshly ssh`, over the agent's own tunnel. **For sandboxes 2026-12-26** ([0053](decisions/0053-sandbox-terminal.md)): in the dashboard, and an address their code asks for. Not yet into apps' containers (step 24) |
 | 7. Custom domains | Not started (step 17) |
 | 8. Cron jobs | **Built 2026-11-12**: jobs in the dashboard and API, cron schedules with a time zone, retries, a time limit, an overlap rule and an on/off switch, run history with output, billing per run-minute (step 19) |
 
@@ -52,6 +52,8 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 **The meshly command signs in in the browser, and Linux joins with one line: built 2026-11-23** ([0034](decisions/0034-sign-in-a-terminal-in-the-browser.md)). Next: serve the CLI and the installer from `get.meshlycloud.com` (Cloudflare R2), with versions, checksums and `meshly update`; Homebrew, Scoop and an apt repository after.
 
+**Agent sandboxes: built 2026-12-25** ([0046](decisions/0046-agent-sandboxes.md), [0049](decisions/0049-sandbox-internet.md)): throw-away microVMs for AI agents, with the websites they may reach, a browser template and an MCP server. **The Python SDK: built 2026-12-26** (meshly-sdk's `python/`, with an async client). **A terminal into a sandbox: built 2026-12-26** ([0053](decisions/0053-sandbox-terminal.md)), in the dashboard and as an address its code asks for. Next for sandboxes: private links to a port in a sandbox, pausing one and sessions longer than an hour, a proxy that adds API keys to a sandbox's requests so the keys never enter it, templates from a Dockerfile, a fixed outgoing address through a gateway, and plug-ins for agent frameworks.
+
 **The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
 
 ## Phase 0: Safe for strangers
@@ -82,7 +84,7 @@ Found since:
 | The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore |
 | `main` on GitHub has no branch protection (checked 2026-11-08), so one compromised account can rewrite it again ([incident](incidents/2026-10-21-repository-malware.md)) | Require pull requests and disable force-pushes |
 | The main server's SSH rule was seen open to any address on 2026-11-06 (not re-checked since) | Restrict it to known addresses |
-| Nothing happens when a community balance reaches zero: apps keep running and it goes below zero. The dashboard warns from 2 hours left ([0030](decisions/0030-plain-words-and-prices.md)) | Decide what happens at zero (stop, pause, or a grace period) and say it in the warning |
+| ~~Nothing happens when a community balance reaches zero~~ **Built 2026-12-26** ([0052](decisions/0052-real-billing.md)): at zero new things are refused and sandboxes end; an hour later apps pause and VPSs power off; credits bring them back by themselves. People buy credits by bank transfer or Raast, confirmed by an admin | Card and wallet payments (Safepay; Creem or Polar abroad), limits that grow with money paid, deleting after 30 days at zero |
 
 Also worth doing: run containers with a read-only root and a small temporary disk, so someone who breaks into an app can't rewrite its code. Railpack images write to `/root/.npm` and mise's state, so those need temporary space.
 
@@ -200,7 +202,7 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **23. Buckets,** reached through the `/egress` proxy, so an app's uploads survive moves.
 
-**24. Terminal access,** in the browser and through `meshly ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`); the same streams can carry a shell into an app's container.
+**24. Terminal access,** in the browser and through `meshly ssh`, carried over the agent's outgoing connection. **Built for VPSs 2026-11-15** (`internal/cp/tunnel.go`, `internal/agent/sessions.go`), **and for sandboxes 2026-12-26** (`internal/cp/sandboxterminal.go`, [0053](decisions/0053-sandbox-terminal.md)); the same streams can carry a shell into an app's container.
 
 **25. VPS** ([0017](decisions/0017-vps.md), [0020](decisions/0020-vps-first-version.md), [0021](decisions/0021-vps-copies.md), [0022](decisions/0022-vps-write-log.md)). **First version built 2026-11-15:** a system container placed once and kept on its machine, SSH keys, start, stop, reboot, delete, billing, the dashboard's VPS pages. **Copies built 2026-11-16:** each VPS has its own ext4 disk image (10/20/40 GB, which is also its quota) in an XFS reflink store; every minute its machine sends the changed blocks, sealed, to `VPS_COPIES` (a folder or S3); the control plane applies them in order with generation fencing in Postgres; a VPS whose machine is offline past its `move_after_min` (or on **Move now**) restarts elsewhere from its newest copy. **Write log built 2026-11-19** ([0022](decisions/0022-vps-write-log.md)): VPS disks served through NBD by the agent, every write logged and sent to the hub within seconds (Fast mode), photos every 15 minutes and as the one fallback, the disk slowed when its upload falls behind its budget, lag on the dashboard. **Network built 2026-12-11** ([0044](decisions/0044-vps-network-through-gateways.md)): WireGuard tunnels from each VPS to gateways Meshly rents. This gives a private network per owner with addresses kept for life, one fixed outgoing address, and public addresses of their own. Tunnels fail closed. `VPS_EGRESS` forces strangers' VPSs through a gateway, and an address history answers abuse reports. It is waiting for a real gateway, the week of measurements from Pakistani internet companies, and the PTA question. Next, in order:
 1. Turn copies on for the live server: an S3 bucket, xfsprogs on providers (`meshly join`, the desktop app's WSL image), the nginx upload rule.

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -54,6 +55,13 @@ func main() {
 	flag.DurationVar(&c.FastDownAfter, "fast-down-after", 15*time.Second, "silence this long with its Piko tunnels gone marks a machine down at once")
 	flag.DurationVar(&c.TokenTTL, "token-ttl", 10*time.Minute, "lifetime of Piko tokens (renewed on every sync)")
 	flag.DurationVar(&c.MeterEvery, "meter-every", time.Minute, "how often leases are billed")
+	flag.DurationVar(&c.Billing.Grace, "billing-grace", envDuration("BILLING_GRACE", time.Hour), "how long a person may stay at zero credits before their apps pause and VPSs power off; sandboxes end at once (env BILLING_GRACE)")
+	flag.StringVar(&c.Billing.Packs, "billing-packs", envOr("BILLING_PACKS", ""), `what people can buy, a price and the credits it buys, e.g. "PKR 1000=40000,PKR 5000=220000" (env BILLING_PACKS; empty = nobody can buy credits)`)
+	flag.StringVar(&c.Billing.Bank, "billing-bank", envOr("BILLING_BANK", ""), `the account people pay into by bank transfer, as they should see it, lines between |, e.g. "Meezan Bank|Title: Meshly|IBAN: PK00 MEZN 0000 0000 0000 0000|Raast ID: 0300 0000000" (env BILLING_BANK; empty = no bank transfers)`)
+	flag.StringVar(&c.Billing.Seller, "billing-seller", envOr("BILLING_SELLER", ""), "who sells credits, as receipts say it (env BILLING_SELLER; empty = Meshly)")
+	flag.Float64Var(&c.Billing.DiskRate, "billing-disk-rate", envCredits("BILLING_DISK_RATE", 1), "credits an hour for each GB of a VPS's disk, while it is kept, on or off (env BILLING_DISK_RATE; 0 = free)")
+	flag.Float64Var(&c.Billing.SnapshotRate, "billing-snapshot-rate", envCredits("BILLING_SNAPSHOT_RATE", 0.5), "credits an hour for each GB a VPS snapshot holds (env BILLING_SNAPSHOT_RATE; 0 = free)")
+	flag.Float64Var(&c.Billing.IPRate, "billing-ip-rate", envCredits("BILLING_IP_RATE", 60), "credits an hour for a public address given to a VPS, like a small app; set it to cover what an address costs you (env BILLING_IP_RATE; 0 = free)")
 	flag.StringVar(&c.AppURL, "app-url", envOr("APP_URL", "http://{name}.localhost:8000/"), "public address of an app; {name} becomes its name (env APP_URL)")
 	flag.StringVar(&c.DownloadDir, "download-dir", "", "folder with Meshly.zip, meshly-linux-amd64 and agent-linux-amd64 (empty = none)")
 	flag.StringVar(&c.SecretsKey, "secrets-key", envOr("SECRETS_KEY", ""), "32 random bytes in base64 that encrypt apps' secrets, e.g. openssl rand -base64 32 (env SECRETS_KEY; empty = apps cannot have secrets)")
@@ -103,4 +111,22 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// envDuration is the duration in the environment variable name, such as 30m,
+// or def when it is unset or not a duration.
+func envDuration(name string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv(name)); err == nil && d > 0 {
+		return d
+	}
+	return def
+}
+
+// envCredits is the number of credits in the environment variable name, such
+// as 0.5, or def when it is unset or not a number; 0 is a number (free).
+func envCredits(name string, def float64) float64 {
+	if f, err := strconv.ParseFloat(os.Getenv(name), 64); err == nil && f >= 0 {
+		return f
+	}
+	return def
 }

@@ -86,6 +86,30 @@ type Request struct {
 	// Cols and Rows are a pty's first size.
 	Cols int `json:"cols,omitempty"`
 	Rows int `json:"rows,omitempty"`
+
+	// The sandbox ops' (sandbox.go). A run: Args, the program and its
+	// arguments, run as they are (else Script, with bash -c); Dir, where it
+	// starts (WorkDir when empty and it is there); Env, variables added to
+	// its plain environment; Stdin, its standard input follows in frames.
+	Args  []string          `json:"args,omitempty"`
+	Dir   string            `json:"dir,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+	Stdin bool              `json:"stdin,omitempty"`
+	// Path is the file a write or a read is about, or the folder a list
+	// lists: absolute. A write's file gets Mode (0644 when 0), belongs to
+	// User, and has exactly Size bytes, which follow the request line.
+	Path string `json:"path,omitempty"`
+	Mode uint32 `json:"mode,omitempty"`
+	Size int64  `json:"size,omitempty"`
+	// An init's: the host's clock (Unix milliseconds), the machine's name,
+	// random bytes for the kernel's random number generator, and /tmp's
+	// size in MB (0 leaves it).
+	UnixMS   int64  `json:"unix_ms,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
+	Seed     []byte `json:"seed,omitempty"`
+	TmpMB    int    `json:"tmp_mb,omitempty"`
+	// Net: an init's or a net op's network card settings (sandbox_net.go).
+	Net *NetConfig `json:"net,omitempty"`
 }
 
 // ExecResult answers an exec, with the Labs API's field names.
@@ -104,6 +128,10 @@ type Pong struct {
 	// one snapshot share it: their identity must be made fresh after a restore.
 	BootID string  `json:"boot_id"`
 	Uptime float64 `json:"uptime"` // seconds since the guest booted
+	// Ops is SandboxOps when the guest answers the sandbox ops.
+	Ops string `json:"ops,omitempty"`
+	// Net is SandboxNet when it answers the net op too.
+	Net string `json:"net,omitempty"`
 }
 
 // PTYReply answers a pty request before the frames start.

@@ -1055,7 +1055,80 @@ paths:
                 properties:
                   credits: { $ref: "#/components/schemas/Credits" }
                   ledger: { type: array, items: { $ref: "#/components/schemas/LedgerEntry" } }
-                  rates: { type: object }
+                  rates:
+                    type: object
+                    properties:
+                      unit: { type: object, properties: { cpu_milli: { type: integer }, mem_mb: { type: integer } } }
+                      per_unit_minute: { type: number }
+                      standby_per_unit_minute: { type: number }
+                      disk_gb_hour: { type: number, description: "what a VPS's disk costs an hour per GB of its size, on or off (decision 0052; 0 = free)" }
+                      snapshot_gb_hour: { type: number, description: "what a VPS snapshot costs an hour per GB it holds" }
+                      public_ip_hour: { type: number, description: "what a public address given to a VPS costs an hour" }
+  /api/v1/payments:
+    get:
+      tags: [usage]
+      summary: What is on sale, how to pay, and this person's payments (decision 0052)
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  packs: { type: array, items: { $ref: "#/components/schemas/Pack" }, description: "empty for an organization's members, and when nothing is on sale" }
+                  methods: { type: array, items: { type: string }, description: "bank (a transfer, Raast or a wallet, confirmed by an admin) first, then card and wallet providers" }
+                  bank: { type: array, items: { type: string }, description: the account to pay into, line by line }
+                  seller: { type: string }
+                  payments: { type: array, items: { $ref: "#/components/schemas/Payment" } }
+    post:
+      tags: [usage]
+      summary: Buy a pack. A bank transfer waits for the money with its own reference; a provider answers a page to pay on
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pack]
+              properties:
+                pack: { type: string, description: a pack's id from GET }
+                method: { type: string, description: "bank, or a provider's name; default bank" }
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: "#/components/schemas/Payment" }
+                  bank: { type: array, items: { type: string } }
+                  checkout_url: { type: string, description: "a provider's page to send the buyer to" }
+        "400": { description: "no such pack, a way to pay that isn't set up, or an organization's member" }
+        "409": { description: three payments are already waiting }
+  /api/v1/payments/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [usage]
+      summary: Say a bank transfer was sent (the platform's admins get an email)
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { their_ref: { type: string, maxLength: 100, description: "the transfer's id from their bank or wallet" } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "409": { description: not a waiting bank transfer }
+    delete:
+      tags: [usage]
+      summary: Cancel a waiting payment
+      responses: { "204": { description: Cancelled }, "409": { description: not waiting } }
+  /api/v1/payments/webhook/{provider}:
+    parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [usage]
+      summary: A payment provider says a payment was made or refunded
+      description: No session. The provider's signature on the raw body is checked; each event is acted on once, and a payment is credited once however often it is told.
+      security: []
+      responses:
+        "200": { description: Taken (also for a payment this server doesn't know) }
+        "401": { description: the signature is wrong }
+        "404": { description: no such provider here }
   /api/v1/leases:
     get:
       tags: [usage]
@@ -1101,6 +1174,43 @@ paths:
       requestBody:
         content: { application/json: { schema: { $ref: "#/components/schemas/RoleChange" } } }
       responses: { "200": { description: Updated } }
+  /api/v1/admin/users/{id}/credits:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [admin]
+      summary: Give a person credits, or take some back with a negative amount (platform admin)
+      description: Up to 10,000,000 credits at once. The person sees the reason in their history (kind grant). Credits above zero bring back what the stop at zero held.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credits, reason]
+              properties:
+                credits: { type: number }
+                reason: { type: string, maxLength: 200 }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Credits" } } } }
+  /api/v1/admin/payments:
+    get:
+      tags: [admin]
+      summary: Payments, waiting ones first (platform admin)
+      parameters: [{ name: state, in: query, schema: { type: string, enum: [waiting, paid, cancelled, expired, refunded, all] } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Payment" } } } } }
+  /api/v1/admin/payments/{id}/{action}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: action, in: path, required: true, schema: { type: string, enum: [confirm, cancel, refund] } }
+    post:
+      tags: [admin]
+      summary: Confirm a payment that came in (credits and a numbered receipt), cancel one that won't, or refund one (its credits go back; a note is needed)
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { note: { type: string, maxLength: 200 } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "404": { description: no such payment }
+        "409": { description: "it can't be done in its state (a paid one can't be confirmed again, only a paid one can be refunded)" }
   /api/v1/admin/machines/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     delete:
@@ -1581,6 +1691,20 @@ components:
       properties:
         user: { $ref: "#/components/schemas/Account" }
         credits: { $ref: "#/components/schemas/Credits" }
+        billing:
+          type: object
+          description: "the stop at zero (decision 0052); empty while the balance is above zero"
+          properties:
+            out_since: { type: integer, description: when the balance reached zero }
+            hold_at: { type: integer, description: "when apps pause and VPSs power off unless credits come first (only for someone paying to run something)" }
+            held_at: { type: integer, description: when they did }
+        storage:
+          type: object
+          description: what keeping things costs in the community cloud, credits an hour
+          properties:
+            disk_gb_hour: { type: number }
+            snapshot_gb_hour: { type: number }
+            public_ip_hour: { type: number }
         app_url: { type: string, description: "an app's address; {name} becomes its name" }
         public_url: { type: string }
         downloads: { type: object, additionalProperties: { type: boolean } }
@@ -1789,7 +1913,7 @@ components:
         env: { type: object, additionalProperties: { type: string } }
         secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
         url: { type: string }
-        status: { type: string, enum: [building, serving, starting, waiting, retrying, failed, expired, done] }
+        status: { type: string, enum: [building, serving, starting, waiting, retrying, failed, expired, done, paused], description: "paused: its owner's credits ran out (decision 0052); it starts again by itself once they have some" }
         source: { $ref: "#/components/schemas/Source" }
         project: { type: string, description: imported together with others - their shared label }
         build: { $ref: "#/components/schemas/Build" }
@@ -1978,7 +2102,39 @@ components:
         credits: { type: number }
     LedgerEntry:
       type: object
-      properties: { at: { type: integer }, delta: { type: number }, reason: { type: string } }
+      properties:
+        at: { type: integer }
+        delta: { type: number }
+        reason: { type: string }
+        kind: { type: string, enum: [usage, earning, storage, welcome, purchase, refund, grant, other], description: what moved the credits (decision 0052) }
+    Pack:
+      type: object
+      properties:
+        id: { type: string }
+        credits: { type: integer }
+        amount_minor: { type: integer, description: "the price in the currency's smallest unit (paisa, cents)" }
+        currency: { type: string, description: "ISO 4217, such as PKR" }
+        label: { type: string, description: "the price as people read it: PKR 1,000" }
+    Payment:
+      type: object
+      properties:
+        id: { type: string }
+        method: { type: string }
+        state: { type: string, enum: [waiting, paid, cancelled, expired, refunded], description: "a waiting payment expires after 14 days; money that comes later can still be confirmed" }
+        credits: { type: integer }
+        amount: { type: string }
+        amount_minor: { type: integer }
+        currency: { type: string }
+        reference: { type: string, description: "MSH-XXXXXX: what a bank transfer should say" }
+        their_ref: { type: string }
+        receipt: { type: string, description: "R-000001, once paid" }
+        note: { type: string }
+        created: { type: integer }
+        claimed: { type: integer, description: when they said they sent it }
+        paid: { type: integer }
+        ended: { type: integer }
+        email: { type: string, description: on the admin's list }
+        name: { type: string, description: on the admin's list }
     Failover:
       type: object
       properties:

@@ -327,6 +327,11 @@ VALUES ('m-org', 'other-server', 'x2', 'u-pay', 'o-other', 4000, 4096, 'online',
 	if r := role("m-lap"); r != proto.RoleLabs {
 		t.Fatalf("a shared laptop's role: %q", r)
 	}
+	// Its payer has no credits yet: no session on a community machine (decision 0052).
+	if c := labCall(t, base, key.Key, "POST", "/labs/v1/sessions", "idem-s000", labRequest("u1", "linux-basics"), &e); c != 402 || e.Code != "no_credits" {
+		t.Fatalf("a payer without credits: %d %+v", c, e)
+	}
+	exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, kind, at) VALUES ('u-pay', 500000, 'welcome credits', 'welcome', 0)`)
 
 	var sess, theirs labSessionView
 	if c := labCall(t, base, key.Key, "POST", "/labs/v1/sessions", "idem-s001", labRequest("u1", "linux-basics"), &sess); c != 201 {

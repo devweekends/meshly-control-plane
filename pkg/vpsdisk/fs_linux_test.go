@@ -120,3 +120,70 @@ func TestPhotosShipEveryChange(t *testing.T) {
 		t.Fatalf("free %d MB, used %d MB", s.FreeMB(), UsedMB(img))
 	}
 }
+
+// A filesystem the kernel turned read-only after an error still says rw in
+// both option lists; emergency_ro tells it (incident 2026-12-24).
+func TestReadOnlyFromMountinfo(t *testing.T) {
+	const info = `22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+275 82 43:0 / /var/lib/m/vps-root/v-1 rw,noatime - ext4 /dev/nbd0 rw,noinit_itable,emergency_ro
+276 82 43:32 / /var/lib/m/vps-root/v-2 rw,noatime - ext4 /dev/nbd1 rw,noinit_itable
+277 82 7:3 / /var/lib/m/vps-root/v-3 ro,noatime - ext4 /dev/loop3 ro
+278 82 43:64 / /var/lib/m/vps-root/v-4 rw,noatime shared:9 - ext4 /dev/nbd2 ro,noinit_itable
+279 82 7:4 / /var/lib/m/vps-root/v-5 ro,noatime - ext4 /dev/loop4 ro
+280 82 7:5 / /var/lib/m/vps-root/v-5 rw,noatime - ext4 /dev/loop5 rw
+281 82 7:6 / /var/lib/m/vps\040root/v-6 rw - ext4 /dev/loop6 rw,emergency_ro
+`
+	for dir, want := range map[string]bool{
+		"/var/lib/m/vps-root/v-1": true,  // the kernel stopped its journal
+		"/var/lib/m/vps-root/v-2": false, // fine
+		"/var/lib/m/vps-root/v-3": true,  // mounted read-only
+		"/var/lib/m/vps-root/v-4": true,  // remounted read-only after an error
+		"/var/lib/m/vps-root/v-5": false, // the last mount there is the one in use
+		"/var/lib/m/vps root/v-6": true,
+		"/var/lib/m/vps-root/v-7": false, // nothing mounted
+	} {
+		if got := readOnlyIn(info, dir); got != want {
+			t.Errorf("%s: read-only %v, want %v", dir, got, want)
+		}
+	}
+}
+
+// A real disk: read-only once remounted so, and checked by Repair.
+func TestReadOnlyAndRepair(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (loop devices and mounts)")
+	}
+	for _, tool := range []string{"mkfs.ext4", "e2fsck"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("needs %s", tool)
+		}
+	}
+	dir := t.TempDir()
+	img, mnt := filepath.Join(dir, "disk.img"), filepath.Join(dir, "mnt")
+	if err := CreateImage(img, 64); err != nil {
+		t.Fatal(err)
+	}
+	if err := MountImage(img, mnt); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { Unmount(mnt) })
+	os.WriteFile(filepath.Join(mnt, "hello"), []byte("hi"), 0o644)
+	if ReadOnly(mnt) {
+		t.Fatal("a disk just mounted reads as read-only")
+	}
+	if out, err := exec.Command("mount", "-o", "remount,ro", mnt).CombinedOutput(); err != nil {
+		t.Fatalf("remount: %v %s", err, out)
+	}
+	if !ReadOnly(mnt) {
+		t.Fatal("a disk remounted read-only doesn't read as read-only")
+	}
+	if err := Unmount(mnt); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := Repair(img); err != nil {
+		t.Fatalf("repair: %v\n%s", err, out)
+	}
+	if ReadOnly(mnt) {
+		t.Fatal("nothing mounted reads as read-only")
+	}
+}
