@@ -79,7 +79,7 @@ For the lag budget:
 - **O-3:** a log batch that a newer copy holds is deleted 30 minutes later, not 6 hours. A restore lists the batches after the copy it restores, and only the machine restoring can send a newer copy, so none it needs is marked unused while it runs. Packs keep their 6 hours: a planned move's new machine reads them while the VPS sends newer copies.
 - **O-4:** the agent closes the disk of a VPS it no longer has: not listed for it, and no container.
 - **O-6:** while the hub is behind (a lag of 5 s or more), the page adds the time since the report to the lag, so it never says less than could be lost.
-- **O-10:** while the machine has VPSs, the agent tries the control plane and its tunnels again at most 4 s apart.
+- **O-10:** while the machine has VPSs, the agent tries the control plane and its tunnels again at most 8 s apart: a wait of 4 s, plus a random part of up to 4 s.
 - **LA-1, LA-2:** a VPS disk's device is named by the VPS and its folder (`meshly-vps:<id>@<8 hex digits of the folder>`), so an agent tells its own device from another agent's in the same kernel, and an old placement's from a new one's. Devices named the old way are still found.
 - The agent logs more of what it does: a VPS resumed after a fence, each step of a drain, and a restore's progress.
 
