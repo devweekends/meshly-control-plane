@@ -227,6 +227,8 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request, u accou
 	case rec.state == "expired":
 		fail(w, 409, "its organization's lease ended: deploy it again")
 		return
+	case s.refusePaused(w, rec.state):
+		return
 	}
 	src := decodeSource(rec.source)
 	tx, err := s.db.Begin()

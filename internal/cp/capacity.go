@@ -80,6 +80,12 @@ type capacityView struct {
 	BusyPct      float64 `json:"busy_pct"` // the whole machine's CPU, owner included
 	RuntimeError string  `json:"runtime_error,omitempty"`
 	Earned       float64 `json:"earned"` // credits its leases earned
+	// Sandboxes: its guest agent can run agent sandboxes (decision 0046);
+	// SandboxTrusted: the admin trusts it with them; SandboxCount: how many
+	// run there now (they count in Labs too).
+	Sandboxes      bool `json:"sandboxes,omitempty"`
+	SandboxTrusted bool `json:"sandbox_trusted,omitempty"`
+	SandboxCount   int  `json:"sandbox_count,omitempty"`
 }
 
 // runtimeProblem says what is wrong with a machine whose container runtime
@@ -161,6 +167,9 @@ WHERE c.withdrawn_at = 0 AND `+cond+` ORDER BY c.created_at`, args...)
 			continue
 		}
 		v.MachineName, v.OS, v.Role = m.Name, m.os, m.Role
+		s.db.QueryRow(`SELECT sandboxes, sandbox_trusted, (SELECT COUNT(*) FROM lab_sessions l
+  WHERE l.machine_id = m.id AND l.kind = 'sandbox' AND l.state IN ('starting','ready')) FROM machines m WHERE m.id = ?`, m.ID).
+			Scan(&v.Sandboxes, &v.SandboxTrusted, &v.SandboxCount)
 		v.OfferCPU, v.OfferMem, v.HWCPU, v.HWMem = m.CPUMilli, m.MemMB, m.hwCPU, m.hwMem
 		v.AllocMem, v.Apps = m.MemMB, m.Running
 		if (v.Status == capUsable || v.Status == capUsed) && v.Role != machineBuilder {
