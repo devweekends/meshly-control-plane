@@ -34,7 +34,16 @@ func TestCLIDownloadsUnderEitherName(t *testing.T) {
 			t.Errorf("%s: %d %q", name, code, body)
 		}
 	}
-	for _, name := range []string{"meshly-windows-amd64.exe", "ccloud-other", "meshly-other"} {
+	// What $(uname -m) gives in the copied command: the same files.
+	os.WriteFile(filepath.Join(dir, "ccloud-linux-arm64"), []byte("ARM file"), 0o644)
+	for name, want := range map[string]string{
+		"meshly-linux-x86_64": "old-named file", "meshly-linux-aarch64": "ARM file", "meshly-linux-arm64": "ARM file",
+	} {
+		if code, body := get(name); code != 200 || body != want {
+			t.Errorf("%s: %d %q", name, code, body)
+		}
+	}
+	for _, name := range []string{"meshly-linux-riscv64", "meshly-windows-amd64.exe", "ccloud-other", "meshly-other"} {
 		if code, _ := get(name); code != 404 {
 			t.Errorf("%s: %d, want 404", name, code)
 		}
@@ -43,7 +52,7 @@ func TestCLIDownloadsUnderEitherName(t *testing.T) {
 	signup(t, alice, "alice@example.com", roleConsumer, "")
 	var me struct{ Downloads map[string]bool }
 	alice.do("GET", "/api/v1/me", nil, &me)
-	if !me.Downloads["meshly-linux-amd64"] || !me.Downloads["meshly-macos-arm64"] || me.Downloads["meshly-windows-amd64.exe"] {
+	if !me.Downloads["meshly-linux-amd64"] || !me.Downloads["meshly-linux-arm64"] || !me.Downloads["meshly-macos-arm64"] || me.Downloads["meshly-windows-amd64.exe"] {
 		t.Fatalf("what the dashboard offers: %v", me.Downloads)
 	}
 }
