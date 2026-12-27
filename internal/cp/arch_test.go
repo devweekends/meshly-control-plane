@@ -99,6 +99,45 @@ VALUES (?, ?, 'x', 4000, 4096, 4000, 4096, 'online', ?, ?, ?, ?, TRUE, 100000)`,
 	}
 }
 
+// A machine that joined but has not checked in yet has not said its CPU type:
+// it gets no app until it does, so an ARM one is never taken for x86.
+func TestNoAppBeforeTheFirstCheckIn(t *testing.T) {
+	s, _ := newTestServer(t)
+	now := nowMS()
+	if _, err := s.db.Exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, host_free_cpu, host_free_mem,
+  status, last_seen, created_at) VALUES ('m-new', 'new', 'x', 4000, 4096, 4000, 4096, 'online', ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	w := workloadRow{id: "w-1", name: "web", image: "docker.io/library/web:1", digest: "sha256:0123", cpu: 500, mem: 256, mode: "spot"}
+	picks := func() string {
+		t.Helper()
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		c, _ := s.pick(tx, w, communityStrategy{}, nowMS())
+		return c.ID
+	}
+	checkIn := func(arch string) {
+		t.Helper()
+		if _, err := s.db.Exec(`UPDATE machines SET synced_at = ?, arch = ? WHERE id = 'm-new'`, nowMS(), arch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := picks(); got != "" {
+		t.Fatalf("an app went to %s before it checked in", got)
+	}
+	checkIn("arm64")
+	if got := picks(); got != "" {
+		t.Fatalf("an app with no known ARM build went to the ARM machine %s", got)
+	}
+	checkIn("amd64")
+	if got := picks(); got != "m-new" {
+		t.Fatalf("after an x86 machine checked in: got %q, want it", got)
+	}
+}
+
 func TestRunsOn(t *testing.T) {
 	for _, c := range []struct {
 		platforms []string
