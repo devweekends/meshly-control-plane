@@ -262,6 +262,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
+	api("GET /api/v1/admin/security", s.adminOnly(s.handleSecurityLog))
 }
 
 // spa serves the dashboard: a file if there is one, otherwise index.html, so

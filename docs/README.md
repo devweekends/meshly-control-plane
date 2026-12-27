@@ -104,6 +104,7 @@ Date · Status: Fixed | Open
 | [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
 | [0051](decisions/0051-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
 | [0054](decisions/0054-vps-moves-after-the-move-test.md) | VPS moves after the move test: restores that go on, planned moves that copy first, a VPS that can't start moves | Accepted |
+| [0055](decisions/0055-security-log.md) | The security log: where people sign up and sign in from, kept a year, for platform admins | Accepted |
 
 ## Incidents
 

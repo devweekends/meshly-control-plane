@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devweekends/meshly-control-plane/internal/detect"
@@ -187,6 +188,10 @@ type Server struct {
 	stopping chan struct{}
 	stopOnce sync.Once
 	loops    sync.WaitGroup // the background loops, which shutdown waits for
+
+	// securityPruned: when the security log last deleted its expired rows (ms).
+	securityPruned atomic.Int64
+
 	// tunnels are the agents' own tunnels, for VPS sessions (tunnel.go).
 	tunnels     *agentTunnels
 	tunnelsOnce sync.Once
@@ -437,7 +442,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	// Take the wait channel before reading the version, so a change landing in
 	// between still wakes this request.
 	woken := s.waits.wait(machineID)
-	if err := s.applySync(machineID, &req, clientIP(r)); err != nil {
+	if err := s.applySync(machineID, &req, s.clientIP(r)); err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
