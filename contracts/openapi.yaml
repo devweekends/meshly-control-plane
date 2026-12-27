@@ -1091,6 +1091,36 @@ paths:
       summary: Memory shared by status, apps by state and failover times over time (VictoriaMetrics)
       parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Minutes" }]
       responses: { "200": { description: Series keyed by status } }
+  /api/v1/admin/labs:
+    get:
+      tags: [admin]
+      summary: "The Labs page, platform admin only: lab sessions, lab machines, learners, health checks and the labs log"
+      parameters:
+        - { $ref: "#/components/parameters/Org" }
+        - { name: level, in: query, schema: { type: string, enum: [problems] }, description: "problems: only the log's warnings and errors" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  now: { type: integer, description: "the server's time, ms" }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, enum: [machines, connections, api, sessions, terminals] }
+                        title: { type: string }
+                        status: { type: string, enum: [ok, warn, bad, idle], description: "idle: nothing to judge, such as no machine online" }
+                        detail: { type: string }
+                  counts: { type: object, description: "live sessions by state and how many are sandboxes, open terminals, learners now, in the last day, the last week and ever (each platform's own learner ids), the last day's starts and failures, lab machines sharing, online and connected (the agent's tunnel up), people who share, memory free" }
+                  machines: { type: array, items: { type: object }, description: "machines that share with labs, or whose agent could: owner, status, tunnel, error, memory, memory used and sessions" }
+                  keys: { type: array, items: { type: object }, description: "service keys not revoked: prefix, name, cloud, when made and last call (to the minute); never the key" }
+                  sessions: { type: array, items: { type: object }, description: "the live sessions first, then the newest, 60 in all, with their machine" }
+                  events: { type: array, items: { type: object }, description: "the labs log, newest first, 200 at most, kept two weeks: sessions, lab machines, terminals and the Labs API's refusals (the same refusal once a minute)" }
+        "403": { $ref: "#/components/responses/Error" }
   /api/v1/admin/users:
     get:
       tags: [admin]
