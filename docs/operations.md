@@ -119,7 +119,7 @@ The control plane emails people who forgot their password, through Resend ([0043
    ```
 
    `MAIL_REPLY_TO=support@meshlycloud.com` sends replies there once that mailbox exists.
-4. **Give the control plane visitors' real addresses**, or the limits per address are off and only the limits per email count. That is the same setup as VPS link allow-lists ([0042](decisions/0042-vps-link-allow-lists.md): step 4 under **Before turning on VPS links**, below), plus `proxy_set_header X-Real-IP $remote_addr;` in the dashboard's `location /`, not only the links'. Without that line, a visitor could send their own `X-Real-IP`. Then `CLIENT_IP_HEADER=X-Real-IP` in `meshly.env`. It was not set on the live server (checked 2026-12-13).
+4. **Give the control plane visitors' real addresses** ([below](#visitors-addresses-and-the-security-log)), or the limits per address are off and only the limits per email count.
 5. **Check it.** The log says how email is sent, and each email's kind and masked address:
 
    ```bash
@@ -129,6 +129,46 @@ The control plane emails people who forgot their password, through Resend ([0043
    Then use **Forgot password?** with your own address. If a reset never arrives, the log has Resend's reason, for example a domain that isn't verified.
 
 Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
+
+## Visitors' addresses and the security log
+
+The control plane believes a visitor's address only from a header nginx writes ([0055](decisions/0055-security-log.md)). Without it:
+- the limits on guessing passwords count per email only, never per address ([0043](decisions/0043-reset-a-forgotten-password.md));
+- the security log keeps rows with no address;
+- VPS links can't be limited to some addresses ([0042](decisions/0042-vps-link-allow-lists.md)).
+
+`X-Forwarded-For` won't do, because its first entry is whatever the visitor sent.
+
+**Set it up:**
+
+1. **nginx resolves Cloudflare's address.** `/etc/nginx/meshlycloud-realip.conf` lists Cloudflare's ranges (`set_real_ip_from`, from https://www.cloudflare.com/ips) and `real_ip_header CF-Connecting-IP;`. Every `meshlycloud.com` server block includes it, so `$remote_addr` is the visitor. Keep the ranges current: a range missing from the list makes those visitors show up as Cloudflare.
+2. **Pass it on in every `location` that goes to the control plane** (`proxy_pass http://127.0.0.1:8080`) in `meshlycloud.conf`, `meshlycloud-links.conf`, `meshlycloud-registry.conf` and the old `meshly.conf`:
+
+   ```nginx
+   proxy_set_header X-Real-IP $remote_addr;
+   ```
+
+   It replaces any `X-Real-IP` the visitor sent. A location without it lets a visitor write their own, so check them all:
+
+   ```bash
+   sudo grep -c "127.0.0.1:8080" /etc/nginx/conf.d/*.conf; sudo grep -c "X-Real-IP" /etc/nginx/conf.d/*.conf
+   ```
+
+   Then `sudo nginx -t && sudo systemctl reload nginx`.
+3. **Tell the control plane:** `CLIENT_IP_HEADER=X-Real-IP` in `/etc/meshly/meshly.env`, then `sudo systemctl restart meshly-cp`.
+4. **Check it:** sign in, then open **Admin > People**. Your row's **Last sign-in** shows your own public address, not `127.0.0.1` and not a Cloudflare one.
+
+**Look someone up.**
+- In the dashboard: **Admin > People** shows where each person signed up from and their last sign-in. **Security log** opens their sign-ins, failed sign-ins and account changes. Clicking an address shows everything from it, which reveals several accounts made from one place.
+- On the server:
+
+  ```bash
+  sudo -u postgres psql -d cc -c "SELECT to_timestamp(e.at/1000) AS at, e.kind, e.method, e.ip, e.detail FROM security_events e JOIN users u ON u.id = e.user_id WHERE u.email = 'someone@example.com' ORDER BY e.at"
+  ```
+
+**How long things are kept:**
+- The security log keeps a year.
+- nginx's own access log keeps `rotate` days (`/etc/logrotate.d/nginx`; 10 on the live server as of 2026-12-27). It has every request with its address and time, but not which account made it.
 
 ## Addresses
 

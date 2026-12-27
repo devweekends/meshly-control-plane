@@ -562,6 +562,17 @@ ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_trusted BOOLEAN NOT NULL D
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS internet TEXT NOT NULL DEFAULT '';
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS net_blocked TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_internet BOOLEAN NOT NULL DEFAULT FALSE;
+-- The security log (decision 0055, securitylog.go): sign-ups, sign-ins, failed
+-- sign-ins and changes to how an account is protected, with the address and
+-- browser or app each came from. user_id is '' for a failed sign-in to an email
+-- with no account (email_key stands for it). Rows go after a year.
+CREATE TABLE IF NOT EXISTS security_events(
+  id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, user_id TEXT NOT NULL DEFAULT '', email_key TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL, method TEXT NOT NULL DEFAULT '', client TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS security_events_user ON security_events(user_id, at);
+CREATE INDEX IF NOT EXISTS security_events_ip ON security_events(ip, at);
+CREATE INDEX IF NOT EXISTS security_events_at ON security_events(at);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

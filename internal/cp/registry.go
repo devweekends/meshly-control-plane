@@ -109,7 +109,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,owner_id,org_id,os,public_ip,cpu_milli,mem_mb,hw_cpu_milli,hw_mem_mb,
   host_free_cpu,host_free_mem,status,last_seen,version,created_at,online_since,role)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, clientIP(r),
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, s.clientIP(r),
 		cpu, mem, req.HWCPUMilli, req.HWMemMB, cpu, mem, now, now, now, role); err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -139,10 +139,15 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(t
 	writeJSON(w, http.StatusOK, proto.EnrollResponse{MachineID: id, Token: token, Mode: proto.ModeMeshly})
 }
 
-// clientIP is the address a request came from. Behind nginx it is the first
-// address in X-Forwarded-For (or X-Real-IP). Copies of one app prefer machines
-// on different networks, so a house's power cut cannot take them all down.
-func clientIP(r *http.Request) string {
+// clientIP is the address a request came from: the one the proxy in front
+// vouches for (CLIENT_IP_HEADER) when there is one, or else, behind nginx, the
+// first address in X-Forwarded-For (or X-Real-IP), which the sender may have
+// written. Copies of one app prefer machines on different networks, so a
+// house's power cut cannot take them all down.
+func (s *Server) clientIP(r *http.Request) string {
+	if ip := s.visitorIP(r); ip != "" {
+		return ip
+	}
 	if f := r.Header.Get("X-Forwarded-For"); f != "" {
 		return strings.TrimSpace(strings.Split(f, ",")[0])
 	}

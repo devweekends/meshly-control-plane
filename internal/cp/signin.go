@@ -484,6 +484,7 @@ func (s *Server) finishSignin(w http.ResponseWriter, r *http.Request, f signinFl
 			signinBack(w, r, f, "another")
 			return
 		}
+		s.logSecurity(r, secEvent{UserID: userID, Kind: evMethodAdded, Method: id.provider, Detail: id.label + " (same email)"})
 		s.signInAs(w, r, userID, id)
 		return
 	}
@@ -510,6 +511,7 @@ func (s *Server) linkToSignedIn(w http.ResponseWriter, r *http.Request, f signin
 	default:
 		s.keepGitHub(u.ID, id)
 		log.Printf("accounts: %s can sign in with %s (%s)", u.Email, id.provider, id.label)
+		s.logSecurity(r, secEvent{UserID: u.ID, Kind: evMethodAdded, Method: id.provider, Detail: id.label})
 		signinBack(w, r, f, "linked")
 	}
 }
@@ -542,6 +544,7 @@ func (s *Server) signInAs(w http.ResponseWriter, r *http.Request, userID string,
 	s.db.Exec(`UPDATE sign_ins SET label = ? WHERE provider = ? AND subject = ?`, id.label, id.provider, id.subject) // a renamed GitHub login
 	s.keepGitHub(u.ID, id)
 	http.SetCookie(w, cookie(r, s.newSession(u.ID, "web"), int(sessionTTL.Seconds())))
+	s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSignin, Method: id.provider})
 	expireOldCookie(w, r)
 	dropCookie(w, r, pendingCookie, securePendingCookie)
 	log.Printf("accounts: %s signed in with %s", u.Email, id.provider)
@@ -657,6 +660,7 @@ func (s *Server) handleUnlink(w http.ResponseWriter, r *http.Request, u account)
 		return
 	}
 	log.Printf("accounts: %s no longer signs in with %s", u.Email, p)
+	s.logSecurity(r, secEvent{UserID: u.ID, Kind: evMethodRemoved, Method: p})
 	writeJSON(w, 200, s.signinsOf(u.ID))
 }
 
@@ -679,7 +683,7 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 		return
 	}
 	now := time.Now()
-	keys := signinKeys("login", s.emailKey(u.Email), s.limitIP(r))
+	keys := signinKeys("login", s.emailKey(u.Email), s.trustedIP(r))
 	if old != "" {
 		if wait := s.waitFor(keys, now); wait > 0 {
 			tooMany(w, wait, "too many wrong passwords")
@@ -687,6 +691,7 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 		}
 		if !passwordMatches(old, req.Current) {
 			s.failed(keys, now)
+			s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: methodPassword, Detail: "wrong current password, changing it"})
 			fail(w, 403, "your current password is not right")
 			return
 		}
@@ -710,5 +715,10 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 	s.db.Exec(`UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at = 0`, now.UnixMilli(), u.ID)
 	s.sendMail(s.changedMail(u.Email, name, old == "", false, r, now))
 	log.Printf("accounts: %s set a password", u.Email)
+	kind := evPasswordChanged
+	if old == "" {
+		kind = evPasswordSet
+	}
+	s.logSecurity(r, secEvent{UserID: u.ID, Kind: kind, Method: methodPassword})
 	writeJSON(w, 200, s.signinsOf(u.ID))
 }

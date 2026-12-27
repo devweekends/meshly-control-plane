@@ -91,7 +91,7 @@ func (s *Server) handleForgot(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "this server can't send email, so a password can't be reset here: ask the platform's admin")
 		return
 	}
-	now, ip, ek := time.Now(), s.limitIP(r), s.emailKey(email)
+	now, ip, ek := time.Now(), s.trustedIP(r), s.emailKey(email)
 	s.db.Exec(`DELETE FROM password_resets WHERE created_at < ?`, now.Add(-resetKeepFor).UnixMilli())
 	reply := map[string]any{"sent": true, "resend_after": int(resendAfter.Seconds())}
 	if why := s.resetRefused(ek, ip, now); why != "" {
@@ -128,6 +128,9 @@ func (s *Server) handleForgot(w http.ResponseWriter, r *http.Request) {
 VALUES(?,?,?,?,?,?,?,?,?)`, id, ek, nullStr(userID), ip, kind, tokenHash, codeHash, now.UnixMilli(), now.Add(resetTTL).UnixMilli()); err != nil {
 		fail(w, 500, err.Error())
 		return
+	}
+	if userID != "" {
+		s.logSecurity(r, secEvent{UserID: userID, Kind: evResetRequested, Method: methodPassword})
 	}
 	s.sendMail(s.resetMail(id, kind, email, name, token, code, s.signinNames(userID), r, now))
 	log.Printf("accounts: password reset (%s) for %s", kind, maskEmail(email))
@@ -181,7 +184,7 @@ func (s *Server) handleResetCode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "enter the 6-digit code from the email")
 		return
 	}
-	now, ip, ek := time.Now(), s.limitIP(r), s.emailKey(req.Email)
+	now, ip, ek := time.Now(), s.trustedIP(r), s.emailKey(req.Email)
 	keys := signinKeys("code", ek, ip)
 	if wait := s.waitFor(keys, now); wait > 0 {
 		tooMany(w, wait, "too many wrong codes")
@@ -302,6 +305,8 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	s.forgive("login:e:" + s.emailKey(x.email))
 	s.sendMail(s.changedMail(x.email, x.name, x.hash == "", true, r, now))
 	log.Printf("accounts: %s reset their password; every session ended", maskEmail(x.email))
+	s.logSecurity(r, secEvent{UserID: x.userID, Kind: evPasswordReset, Method: methodPassword, Detail: "every session ended"})
+	s.logSecurity(r, secEvent{UserID: x.userID, Kind: evSignin, Method: methodPassword, Detail: "after the reset"})
 	u, err := s.accountByID(x.userID)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -315,7 +320,7 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 // askedFrom: "13 Dec 2026, 14:05 UTC, from Chrome on Windows (203.0.113.7)".
 func (s *Server) askedFrom(r *http.Request, now time.Time) string {
 	where := "from " + browserOf(r.UserAgent())
-	if ip := s.limitIP(r); ip != "" {
+	if ip := s.trustedIP(r); ip != "" {
 		where += " (" + ip + ")"
 	}
 	return now.UTC().Format("2 Jan 2006, 15:04 UTC") + ", " + where

@@ -94,7 +94,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "os: up to 60 characters")
 		return
 	}
-	now, ip := nowMS(), clientIP(r)
+	now, ip := nowMS(), s.clientIP(r)
 	s.db.Exec(`DELETE FROM device_logins WHERE expires_at < ?`, now)
 	var waiting int
 	s.db.QueryRow(`SELECT COUNT(*) FROM device_logins WHERE ip = ?`, ip).Scan(&waiting)
@@ -192,6 +192,13 @@ func (s *Server) handleDeviceAnswer(w http.ResponseWriter, r *http.Request, u ac
 	switch d.Purpose {
 	case "login":
 		result["token"] = s.newSession(u.ID, "cli")
+		// The CLI's own address and terminal, not the browser that allowed it.
+		allowedFrom := s.trustedIP(r)
+		if allowedFrom == "" {
+			allowedFrom = "an unknown address"
+		}
+		s.logSecurity(nil, secEvent{UserID: u.ID, Kind: evSignin, Method: "cli", Client: "cli", IP: d.IP,
+			Detail: "allowed in a browser from " + allowedFrom})
 		result["org_name"] = u.OrgName
 	case "join":
 		key, code, err := s.joinKeyFor(u, d)

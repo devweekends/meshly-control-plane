@@ -69,7 +69,7 @@ func (s *Server) handleDesktopAuthorize(w http.ResponseWriter, r *http.Request, 
 		fail(w, 500, err.Error())
 		return
 	}
-	log.Printf("desktop: %s signs in the desktop app on port %d from %s", u.Email, req.Port, clientIP(r))
+	log.Printf("desktop: %s signs in the desktop app on port %d from %s", u.Email, req.Port, s.clientIP(r))
 	writeJSON(w, 200, map[string]string{
 		"redirect": fmt.Sprintf("http://127.0.0.1:%d/auth/callback?code=%s&state=%s", req.Port, code, req.State),
 		"email":    u.Email,
@@ -101,5 +101,6 @@ func (s *Server) handleDesktopToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "this sign-in code is not valid any more: sign in again from the app")
 		return
 	}
+	s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSignin, Method: "desktop", Client: "desktop"})
 	writeJSON(w, 200, sessionReply{User: u, Token: s.newSession(u.ID, "desktop")})
 }
