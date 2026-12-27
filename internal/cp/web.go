@@ -249,6 +249,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
 	api("GET /api/v1/admin/sandbox-machines", s.adminOnly(s.handleListSandboxMachines))    // sandboxes.go
 	api("PUT /api/v1/admin/machines/{id}/sandboxes", s.adminOnly(s.handleSetSandboxTrust)) // sandboxes.go
+	api("GET /api/v1/admin/labs", s.adminOnly(s.handleAdminLabs))                          // labsadmin.go
 	// Gateways: the private network, fixed outgoing and public addresses (gateways.go, decision 0044)
 	api("GET /api/v1/admin/gateways", s.adminOnly(s.handleListGateways))
 	api("POST /api/v1/admin/gateways", s.adminOnly(s.handleAddGateway))

@@ -399,6 +399,8 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 
 **Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
 
+**The Labs page** (2026-12-28). Platform admins see the labs under **Platform > Labs** (`/admin/labs`): sessions running and starting, learners now, today, this week and in all, the lab machines with their owner, memory and whether the control plane reaches them, the service keys with their last call, five health checks, and the labs log. The log (the `lab_events` table) keeps two weeks of what happened to sessions, lab machines and terminals, and what the Labs API refused, with the same refusal at most once a minute. To give someone access, turn on **Platform admin** for them under **People**: that also gives them the rest of the platform. The deploy adds the table; nothing else to set up.
+
 **Before turning on agent sandboxes** (2026-12-25, [0046](decisions/0046-agent-sandboxes.md)). Nothing runs until the admin trusts a machine, so the deploy itself changes nothing for people. Then:
 
 1. **nginx:** file uploads go up to 100 MiB, and a command's output streams. In the dashboard's `server` block, ahead of the catch-all `location /`:

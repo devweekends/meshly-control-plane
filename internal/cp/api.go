@@ -148,7 +148,12 @@ type Server struct {
 	imageInfoOf func(ctx context.Context, image, digest string) (imageInfo, error)
 	// labMiss is when (ms) each lab image's builds last couldn't be read: a
 	// create doesn't wait on its registry again for labMissKeep (labs.go).
-	labMiss    sync.Map
+	labMiss sync.Map
+	// The labs log (labslog.go): when each repeated line and each lab key's
+	// use were last written; labTerms, the lab terminals open now.
+	labLogSeen sync.Map
+	labKeyUse  sync.Map
+	labTerms   atomic.Int64
 	imageLimit *egressLimiter // the deploy form's image look-ups, per person
 	// commitOf asks GitHub which commit a branch points to (builds.go); tests
 	// put a fake here.
@@ -348,16 +353,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/lab-keys", s.admin(s.handleCreateLabKey))
 	mux.HandleFunc("GET /v1/lab-keys", s.admin(s.handleListLabKeys))
 	mux.HandleFunc("DELETE /v1/lab-keys/{prefix}", s.admin(s.handleRevokeLabKey))
-	mux.HandleFunc("POST /labs/v1/sessions", s.handleLabCreate)
-	mux.HandleFunc("GET /labs/v1/sessions/{id}", s.handleLabGet)
-	mux.HandleFunc("DELETE /labs/v1/sessions/{id}", s.handleLabDelete)
-	mux.HandleFunc("POST /labs/v1/sessions/{id}/exec", s.handleLabExec)
-	mux.HandleFunc("POST /labs/v1/sessions/{id}/terminals", s.handleLabTerminal)
-	mux.HandleFunc("POST /labs/v1/sessions/{id}/stop", s.handleLabPower("stop"))
-	mux.HandleFunc("POST /labs/v1/sessions/{id}/start", s.handleLabPower("start"))
-	mux.HandleFunc("POST /labs/v1/sessions/{id}/reset", s.handleLabPower("reset"))
-	mux.HandleFunc("POST /labs/v1/images", s.handleLabImages)
-	mux.HandleFunc("GET /labs/v1/images/{id}", s.handleLabImages)
+	// labsAPI logs their refusals for the admin's Labs page (labslog.go).
+	mux.HandleFunc("POST /labs/v1/sessions", s.labsAPI(s.handleLabCreate))
+	mux.HandleFunc("GET /labs/v1/sessions/{id}", s.labsAPI(s.handleLabGet))
+	mux.HandleFunc("DELETE /labs/v1/sessions/{id}", s.labsAPI(s.handleLabDelete))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/exec", s.labsAPI(s.handleLabExec))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/terminals", s.labsAPI(s.handleLabTerminal))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/stop", s.labsAPI(s.handleLabPower("stop")))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/start", s.labsAPI(s.handleLabPower("start")))
+	mux.HandleFunc("POST /labs/v1/sessions/{id}/reset", s.labsAPI(s.handleLabPower("reset")))
+	mux.HandleFunc("POST /labs/v1/images", s.labsAPI(s.handleLabImages))
+	mux.HandleFunc("GET /labs/v1/images/{id}", s.labsAPI(s.handleLabImages))
 	mux.HandleFunc("GET /labs/v1/terminal", s.handleLabTerminalSocket)
 	// The Sandbox API (sandboxes.go, contracts/sandbox-api.yaml, decision
 	// 0046): agent sandboxes, with a sandbox key a person makes on the dashboard.

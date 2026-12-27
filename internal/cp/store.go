@@ -503,6 +503,16 @@ CREATE TABLE IF NOT EXISTS lab_idempotency(
 CREATE TABLE IF NOT EXISTS lab_tickets(
   ticket_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, machine TEXT NOT NULL, term_cols INTEGER NOT NULL,
   term_rows INTEGER NOT NULL, origins TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+-- The labs log (labslog.go, the admin's Labs page): what happened to a lab
+-- session or a lab machine, kept two weeks. topic is session, machine,
+-- terminal or api; level info, warn or error; org_id the session's or the
+-- machine's organization (NULL: the community cloud).
+CREATE TABLE IF NOT EXISTS lab_events(
+  id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, org_id TEXT, session_id TEXT NOT NULL DEFAULT '',
+  machine_id TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL, level TEXT NOT NULL, what TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS lab_events_at ON lab_events(at);
+-- When a lab key last called the Labs API (to the minute).
+ALTER TABLE lab_keys ADD COLUMN IF NOT EXISTS last_used_at BIGINT NOT NULL DEFAULT 0;
 -- A single-use pass for a VPS's terminal (tunnel.go): a minute, one VPS and
 -- person, for a dashboard served from another host.
 CREATE TABLE IF NOT EXISTS vps_tickets(
