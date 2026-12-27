@@ -75,9 +75,10 @@ WHERE i.id = l.instance_id AND l.end_at = 0 AND i.ended_at > 0`); err != nil {
 		return err
 	}
 	// A VPS's lease points at the VPS (vps.go), a lab session's at the session
-	// (labs.go), an app copy's at its workload.
+	// (labs.go), an app copy's at its workload. A sandbox (sandboxes.go) is
+	// named by its id: "ran sandbox sbx_… (lab)".
 	rows, err := tx.Query(`SELECT l.id, l.consumer_id, l.provider_id, l.units, l.role, l.billed_until, l.end_at,
-  COALESCE(w.name, v.name, ls.lab_slug, ''), l.org_id IS NOT NULL, l.start_at, COALESCE(w.kind, CASE WHEN ls.id IS NULL THEN 'vps' ELSE 'lab' END)
+  COALESCE(w.name, v.name, CASE WHEN ls.kind = 'sandbox' THEN 'sandbox ' || ls.id ELSE ls.lab_slug END, ''), l.org_id IS NOT NULL, l.start_at, COALESCE(w.kind, CASE WHEN ls.id IS NULL THEN 'vps' ELSE 'lab' END)
 FROM leases l LEFT JOIN workloads w ON w.id = l.workload_id LEFT JOIN vps v ON v.id = l.workload_id
   LEFT JOIN lab_sessions ls ON ls.id = l.workload_id
 WHERE l.billed_until < CASE WHEN l.end_at > 0 THEN l.end_at ELSE ? END`, now)

@@ -90,6 +90,9 @@ const (
 	vpsMaxPerUser  = 10
 	sshKeysPerUser = 20
 	vpsEventsShown = 30
+	// lagGrowsMS: a lag this long says the hub is behind (batches go every 2
+	// s when it keeps up), and grows until the next batch lands (vpsView).
+	lagGrowsMS = 5000
 )
 
 func vpsEvent(tx *sql.Tx, id, what string, now int64) {
@@ -97,6 +100,14 @@ func vpsEvent(tx *sql.Tx, id, what string, now int64) {
 }
 
 // --- placement
+
+// failMoveAfter: a VPS its machine has failed this long to start, with
+// nothing gained, moves to another machine (when that loses nothing);
+// failMovesMax such moves in a row at most, before it runs again.
+const (
+	failMoveAfter = 10 * time.Minute
+	failMovesMax  = 3
+)
 
 // placeVPS moves VPSs whose machine has been offline past their
 // move_after_min (from their newest copy, vpscopies.go), but only to a
@@ -110,6 +121,19 @@ func (s *Server) placeVPS() {
 	s.db.Exec(`UPDATE vps v SET move_held = 0 FROM machines m WHERE v.move_held > 0 AND m.id = v.machine_id AND m.status = 'online'`)
 	s.finishMoves(now) // planned moves whose machine has drained the VPS (vpsmove.go)
 	if s.copies != nil {
+		// A VPS its machine has failed to start for failMoveAfter, with
+		// nothing gained, goes to another machine from its copy, when its
+		// machine saved nothing of it: that loses nothing (O-5 in the VPS
+		// move test of 2026-12-25). At most failMovesMax times before it
+		// runs again; then it waits for its owner.
+		for _, id := range s.ids(`SELECT v.id FROM vps v JOIN machines m ON m.id = v.machine_id
+WHERE v.state = 'failed' AND v.power = 'on' AND v.copy_seq > 0 AND v.move_to = '' AND m.status = 'online'
+  AND v.failing_since > 0 AND v.failing_since < ? AND v.written_gen < v.generation AND v.fail_moves < ?`,
+			now-failMoveAfter.Milliseconds(), failMovesMax) {
+			if _, err := s.relocate(id, "", failedMove); err != nil && !errors.Is(err, errNoRoom) {
+				log.Printf("vps: moving %s off the machine that can't start it: %v", id, err)
+			}
+		}
 		for _, id := range s.ids(`SELECT v.id FROM vps v JOIN machines m ON m.id = v.machine_id
 WHERE v.state IN ('creating','running','stopped','failed') AND v.power = 'on' AND v.copy_seq > 0 AND v.move_after_min > 0
   AND m.status <> 'online' AND m.last_seen + v.move_after_min * 60000 < ?`, now) {
@@ -180,10 +204,14 @@ func vpsTargets(q querier, v vpsPlace, exclude string, now int64) ([]vpsTarget, 
 	// A VPS on a private network goes, when it can, where its tunnel can be made.
 	var onNet bool
 	q.QueryRow(`SELECT net_ip <> '' FROM vps WHERE id = ?`, v.id).Scan(&onNet)
-	rr, err := q.Query(`SELECT m.id, m.vps_room_mb - COALESCE((SELECT SUM(v.disk_mb) FROM vps v WHERE v.machine_id = m.id AND v.state = 'creating'), 0),
+	// Room: what its machine says, less the disks of VPSs being made there,
+	// and of others a planned move takes there (decision 0054: their new
+	// machine may be filling them already, and gives that room back).
+	rr, err := q.Query(`SELECT m.id, m.vps_room_mb - COALESCE((SELECT SUM(v.disk_mb) FROM vps v WHERE v.machine_id = m.id AND v.state = 'creating'), 0)
+    - COALESCE((SELECT SUM(w.disk_mb) FROM vps w WHERE w.move_to = m.id AND w.id <> ? AND w.state IN ('running','stopped')), 0),
   m.vps_set_aside, COALESCE((SELECT l.generation FROM vps_leftovers l WHERE l.vps_id = ? AND l.machine_id = m.id), -1),
   (',' || m.vps_can || ',') LIKE '%,net,%'
-FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, exclude)
+FROM machines m WHERE m.status = 'online' AND m.vps_store AND m.id <> ?`, v.id, v.id, exclude)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +356,8 @@ func (s *Server) desiredVPS(machineID string) ([]proto.VPSSpec, []string, error)
 	rows, err := s.db.Query(`SELECT v.id, v.name, v.image, v.tier, v.cpu_milli, v.mem_mb, v.disk_mb, v.power, v.restart_seq, v.generation, v.state,
   v.created_by, v.copy_seq, v.copy_key, v.log_seq, v.lag_budget, v.written_gen, v.move_to <> '', v.startup, v.systemd_seq,
   v.rescue, v.setup, v.size, v.move_asked_at,
-  CASE WHEN EXISTS (SELECT 1 FROM vps_snapshots s WHERE s.vps_id = v.id AND s.state = 'pending') THEN v.copy_now ELSE 0 END, v.move_at
+  CASE WHEN EXISTS (SELECT 1 FROM vps_snapshots s WHERE s.vps_id = v.id AND s.state = 'pending') THEN v.copy_now ELSE 0 END, v.move_at,
+  v.move_precopy
 FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting') ORDER BY v.created_at`, machineID)
 	if err != nil {
 		return nil, nil, err
@@ -341,16 +370,17 @@ FROM vps v WHERE v.machine_id = ? AND v.state NOT IN ('deleted','lost','waiting'
 		var sp proto.VPSSpec
 		var state, owner, key, size string
 		var moveAsked, moveAt int64
-		var moving bool
+		var moving, precopy bool
 		if err := rows.Scan(&sp.ID, &sp.Name, &sp.Image, &sp.Tier, &sp.CPUMilli, &sp.MemMB, &sp.DiskMB, &sp.Power, &sp.Restart, &sp.Generation, &state,
 			&owner, &sp.CopySeq, &key, &sp.LogSeq, &sp.LagBudget, &sp.AdoptGen, &moving, &sp.Startup, &sp.Systemd,
-			&sp.Rescue, &sp.Setup, &size, &moveAsked, &sp.CopyNow, &moveAt); err != nil {
+			&sp.Rescue, &sp.Setup, &size, &moveAsked, &sp.CopyNow, &moveAt, &precopy); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		// A planned move drains it once its warning time is up (decision 0041);
+		// A planned move drains it once its warning time is up (decision 0041),
+		// and once its new machine has copied it first (decision 0054);
 		// meanwhile its programs read when it will in its metadata.
-		sp.Drain = moving && moveAt == 0
+		sp.Drain = moving && moveAt == 0 && !precopy
 		meta := vpsMetadata{ID: sp.ID, Name: sp.Name, Image: sp.Image, Size: size, CPUMilli: sp.CPUMilli, MemMB: sp.MemMB,
 			DiskMB: sp.DiskMB, Generation: sp.Generation, Links: []metaLink{}}
 		if moving {
@@ -449,8 +479,8 @@ FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
 		if rep.Generation != generation && !(state == vpsDeleting && rep.State == proto.VPSRemoved) {
 			continue
 		}
-		tx.Exec(`UPDATE vps SET seen_at = ?, disk_mode = ?, lag_ms = ?, backlog_bytes = ?, upload_bps = ?, throttled = ? WHERE id = ?`,
-			now, rep.DiskMode, rep.LagMS, rep.BacklogBytes, rep.UploadBps, rep.Throttled, rep.ID)
+		tx.Exec(`UPDATE vps SET seen_at = ?, disk_mode = ?, lag_ms = ?, backlog_bytes = ?, upload_bps = ?, throttled = ?, failing_since = ? WHERE id = ?`,
+			now, rep.DiskMode, rep.LagMS, rep.BacklogBytes, rep.UploadBps, rep.Throttled, max(rep.FailingSince, 0), rep.ID)
 		if rep.Drained && rep.DrainedSeq > 0 { // a planned move's last copy (vpsmove.go)
 			tx.Exec(`UPDATE vps SET drained_seq = ?, drained_gen = ? WHERE id = ? AND move_to <> ''`, rep.DrainedSeq, generation, rep.ID)
 		}
@@ -499,6 +529,9 @@ FROM vps WHERE id = ? AND machine_id = ? FOR UPDATE`,
 		if next == vpsRunning {
 			if started == 0 {
 				tx.Exec(`UPDATE vps SET started_at = ? WHERE id = ?`, now, rep.ID)
+			}
+			if state != vpsRunning {
+				tx.Exec(`UPDATE vps SET fail_moves = 0 WHERE id = ? AND fail_moves <> 0`, rep.ID) // it runs: moves for failing start over (O-5)
 			}
 			openVPSLease(tx, rep.ID, now)
 		} else {
@@ -596,6 +629,14 @@ type vpsRow struct {
 	setup, setupState, machineCan string
 	setupExit                     int
 	dailySnapshots                bool // decision 0039
+	// its addresses (decision 0044): netIP is kept for life, whether or not
+	// its network is on; publicIP is its own, if it has one
+	netMode, netIP, publicIP string
+	protected, firewallOn    bool // decision 0045
+	// a planned move that copies first (decision 0054)
+	movePrecopy  bool
+	moveReadySeq int64
+	moveDoing    string
 }
 
 // machineCan says whether the agent of v's machine can do what (proto.VPSCan*).
@@ -610,7 +651,9 @@ const vpsCols = `v.id, v.name, v.image, v.tier, v.size, v.power, v.state, v.erro
   v.disk_mode, v.lag_budget, v.logged_at, v.lag_ms, v.backlog_bytes, v.upload_bps, v.throttled,
   v.written_gen, v.move_held, v.adopting, COALESCE((SELECT t.name FROM machines t WHERE t.id = v.move_to), ''), v.move_asked_at,
   v.startup, v.boot, v.failed_units, v.boot_note, v.doing, v.systemd_seq, COALESCE(m.vps_systemd, FALSE), v.listening,
-  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots, v.move_at`
+  v.rescue, v.setup, v.setup_state, COALESCE(m.vps_can, ''), v.setup_exit, v.daily_snapshots, v.move_at,
+  v.net_mode, v.net_ip, COALESCE((SELECT i.ip FROM gateway_ips i WHERE i.vps_id = v.id LIMIT 1), ''), v.protected, v.firewall_on,
+  v.move_precopy, v.move_ready_seq, v.move_doing`
 
 const vpsFrom = ` FROM vps v LEFT JOIN machines m ON m.id = v.machine_id LEFT JOIN users u ON u.id = v.created_by LEFT JOIN orgs o ON o.id = v.org_id`
 
@@ -623,7 +666,9 @@ func scanVPS(sc interface{ Scan(...any) error }) (vpsRow, error) {
 		&v.diskMode, &v.lagBudget, &v.loggedAt, &v.lagMS, &v.backlog, &v.uploadB, &v.throttled,
 		&v.writtenGen, &v.moveHeld, &v.adopting, &v.moveToName, &v.moveAsked,
 		&v.startup, &v.boot, &v.failedUnits, &v.bootNote, &v.doing, &v.systemdSeq, &v.machineSystemd, &v.listening,
-		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots, &v.moveAt)
+		&v.rescue, &v.setup, &v.setupState, &v.machineCan, &v.setupExit, &v.dailySnapshots, &v.moveAt,
+		&v.netMode, &v.netIP, &v.publicIP, &v.protected, &v.firewallOn,
+		&v.movePrecopy, &v.moveReadySeq, &v.moveDoing)
 	return v, err
 }
 
@@ -645,6 +690,7 @@ func (v vpsRow) reachable() bool {
 }
 
 type vpsView struct {
+	ID            string         `json:"id"`
 	Name          string         `json:"name"`
 	Image         string         `json:"image"`
 	ImageLabel    string         `json:"image_label"`
@@ -670,11 +716,16 @@ type vpsView struct {
 	Reachable     bool           `json:"reachable"`
 	HostKey       string         `json:"host_key,omitempty"`
 	DiskMB        int            `json:"disk_mb"`
+	PrivateIP     string         `json:"private_ip,omitempty"` // on its private network, while that is on (decision 0044)
+	PublicIP      string         `json:"public_ip,omitempty"`  // its own public address
+	Protected     bool           `json:"delete_protection"`    // it can't be deleted until this is off
+	FirewallOn    bool           `json:"firewall_on"`          // its public address lets in only what its rules allow (decision 0045)
 	Copies        copiesInfo     `json:"copies"`
 	Boot          bootInfo       `json:"boot"`
 	Ports         *portsInfo     `json:"ports,omitempty"`     // its page only (links.go)
 	Snapshots     *snapshotsInfo `json:"snapshots,omitempty"` // its page only (vpssnapshots.go)
 	Network       *netInfo       `json:"network,omitempty"`   // its page only (vpsnet.go, decision 0044)
+	Firewall      *firewallInfo  `json:"firewall,omitempty"`  // its page only (vpsfirewall.go, decision 0045)
 	SSH           *sshInfo       `json:"ssh,omitempty"`
 	Events        []vpsEntry     `json:"events,omitempty"`
 }
@@ -748,6 +799,15 @@ type copiesInfo struct {
 	MoveStartsAt     int64        `json:"move_starts_at,omitempty"` // a move that waits for its warning time (decision 0041)
 	MoveOptions      []moveOption `json:"move_options,omitempty"`
 	MachineOnlinePct int          `json:"machine_online_pct,omitempty"`
+	// A planned move that copies first (decision 0054): MoveCopying while its
+	// new machine fetches it ahead and it runs on; MoveCopied the copy that
+	// machine holds in full; MoveProgress how far it is with the next.
+	MoveCopying  bool   `json:"move_copying,omitempty"`
+	MoveCopied   int64  `json:"move_copied,omitempty"`
+	MoveProgress string `json:"move_progress,omitempty"`
+	// Restoring: how far its machine is with restoring its disk from its
+	// copy, as "420 of 940 MB (45%)" (while it is being made).
+	Restoring string `json:"restoring,omitempty"`
 }
 
 type sshInfo struct {
@@ -755,6 +815,9 @@ type sshInfo struct {
 	Config    string `json:"config"`     // a ~/.ssh/config block for plain ssh
 	KnownHost string `json:"known_host"` // its host key, as a known_hosts line
 	Keys      int    `json:"keys"`       // how many keys the owner has
+	// AuthorizedKeys are the owner's public keys as authorized_keys lines,
+	// for an SSH server of its own on its public address (decision 0045).
+	AuthorizedKeys string `json:"authorized_keys,omitempty"`
 }
 
 type vpsEntry struct {
@@ -776,7 +839,7 @@ func (s *Server) vpsMoveTarget(v vpsRow) string {
 }
 
 func (s *Server) vpsView(v vpsRow, details bool) vpsView {
-	out := vpsView{Name: v.name, Image: v.image, ImageLabel: vpsImageLabel(v.image), Tier: v.tier, Size: v.size, CPUMilli: v.cpu, MemMB: v.mem,
+	out := vpsView{ID: v.id, Name: v.name, Image: v.image, ImageLabel: vpsImageLabel(v.image), Tier: v.tier, Size: v.size, CPUMilli: v.cpu, MemMB: v.mem,
 		Units: v.units, Power: v.power, State: v.state, Status: v.status(), Error: v.errText, Machine: v.machineName,
 		MachineStatus: v.machineStatus, Owner: v.ownerEmail, OrgName: v.orgName, Community: v.orgID == "", Created: v.created,
 		Started: v.started, Updated: v.updated, Seen: v.seen, Reachable: v.reachable(), HostKey: v.hostKey, DiskMB: v.diskMB,
@@ -786,6 +849,14 @@ func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 		c := &out.Copies
 		c.Mode, c.LoggedAt, c.LagMS, c.BacklogBytes, c.UploadBps, c.Throttled, c.LagBudget =
 			v.diskMode, v.loggedAt, v.lagMS, v.backlog, v.uploadB, v.throttled, v.lagBudget
+		// The lag is as its machine last said, at a sync (every 10 s or so).
+		// While the hub is behind, the oldest write it lacks waits on until a
+		// batch lands: the lag now is at most that plus the time since, which
+		// the page shows, so it never says less than could be lost (O-6 in the
+		// VPS move test of 2026-12-25).
+		if v.lagMS >= lagGrowsMS && v.seen > 0 && v.machineStatus == "online" {
+			c.LagMS += max(0, nowMS()-v.seen)
+		}
 		c.Live = v.diskMode == proto.DiskLog && v.status() == vpsRunning
 		if v.status() == "host_offline" && v.copySeq > 0 && v.moveAfterMin > 0 && v.power == proto.VPSOn && v.machineSeen > 0 {
 			out.Copies.MoveAt = v.machineSeen + int64(v.moveAfterMin)*time.Minute.Milliseconds()
@@ -796,6 +867,14 @@ func (s *Server) vpsView(v vpsRow, details bool) vpsView {
 			c.MovingSince = 0
 		} else if v.moveAt > 0 {
 			c.MoveStartsAt = v.moveAt
+		}
+		// Copying first (decision 0054): how far its new machine is.
+		if c.MovingTo != "" && v.movePrecopy {
+			c.MoveCopying, c.MoveCopied, c.MoveProgress = true, v.moveReadySeq, v.moveDoing
+		}
+		// Being restored on its machine (restore.go): how far.
+		if v.state == vpsCreating && strings.HasPrefix(v.doing, proto.DoingRestore) {
+			c.Restoring = strings.TrimPrefix(strings.TrimPrefix(v.doing, proto.DoingRestore), ": ")
 		}
 		if details && v.copySeq > 0 && v.machineStatus == "online" && c.MovingTo == "" && (v.state == vpsRunning || v.state == vpsStopped) {
 			c.MoveOptions, c.MachineOnlinePct = s.moveOptions(v), s.machineOnlinePct(v.machineID)
@@ -814,6 +893,10 @@ WHERE l.vps_id = ? AND l.generation = ? AND m.status <> 'removed'`, v.id, v.writ
 	s.db.QueryRow(`SELECT COALESCE(SUM(-x.delta_mc), 0) FROM credit_ledger x JOIN leases l ON l.id = x.lease_id
 WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	out.Credits = float64(mc) / 1000
+	if s.netModeOf(v.netMode, v.orgID, v.publicIP != "") != "" {
+		out.PrivateIP = v.netIP
+	}
+	out.PublicIP, out.Protected, out.FirewallOn = v.publicIP, v.protected, v.firewallOn
 	out.Boot = bootInfo{Mode: v.boot, Note: v.bootNote, MachineSystemd: v.machineSystemd,
 		Installing: v.doing == proto.DoingSystemd && v.state == vpsCreating,
 		Rescue:     v.rescue, SetupState: v.setupState, SetupExit: v.setupExit}
@@ -832,6 +915,7 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 	snaps := s.snapshotsOf(v)
 	out.Snapshots = &snaps
 	out.Network = s.netOf(v)
+	out.Firewall = s.firewallOf(v)
 	alias := vpsHostAlias(v.name)
 	info := &sshInfo{Command: "meshly ssh " + v.name,
 		Config: fmt.Sprintf("Host %s\n  User root\n  HostKeyAlias %s\n  ProxyCommand meshly ssh --stdio %s\n", alias, alias, v.name)}
@@ -839,6 +923,9 @@ WHERE l.instance_id = ? AND x.delta_mc < 0`, v.id).Scan(&mc)
 		info.KnownHost = alias + " " + v.hostKey
 	}
 	s.db.QueryRow(`SELECT COUNT(*) FROM ssh_keys WHERE user_id = ?`, v.createdBy).Scan(&info.Keys)
+	if keys := s.sshKeysOf(v.createdBy); len(keys) > 0 {
+		info.AuthorizedKeys = strings.Join(keys, "\n") + "\n"
+	}
 	out.SSH = info
 	rows, err := s.db.Query(`SELECT at, what FROM vps_events WHERE vps_id = ? ORDER BY at DESC, id DESC LIMIT ?`, v.id, vpsEventsShown)
 	if err == nil {
@@ -1107,6 +1194,10 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 404, err.Error())
 		return
 	}
+	if v.protected {
+		fail(w, 409, v.name+" has delete protection on: turn it off in its settings first")
+		return
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -1118,7 +1209,7 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 		tx.Exec(`UPDATE vps SET state = 'deleted', power = 'off', deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, v.id)
 		vpsEvent(tx, v.id, "deleted by "+u.Email, now)
 	} else {
-		tx.Exec(`UPDATE vps SET state = 'deleting', power = 'off', move_to = '', updated_at = ? WHERE id = ?`, now, v.id)
+		tx.Exec(`UPDATE vps SET state = 'deleting', power = 'off', move_to = '', move_precopy = FALSE, updated_at = ? WHERE id = ?`, now, v.id)
 		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, v.id)
 		vpsEvent(tx, v.id, "deleted by "+u.Email+": waiting for "+v.machineName+" to remove it", now)
 		if err := bumpVersion(tx, v.machineID); err != nil {

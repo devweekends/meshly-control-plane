@@ -337,7 +337,8 @@ func (s *Server) gatewayState(id string) (proto.GatewayState, error) {
 	if err := s.db.QueryRow(`SELECT version FROM gateways WHERE id = ?`, id).Scan(&st.Version); err != nil {
 		return st, err
 	}
-	rows, err := s.db.Query(`SELECT v.id, v.wg_key, v.net_ip, n.idx, v.net_mode, COALESCE(v.org_id, ''), COALESCE(i.ip, ''), COALESCE(i.local_ip, '')
+	rows, err := s.db.Query(`SELECT v.id, v.wg_key, v.net_ip, n.idx, v.net_mode, COALESCE(v.org_id, ''), COALESCE(i.ip, ''), COALESCE(i.local_ip, ''),
+  v.firewall_on, v.firewall
 FROM vps v JOIN vps_networks n ON n.owner = v.net_owner LEFT JOIN gateway_ips i ON i.vps_id = v.id AND i.gateway_id = n.gateway_id
 WHERE n.gateway_id = ? AND v.wg_key <> '' AND v.wg_gen = v.generation AND v.net_ip <> ''
   AND v.state NOT IN ('deleted','deleting','lost','waiting')
@@ -348,8 +349,9 @@ ORDER BY v.net_ip`, id)
 	for rows.Next() {
 		var p proto.GatewayPeer
 		var idx int
-		var mode, orgID, ip, local string
-		if err := rows.Scan(&p.VPS, &p.PublicKey, &p.Address, &idx, &mode, &orgID, &ip, &local); err != nil {
+		var mode, orgID, ip, local, wall string
+		var wallOn bool
+		if err := rows.Scan(&p.VPS, &p.PublicKey, &p.Address, &idx, &mode, &orgID, &ip, &local, &wallOn, &wall); err != nil {
 			rows.Close()
 			return st, err
 		}
@@ -360,6 +362,7 @@ ORDER BY v.net_ip`, id)
 		p.Network, p.Egress = netPrefix(idx).String(), mode == netEgress
 		if ip != "" {
 			p.PublicIP = orElse(local, ip)
+			p.Firewall = gatewayFirewall(wallOn, wall) // decision 0045
 		}
 		st.Peers = append(st.Peers, p)
 	}
@@ -606,9 +609,11 @@ func (s *Server) handleGatewayInstallScript(w http.ResponseWriter, r *http.Reque
 	io.WriteString(w, strings.ReplaceAll(strings.ReplaceAll(gatewayInstallScript, "\r", ""), "__SERVER__", s.publicURL()))
 }
 
-// gatewayInstall is what the admin runs on a new gateway server.
+// gatewayInstall is what the admin runs on a new gateway server. It saves
+// the installer in /tmp, so it works from any folder (in one you can't write
+// to, such as /home, curl failed with error 23).
 func (s *Server) gatewayInstall(token string) string {
-	return fmt.Sprintf("curl -fsSL %s/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh %s", s.publicURL(), token)
+	return fmt.Sprintf("curl -fsSL %s/install-gateway.sh -o /tmp/install-gateway.sh && sudo bash /tmp/install-gateway.sh %s", s.publicURL(), token)
 }
 
 func (s *Server) handleAddGateway(w http.ResponseWriter, r *http.Request, u account) {

@@ -114,7 +114,7 @@ func TestGateways(t *testing.T) {
 	}
 	if code := admin.do("POST", "/api/v1/admin/gateways", map[string]any{"name": "dubai-1", "region": "Dubai",
 		"endpoint": "gw1.meshly.example", "egress_ip": "5.161.10.20"}, &added); code != 200 || added.Token == "" ||
-		added.Install != "curl -fsSL https://cc.test/install-gateway.sh -o install-gateway.sh && sudo bash install-gateway.sh "+added.Token {
+		added.Install != "curl -fsSL https://cc.test/install-gateway.sh -o /tmp/install-gateway.sh && sudo bash /tmp/install-gateway.sh "+added.Token {
 		t.Fatalf("add a gateway: %d %+v", code, added)
 	}
 	// Its installer, with this control plane's address in it.

@@ -508,9 +508,16 @@ addresses?, peers?, error?}`.
 The control plane holds the request while nothing changed, as for agents, and
 answers `GatewayState`: `{version, peers, addresses, translated?}`.
 
-- `peers[]`: `{vps, public_key, address, network, egress?, public_ip?}`, every
+- `peers[]`: `{vps, public_key, address, network, egress?, public_ip?, firewall?}`, every
   VPS on one of its networks whose machine reported a `wg_key` for its current
   generation. `public_ip` implies `egress`.
+- `firewall` (decision 0045), only with `public_ip`: `{rules: [{proto, ports?, from?}]}`.
+  Absent, everything sent to the public address reaches the VPS. Present, only
+  what a rule allows: `proto` is `tcp`, `udp` or `icmp` (ping); `ports` is
+  `"22"` or `"8000-8100"` (tcp and udp only); `from` an IPv4 address or CIDR
+  range, absent for anywhere. No rules: nothing gets in. The gateway checks each
+  rule again and leaves out one that isn't valid. Answers to the VPS's own
+  connections, and VPSs on its own network, always get in.
 - `addresses`: the public addresses it holds for VPSs, in the form they take
   on its interface.
 - `translated`: that local form → the public address, for addresses the
@@ -612,12 +619,35 @@ and the control plane speaks the guest's protocol through it
 with one JSON line) or `pty` (answered with one line, then the terminal frames
 above). The agent keeps its tunnel while it keeps a VPS or a lab session.
 
+**Agent sandboxes** ([decision 0046](../docs/decisions/0046-agent-sandboxes.md), [sandbox-api.yaml](sandbox-api.yaml)) are lab sessions of one machine:
+
+- **The host report** says `"sandboxes": true` when the machine runs labs and its guest agent's binary carries the sandbox calls (the mark `labguest/sandbox-ops/v1`; the guest's `ping` answers it as `"ops"`). The control plane places sandboxes only on machines that report it and that the admin trusts with them.
+- **In the sync answer,** a sandbox's entry in `labs` has `"sandbox": true` and one machine. The agent restores it from its template's snapshot like any one-machine session. Before it reports it `ready`, the agent sends the guest an `init` (below); if that fails, the session fails.
+- **Templates ahead:** a trusted machine's answer also lists `sandbox_templates`, machines in the form of a lab's. The agent makes each one's template in the background, one at a time, each tried at most once an hour, and not while it is paused, not sharing, or short of disk.
+- **A network card** ([decision 0049](../docs/decisions/0049-sandbox-internet.md)): a sandbox's machine (and every template ahead) has `"nic": true`. Jailed, its template is made, and each sandbox restored, with a TAP device `ccsb0` (MAC `02:cc:5b:00:00:02`, owned by the machine's user) in a network namespace of its own (`cclab-…`; `cclab-t-…` while a template is made) holding nothing else: no address, no route. A machine not jailed strips `nic`. Only a template with `nic` has it in its key, so other templates keep theirs.
+- **The internet:** a sandbox's entry may carry `"internet": {"allow": [names]}` (`example.com`, `*.example.com`, or `*`). The agent then puts `10.66.0.1/24` on the TAP and runs a filter there, in the sandbox's namespace: a name server on port 53 (UDP and TCP) that answers a listed name with `10.66.0.1` (A only, TTL 30) once the machine finds it has a public address, and "no such name" otherwise; and ports 80 and 443, where it reads the HTTP Host or the TLS server name, checks it again, and joins the connection to that website from the machine, byte for byte. Never to a private, shared, loopback, link-local or reserved address, nor one of the machine's own. Per sandbox: 256 connections at once, 20 new a second (bursts of 200), 100 name queries a second, 10 MB a second (bursts of 32 MB), 10 GB in all; a connection quiet both ways for 10 minutes ends. The guest gets `eth0` `10.66.0.2/24` and `/etc/resolv.conf` naming only `10.66.0.1`, with no default route: through `init`'s `net` when it starts with the internet, or the `net` op when it gets it later. A change to the list applies within two seconds; a list taken away (or the owner's choice) stops the filter, and every connection it joined ends.
+- **The host report** says `"sandbox_internet": true` when the machine runs sandboxes, jailed, its guest agent carries `labguest/sandbox-net/v1` (the guest's `ping` answers it as `"net"`), and its owner allows sandboxes the internet (`meshly labs internet on`, kept in `owner.json` as `sandbox_internet`). The control plane places a sandbox with internet only on such a machine. Each listed sandbox's report may carry `"blocked"`: the last names (at most 20, newest last) its filter turned away.
+
+The control plane speaks these calls to the guest through the lab stream above (one JSON request line, one JSON answer line `{"ok", "error"?, "code"?, …}`, then frames as the terminal's, a 4-byte length and a type byte):
+
+| `op` | Request | Then |
+|---|---|---|
+| `run` | `script` (bash -c) or `args`; `dir`, `env`, `user`, `stdin` (true: input frames follow), `timeout_seconds` | Frames `o` (stdout) and `e` (stderr) from the guest; `i` (stdin), `c` (end of stdin) and `s` (a signal's number) from the host; last `x` from the guest, `{"exit_code", "timed_out", "duration_ms"}`. The host hanging up kills the process group. |
+| `write` | `path`, `mode`, `user`, `size` | The host sends `size` bytes; the guest answers a second line, `{"ok"}` or the error. |
+| `read` | `path` | The answer carries `size` and `mode`, then that many bytes. |
+| `list` | `path` | The answer carries `entries` (`name`, `type`, `size`, `mode`, `modified_ms`) and `truncated`, sorted by name. |
+| `init` | `unix_ms`, `hostname`, `seed` (bytes, base64), `tmp_mb`, `net`? | Sets the clock, adds the seed to the kernel's random pool and reseeds it, sets the hostname, `/etc/hostname`, `/etc/hosts`, a new `/etc/machine-id`, makes `/work` and sizes `/tmp`; with `net`, as the `net` op. |
+| `net` | `net`: `{iface, address, dns}` (`eth0`, `10.66.0.2/24`, `10.66.0.1`) | Sets the card's address and brings it up (no `ip` needed in the image), and writes `/etc/resolv.conf` naming only `dns`, as a file of its own (a link an image left is replaced). Again: no change. |
+
+`code` on a refusal is `not_found`, `is_dir`, `not_dir`, `too_large`, `invalid` or `failed`. An older guest answers `unknown op`.
+
 ## Local API (127.0.0.1:7070, the desktop app and `meshly`)
 
 | Call | |
 |---|---|
-| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`, lab sessions as `kind: lab`), and `labs`: `{share, possible, problem?, running, mem_mb}` |
+| `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`, lab sessions as `kind: lab`), and `labs`: `{share, possible, problem?, running, mem_mb, internet?, internet_problem?}` |
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
 | `POST /local/pause` / `resume` | stop and start sharing |
 | `POST /local/labs` | `{share}`: run lab sessions here and no apps, or stop; `share: true` is refused (409, with why) when the machine can't run labs |
+| `POST /local/labs/internet` | `{internet}`: let agent sandboxes here reach the websites they list, through the filter, or not (`meshly labs internet on\|off`); `internet: true` is refused (409, with why) when the machine can't give it |
 | `POST /local/device` | the whole computer's CPU and memory (Windows, Macs), and the free space on its own disk (`disk_free_mb`, Macs) |

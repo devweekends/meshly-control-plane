@@ -20,6 +20,8 @@ func Photo(image, mnt, out string) error                    { return errNotLinux
 func Extents(path string) ([]Extent, error)                 { return nil, errNotLinux }
 func Mounted(dir string) bool                               { return false }
 func MountSource(dir string) (string, error)                { return "", errNotLinux }
+func ReadOnly(dir string) bool                              { return false }
+func Repair(image string) (string, error)                   { return "", errNotLinux }
 func CreateImage(path string, sizeMB int) error             { return errNotLinux }
 func MountImage(image, mnt string) error                    { return errNotLinux }
 func MountDevice(dev, mnt string) error                     { return errNotLinux }

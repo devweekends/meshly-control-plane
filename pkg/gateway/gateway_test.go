@@ -87,7 +87,7 @@ func (f *fakeHost) has(prefix string) bool {
 }
 
 func testGateway(t *testing.T, server string) (*Gateway, *fakeHost) {
-	g, err := New(Config{Server: server, Token: "tok", StateDir: t.TempDir()})
+	g, err := New(Config{Server: server, Token: "tok", StateDir: t.TempDir(), WGDir: filepath.Join(t.TempDir(), "wireguard", "meshly")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,9 +131,13 @@ func TestApply(t *testing.T) {
 	if nftAt < 0 || wgAt < 0 || nftAt > wgAt || !strings.Contains(f.nft, "table inet meshly_gw") {
 		t.Fatalf("the firewall goes before the peers: %v", f.cmds)
 	}
-	conf, _ := os.ReadFile(filepath.Join(g.cfg.StateDir, "wg.conf"))
-	if strings.Count(string(conf), "[Peer]") != 3 {
-		t.Fatalf("wg.conf:\n%s", conf)
+	// wg reads it where Ubuntu's AppArmor lets it, not from the state folder.
+	conf, _ := os.ReadFile(filepath.Join(g.cfg.WGDir, "wg.conf"))
+	if strings.Count(string(conf), "[Peer]") != 3 || !f.has("wg syncconf mgw0 "+filepath.Join(g.cfg.WGDir, "wg.conf")) {
+		t.Fatalf("wg.conf:\n%s\n%v", conf, f.cmds)
+	}
+	if _, err := os.Stat(filepath.Join(g.cfg.StateDir, "wg.conf")); err == nil {
+		t.Fatal("wg.conf is in the state folder too")
 	}
 	if strings.Join(f.wan, ",") != "5.161.10.20,10.0.0.31,5.161.10.30" || g.applied != 7 || g.lastErr != "" {
 		t.Fatalf("addresses %v, applied %d %q", f.wan, g.applied, g.lastErr)
