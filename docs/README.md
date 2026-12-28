@@ -108,6 +108,8 @@ Date · Status: Fixed | Open
 | [0056](decisions/0056-versions-for-the-agent-cli-and-app.md) | Semantic versions for the agent, the meshly CLI and the desktop app | Accepted |
 | [0057](decisions/0057-machines-show-their-agent-version.md) | Machines show their agent's version, and ask for an update | Accepted |
 | [0058](decisions/0058-labs-alert.md) | An alert in Slack when learners' labs can't start (off without a webhook; no email since 2026-12-28) | Accepted |
+| [0059](decisions/0059-choose-what-to-share-and-see-setup-steps.md) | Choose what to share first, and see setup's steps as they go | Accepted |
+| [0060](decisions/0060-the-desktop-app-keeps-itself-current.md) | The desktop app keeps itself current, by release version | Accepted |
 
 ## Incidents
 

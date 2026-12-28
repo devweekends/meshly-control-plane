@@ -105,6 +105,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	// The desktop app signs in through the browser, which hands it back on 127.0.0.1 (desktopauth.go).
 	api("POST /api/v1/desktop/authorize", s.signedIn(s.handleDesktopAuthorize))
 	api("POST /api/v1/desktop/token", jsonWrites(s.handleDesktopToken))
+	api("GET /api/v1/desktop/latest", s.handleDesktopLatest) // the app keeps itself current (decision 0060)
 	// Accounts and organizations
 	api("GET /api/v1/join-config", s.handleJoinConfig)
 	api("GET /api/v1/invites/{code}", s.handleInvite)

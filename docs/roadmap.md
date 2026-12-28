@@ -54,6 +54,10 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 **The desktop app signs in with Google and GitHub, in the browser: built 2026-12-25** ([0047](decisions/0047-desktop-app-signs-in-in-the-browser.md)). The browser hands the sign-in back to the app on `127.0.0.1` (PKCE), as Claude's desktop app does. Next: try it with the live Google client once deployed.
 
+**Sharing a laptop: choose first, see each step, start again by itself: built 2026-12-26** ([0059](decisions/0059-choose-what-to-share-and-see-setup-steps.md)). Presets before installing, a checklist with an overall bar and Try again, "Waiting for the first app", and the agent started again when Windows stops Ubuntu. Next: run a first install from nothing on Windows and on a Mac; an "only when I'm not using it" switch, as BOINC and Folding@home have.
+
+**The desktop app keeps itself current: built 2026-12-26, ported for v0.2.0 on 2026-12-28** ([0060](decisions/0060-the-desktop-app-keeps-itself-current.md)). Meshly checks the server a minute after opening and every 6 hours, downloads a newer release in the background, checks its SHA-256, and offers Restart to update, or applies it at the next start; the agent follows. Still to do: sign Meshly.exe and the Mac app with a code-signing certificate.
+
 **The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
 
 ## Phase 0: Safe for strangers
