@@ -38,6 +38,6 @@ Option 1. One version covers the agent, the meshly CLI and the desktop app, beca
 ## Consequences
 
 - An agent from before this sends no version. The CLI and the app call it "older than v0.1.0".
-- The control plane doesn't know agents' versions yet. The next step is for the agent to send its version with each sync, so the dashboard can flag machines on an old release. That's a protocol change in `pkg/proto` and needs its own PR.
+- The control plane didn't know agents' versions at first. Since [0057](0057-machines-show-their-agent-version.md) agents send it with each sync, and machines on an old release ask their owner to update.
 - The desktop app's self-update, still to come, can compare versions instead of dates.
 - Each release needs someone to tag it. Until the downloads are built from meshly-agent, the person who builds them sets `VERSION`.

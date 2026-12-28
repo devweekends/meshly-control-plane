@@ -106,6 +106,8 @@ Date · Status: Fixed | Open
 | [0054](decisions/0054-vps-moves-after-the-move-test.md) | VPS moves after the move test: restores that go on, planned moves that copy first, a VPS that can't start moves | Accepted |
 | [0055](decisions/0055-security-log.md) | The security log: where people sign up and sign in from, kept a year, for platform admins | Accepted |
 | [0056](decisions/0056-versions-for-the-agent-cli-and-app.md) | Semantic versions for the agent, the meshly CLI and the desktop app | Accepted |
+| [0057](decisions/0057-machines-show-their-agent-version.md) | Machines show their agent's version, and ask for an update | Accepted |
+| [0058](decisions/0058-labs-alert.md) | An alert in Slack and by email when learners' labs can't start | Accepted |
 
 ## Incidents
 
@@ -134,3 +136,4 @@ Date · Status: Fixed | Open
 | 2026-12-24 | [An agent restart left a laptop's VPS disks read-only](incidents/2026-12-24-agent-restart-left-vps-disks-read-only.md) | Fixed |
 | 2026-12-25 | [Every new VPS disk was damaged when it was made: two mounts of one image](incidents/2026-12-25-new-vps-disks-damaged-at-birth.md) | Fixed |
 | 2026-12-27 | [The desktop app piled up status checks and slowed laptops down](incidents/2026-12-27-desktop-app-piled-up-status-checks.md) | Fixed |
+| 2026-12-27 | [Edorax labs were down: no lab machine online](incidents/2026-12-27-edorax-labs-down-no-lab-machine-online.md) | Fixed |

@@ -86,6 +86,9 @@ Request (`SyncRequest`):
   `wg` is installed and the kernel makes WireGuard interfaces, asked again
   every 10 minutes, [decision 0044](../docs/decisions/0044-vps-network-through-gateways.md);
   an agent that predates one doesn't list it, and ignores it),
+  `agent_version` (the agent's release, such as `v0.1.0`, or `dev` and its
+  commit for a build from no release; agents older than v0.1.0 leave it out,
+  [decision 0057](../docs/decisions/0057-machines-show-their-agent-version.md)),
   and on Windows the whole computer's numbers. A machine without `vps_store`
   is given no VPSs.
 - `vps[]`: `{id, generation, state, error?, host_key?}` for every VPS in the

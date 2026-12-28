@@ -1962,6 +1962,8 @@ components:
         pool_ms: { type: integer }
         busy_pct: { type: number }
         earned: { type: number }
+        agent_version: { type: string, description: "the release its agent runs, such as v0.1.0; absent for agents older than v0.1.0 (decision 0057)" }
+        update_to: { type: string, description: "the release on this server's downloads, when this machine's agent is older: its owner should download the app again or run meshly update" }
     JoinInfo:
       type: object
       properties:
