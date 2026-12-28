@@ -1,13 +1,15 @@
 package cp
 
-// The labs alert (decision 0058): tells the team, in Slack and by email to
-// every platform admin, when learners' labs can't start because no community
-// lab machine is online, or none has room for a larger lab. It waits
-// labsAlertAfter before telling, so an agent restarting or a short Wi-Fi drop
-// stays quiet; it reminds every labsAlertRepeat while the problem lasts, and
-// says when labs are back. What it last saw and told is kept in the database
-// (alerts), so a restart of the control plane neither forgets an alert nor
-// sends it twice.
+// The labs alert (decision 0058): tells the team in Slack, in its Meshly
+// issues channel, when learners' labs can't start because no community lab
+// machine is online, or none has room for a larger lab. It waits
+// labsAlertAfter before telling, so a laptop restarting, sleeping for a while
+// or dropping off Wi-Fi stays quiet; it reminds every labsAlertRepeat while
+// the problem lasts. Labs coming back are not told (the problem just ends, and
+// the next one is told afresh), and nothing goes by email: on 2026-12-28 lab
+// laptops coming and going made 7 emails in 3 hours. What it last saw and told
+// is kept in the database (alerts), so a restart of the control plane neither
+// forgets an alert nor sends it twice.
 
 import (
 	"bytes"
@@ -16,10 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
@@ -27,9 +27,9 @@ import (
 
 const (
 	labsAlertName   = "labs"
-	labsAlertAfter  = 5 * time.Minute // a problem must last this long before anyone is told
-	labsAlertRepeat = time.Hour       // and is told again this often while it lasts
-	labsAlertEvery  = time.Minute     // how often the check runs
+	labsAlertAfter  = 30 * time.Minute // a problem must last this long before anyone is told
+	labsAlertRepeat = time.Hour        // and is told again this often while it lasts
+	labsAlertEvery  = time.Minute      // how often the check runs
 	// labsRoomMB is the room a larger lab needs (the kubernetes labs take
 	// 1536 MB): with less free on every online machine, those can't start.
 	labsRoomMB = 1536
@@ -61,10 +61,10 @@ func (h labsHealth) state() string {
 	return alertOK
 }
 
-// labsAlertOn: there is somewhere to tell (Slack, or email), and labs are in
-// use here (a lab service key), so a server without labs never alerts.
+// labsAlertOn: there is somewhere to tell (the Slack webhook), and labs are
+// in use here (a lab service key), so a server without labs never alerts.
 func (s *Server) labsAlertOn() bool {
-	if s.alertSend == nil && s.cfg.LabsAlertSlack == "" && s.mailer == nil {
+	if s.alertSend == nil && s.cfg.LabsAlertSlack == "" {
 		return false
 	}
 	var keys int
@@ -99,8 +99,8 @@ ORDER BY last_seen DESC LIMIT 1`, proto.RoleLabs).Scan(&h.lastName, &h.lastSeen)
 }
 
 // checkLabsAlert runs one round: reads the state, keeps it, and tells the
-// team when a problem has lasted labsAlertAfter, again every
-// labsAlertRepeat, and once when labs are back.
+// team when a problem has lasted labsAlertAfter and again every
+// labsAlertRepeat. When labs are back it only notes it, without telling.
 func (s *Server) checkLabsAlert(at time.Time) {
 	if !s.labsAlertOn() {
 		return
@@ -129,8 +129,10 @@ func (s *Server) checkLabsAlert(at time.Time) {
 	var subject, text string
 	switch {
 	case state == alertOK && told != "" && told != alertOK:
-		subject, text = s.labsBackMessage(h, toldAt, now)
-		told = alertOK
+		// Back: the problem is over, quietly. The next one is told afresh.
+		s.db.Exec(`UPDATE alerts SET told_state = ? WHERE name = ?`, alertOK, labsAlertName)
+		log.Printf("labs alert: labs are back (not told)")
+		return
 	case state == alertOK:
 		return
 	case now-since < labsAlertAfter.Milliseconds():
@@ -145,7 +147,7 @@ func (s *Server) checkLabsAlert(at time.Time) {
 	}
 	s.db.Exec(`UPDATE alerts SET told_state = ?, told_at = ? WHERE name = ?`, told, now, labsAlertName)
 	log.Printf("labs alert: %s", subject)
-	s.tellTeam(fmt.Sprintf("labs-%s-%d", told, now), subject, text)
+	s.tellTeam(subject, text)
 }
 
 func (s *Server) labsProblemMessage(h labsHealth, state string, since, now int64, again bool) (string, string) {
@@ -168,15 +170,9 @@ func (s *Server) labsProblemMessage(h labsHealth, state string, since, now int64
 	if again {
 		subject = "Still: " + subject
 	}
-	text := fmt.Sprintf("%s\n\nIt has lasted %s. Turn labs on on a machine that can run them (meshly labs on, or Share with labs in the app), or bring one back online.\n\n%s/admin/labs",
+	text := fmt.Sprintf("%s\n\nIt has lasted %s. Turn labs on on a machine that can run them (meshly labs on, or Share with labs in the app), or bring one back online. Nothing is posted when labs are back: the reminders stop.\n\n%s/admin/labs",
 		what, lasting, s.publicURL())
 	return subject, text
-}
-
-func (s *Server) labsBackMessage(h labsHealth, toldAt, now int64) (string, string) {
-	text := fmt.Sprintf("%d lab %s online again, with %.1f GB free on the roomiest, so labs can start. The last alert was %s ago.\n\n%s/admin/labs",
-		h.online, pluralWord(h.online, "machine is", "machines are"), float64(h.roomMB)/1024, labDuration(now-toldAt), s.publicURL())
-	return "Meshly labs are back", text
 }
 
 func pluralWord(n int, one, many string) string {
@@ -186,41 +182,24 @@ func pluralWord(n int, one, many string) string {
 	return many
 }
 
-// tellTeam posts to the team's Slack channel and emails every platform
-// admin, in the background. Tests put their own alertSend here.
-func (s *Server) tellTeam(id, subject, text string) {
+// tellTeam posts to the team's Slack channel, in the background. Tests put
+// their own alertSend here.
+func (s *Server) tellTeam(subject, text string) {
 	if s.alertSend != nil {
 		s.alertSend(subject, text)
 		return
 	}
-	if hook := s.cfg.LabsAlertSlack; hook != "" {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			if err := postSlack(ctx, hook, "*"+subject+"*\n"+text); err != nil {
-				log.Printf("labs alert: Slack: %v", err)
-			}
-		}()
-	}
-	if s.mailer == nil {
+	hook := s.cfg.LabsAlertSlack
+	if hook == "" {
 		return
 	}
-	rows, err := s.db.Query(`SELECT email FROM users WHERE is_admin ORDER BY created_at`)
-	if err != nil {
-		log.Printf("labs alert: %v", err)
-		return
-	}
-	var to []string
-	for rows.Next() {
-		var e string
-		rows.Scan(&e)
-		to = append(to, e)
-	}
-	rows.Close()
-	body := "<p>" + strings.ReplaceAll(html.EscapeString(text), "\n\n", "</p><p>") + "</p>"
-	for i, e := range to {
-		s.sendMail(mail{ID: fmt.Sprintf("%s-%d", id, i), To: e, Subject: subject, Text: text, HTML: body, Kind: "alert"})
-	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := postSlack(ctx, hook, "*"+subject+"*\n"+text); err != nil {
+			log.Printf("labs alert: Slack: %v", err)
+		}
+	}()
 }
 
 // postSlack sends text to a Slack incoming webhook. The webhook's address is

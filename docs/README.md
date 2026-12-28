@@ -107,7 +107,7 @@ Date · Status: Fixed | Open
 | [0055](decisions/0055-security-log.md) | The security log: where people sign up and sign in from, kept a year, for platform admins | Accepted |
 | [0056](decisions/0056-versions-for-the-agent-cli-and-app.md) | Semantic versions for the agent, the meshly CLI and the desktop app | Accepted |
 | [0057](decisions/0057-machines-show-their-agent-version.md) | Machines show their agent's version, and ask for an update | Accepted |
-| [0058](decisions/0058-labs-alert.md) | An alert in Slack and by email when learners' labs can't start | Accepted |
+| [0058](decisions/0058-labs-alert.md) | An alert in Slack when learners' labs can't start (off without a webhook; no email since 2026-12-28) | Accepted |
 
 ## Incidents
 
