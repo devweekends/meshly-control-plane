@@ -396,6 +396,34 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { server: { type: string }, tunnel_url: { type: string } } }
+  /api/v1/desktop/latest:
+    get:
+      tags: [provide]
+      summary: The latest desktop app, for the app to update itself (public, decision 0060)
+      description: |
+        The release Meshly.zip says it is (Meshly/VERSION inside it), and the
+        SHA-256 and size of the file this system downloads from
+        {server}/download/{file}. The app downloads only from its own server's
+        address and checks the file against these before using it. The Mac app
+        is offered only while the downloads folder's VERSION names the same
+        release as the zip.
+      security: []
+      parameters:
+        - { name: os, in: query, schema: { type: string, enum: [windows, mac] }, description: "default windows" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string, description: "a release, vMAJOR.MINOR.PATCH" }
+                  file: { type: string, enum: [Meshly.zip, meshly-desktop-macos] }
+                  url: { type: string }
+                  sha256: { type: string }
+                  size: { type: integer, format: int64 }
+        "400": { description: "os is neither windows nor mac" }
+        "404": { description: "no desktop app here, one that doesn't say which release it is, or (Mac) downloads halfway through being replaced" }
   /api/v1/downloads:
     get:
       tags: [provide]
