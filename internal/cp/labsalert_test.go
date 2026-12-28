@@ -9,9 +9,9 @@ import (
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
-// The labs alert: quiet until labs are in use, quiet for the first five
-// minutes of a problem, then one message, a reminder each hour, a message
-// when it changes, and one when labs are back. A restart keeps what was told.
+// The labs alert: quiet until labs are in use, quiet for the first half hour
+// of a problem, then one message, a reminder each hour, and a message when it
+// changes. Labs coming back are not told. A restart keeps what was told.
 func TestLabsAlert(t *testing.T) {
 	s, base := newTestServer(t)
 	root := newWeb(t, base)
@@ -49,49 +49,62 @@ VALUES ('m-lab', 'lab-1', 'x', 4000, 4096, 'offline', ?, ?, ?, 'labs', TRUE, ?, 
 	}
 
 	s.checkLabsAlert(at(2 * time.Hour)) // the problem starts being watched here
-	s.checkLabsAlert(at(2*time.Hour + 4*time.Minute))
-	expect("down for 4 minutes", 0, "")
-	s.checkLabsAlert(at(2*time.Hour + 5*time.Minute))
-	expect("down for 5 minutes", 1, "no lab machine online")
+	s.checkLabsAlert(at(2*time.Hour + 29*time.Minute))
+	expect("down for 29 minutes", 0, "")
+	s.checkLabsAlert(at(2*time.Hour + 30*time.Minute))
+	expect("down for 30 minutes", 1, "no lab machine online")
 	if !strings.Contains(told[0], "lab-1") || !strings.Contains(told[0], "/admin/labs") {
 		t.Fatalf("the message names the last machine and the page: %q", told[0])
 	}
-	s.checkLabsAlert(at(2*time.Hour + 30*time.Minute))
-	expect("half an hour on", 1, "")
+	s.checkLabsAlert(at(3*time.Hour + 5*time.Minute))
+	expect("35 minutes on", 1, "")
 
 	// What was told lives in the database, so a restarted server reminds on
 	// time rather than starting over.
-	s.checkLabsAlert(at(3*time.Hour + 5*time.Minute))
+	s.checkLabsAlert(at(3*time.Hour + 30*time.Minute))
 	expect("an hour after the first message", 2, "Still: Meshly labs are down")
 
-	// It comes back with too little room: a change, told after 5 minutes.
+	// It comes back with too little room: a change, told after 30 minutes.
 	s.db.Exec(`UPDATE machines SET status = 'online', mem_mb = 1024 WHERE id = 'm-lab'`)
-	s.checkLabsAlert(at(3*time.Hour + 10*time.Minute))
-	s.checkLabsAlert(at(3*time.Hour + 14*time.Minute))
-	expect("low for 4 minutes", 2, "")
-	s.checkLabsAlert(at(3*time.Hour + 15*time.Minute))
-	expect("low for 5 minutes", 3, "low on room")
+	s.checkLabsAlert(at(3*time.Hour + 40*time.Minute))
+	s.checkLabsAlert(at(4*time.Hour + 9*time.Minute))
+	expect("low for 29 minutes", 2, "")
+	s.checkLabsAlert(at(4*time.Hour + 10*time.Minute))
+	expect("low for 30 minutes", 3, "low on room")
 
-	// Room again: back, at once, and then quiet.
+	// Room again: nothing is posted, and then quiet.
 	s.db.Exec(`UPDATE machines SET mem_mb = 4096 WHERE id = 'm-lab'`)
-	s.checkLabsAlert(at(3*time.Hour + 16*time.Minute))
-	expect("room again", 4, "Meshly labs are back")
-	s.checkLabsAlert(at(5 * time.Hour))
-	expect("all well", 4, "")
-
-	// A drop shorter than five minutes is never told, nor is a "back" for it.
-	s.db.Exec(`UPDATE machines SET status = 'offline' WHERE id = 'm-lab'`)
+	s.checkLabsAlert(at(4*time.Hour + 11*time.Minute))
 	s.checkLabsAlert(at(6 * time.Hour))
+	expect("room again", 3, "")
+
+	// A laptop dropping off for 25 minutes, again and again, is never told.
+	for i := 0; i < 3; i++ {
+		off := 7*time.Hour + time.Duration(i)*time.Hour
+		s.db.Exec(`UPDATE machines SET status = 'offline' WHERE id = 'm-lab'`)
+		s.checkLabsAlert(at(off))
+		s.checkLabsAlert(at(off + 25*time.Minute))
+		s.db.Exec(`UPDATE machines SET status = 'online' WHERE id = 'm-lab'`)
+		s.checkLabsAlert(at(off + 26*time.Minute))
+	}
+	expect("short drops", 3, "")
+
+	// After it was back, a new outage is told afresh, not as "Still".
+	s.db.Exec(`UPDATE machines SET status = 'offline' WHERE id = 'm-lab'`)
+	s.checkLabsAlert(at(11 * time.Hour))
+	s.checkLabsAlert(at(11*time.Hour + 30*time.Minute))
+	expect("a new outage", 4, "Meshly labs are down")
+	if strings.HasPrefix(told[3], "Still") {
+		t.Fatalf("a new outage told as a reminder: %q", told[3])
+	}
 	s.db.Exec(`UPDATE machines SET status = 'online' WHERE id = 'm-lab'`)
-	s.checkLabsAlert(at(6*time.Hour + 3*time.Minute))
-	s.checkLabsAlert(at(7 * time.Hour))
-	expect("a short drop", 4, "")
+	s.checkLabsAlert(at(12 * time.Hour))
 
 	// A machine in an organization doesn't count: Edorax's labs are the community's.
 	s.db.Exec(`INSERT INTO orgs(id, name, invite_code, created_at) VALUES ('o-1', 'acme', 'inv-1', ?)`, nowMS())
 	s.db.Exec(`UPDATE machines SET org_id = 'o-1' WHERE id = 'm-lab'`)
-	s.checkLabsAlert(at(8 * time.Hour))
-	s.checkLabsAlert(at(8*time.Hour + 5*time.Minute))
+	s.checkLabsAlert(at(13 * time.Hour))
+	s.checkLabsAlert(at(13*time.Hour + 30*time.Minute))
 	expect("only an org's machine", 5, "No machine shares with labs")
 }
 

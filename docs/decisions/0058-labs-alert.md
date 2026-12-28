@@ -36,3 +36,15 @@ Option 1, with these choices (decided 2026-12-28):
 - Overnight that's a message an hour. If that's too noisy, the repeat is one constant (`labsAlertRepeat`).
 - The webhook's address is a secret. It lives in `/etc/meshly/meshly.env` and is never logged.
 - It tells; it doesn't fix. Keeping two lab machines online stays the team's job. The alert only makes sure someone knows when there are none.
+
+## Changed on 2026-12-28: Slack only, 30 minutes, no "back"
+
+The first day on meshlycloud.com sent 7 emails in about 3 hours (12:22 to 15:37 UTC): down, back, down, back, down, still down, back. Nothing was wrong with the check. Lab laptops dropped off and came back (sleep, restarts, Wi-Fi), each drop past 5 minutes was told, and each return was told at once. No Slack webhook was set, so all of it went to every admin's inbox.
+
+What changed, as the team chose:
+
+- **No email.** Alerts go only to a Slack channel for Meshly issues, through `LABS_ALERT_SLACK_WEBHOOK`. With no webhook the alert is off, which is how meshlycloud.com runs until the channel exists.
+- **30 minutes**, not 5, before a problem is posted, so a laptop sleeping or restarting stays quiet.
+- **No "back" message.** Labs coming back end the problem quietly (the log says `labs are back (not told)`), and the next problem is posted afresh, not as "Still". Hourly reminders while a problem lasts stay.
+
+`TestLabsAlert` checks the 29- and 30-minute edges, the hourly reminder, low on room, that nothing is posted when labs are back, that a laptop dropping off for 25 minutes three times is never posted, and that a new outage after one is over is posted afresh.

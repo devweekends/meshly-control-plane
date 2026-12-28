@@ -172,13 +172,13 @@ The control plane believes a visitor's address only from a header nginx writes (
 
 ## The labs alert
 
-When learners' labs can't start, the control plane tells the team ([0058](decisions/0058-labs-alert.md)): a post in a Slack channel, and an email to every platform admin.
+When learners' labs can't start, the control plane posts in the team's Slack channel for Meshly issues ([0058](decisions/0058-labs-alert.md)). **It is off on meshlycloud.com since 2026-12-28:** it sends no email any more, and nothing at all until `LABS_ALERT_SLACK_WEBHOOK` is set. Emailing every admin, with a 5-minute wait and a "back" message, made 7 emails in 3 hours while lab laptops came and went.
 
-- **Down:** no community lab machine (labs on, online, in no organization) for 5 minutes in a row.
-- **Low on room:** lab machines are online, but none has 1.5 GB free, which the larger labs need.
-- It reminds every hour while the problem lasts, and says when labs are back. It stays quiet on a server with no lab service key.
+- **Down:** no community lab machine (labs on, online, in no organization) for 30 minutes in a row.
+- **Low on room:** lab machines are online, but none has 1.5 GB free, which the larger labs need, for 30 minutes.
+- It reminds every hour while the problem lasts. Labs coming back are not posted: the reminders stop, and the next problem is posted afresh. It stays quiet on a server with no lab service key.
 
-Email goes out when [email](#email-and-password-resets) is set up. For Slack, make an incoming webhook for the team's channel (Slack > Apps > Incoming Webhooks, or a Slack app with incoming webhooks on). The webhook's address is a secret, so type it in on the main server rather than pasting it into chat or a file in a repository:
+To turn it on, make an incoming webhook for the channel (Slack > Apps > Incoming Webhooks, or a Slack app with incoming webhooks on). The webhook's address is a secret, so type it in on the main server rather than pasting it into a chat or a file:
 
 ```bash
 sudo bash -c 'read -rsp "Slack webhook: " h; echo; echo "LABS_ALERT_SLACK_WEBHOOK=$h" >> /etc/meshly/meshly.env' && sudo systemctl restart meshly-cp
