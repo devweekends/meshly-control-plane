@@ -87,6 +87,10 @@ type Config struct {
 	// log instead, for development only.
 	ResendKey, MailFrom, MailReplyTo string
 	MailLog                          bool
+	// LabsAlertSlack is a Slack incoming webhook for the labs alert
+	// (labsalert.go, decision 0058); with email on, platform admins are
+	// emailed too. A secret: never logged.
+	LabsAlertSlack string
 	// PrivateRegistries lets image checks reach registries on loopback and
 	// private addresses, over plain HTTP too: for a local registry in development.
 	PrivateRegistries bool
@@ -168,6 +172,11 @@ type Server struct {
 	// mailer sends email (mail.go); nil: none. mailSlots bounds sends in flight.
 	mailer    mailer
 	mailSlots chan struct{}
+	// alertSend, when set, takes the team's alerts instead of Slack and
+	// email (labsalert.go): for tests.
+	alertSend func(subject, text string)
+	// latest is the release of this server's downloads (versions.go).
+	latest latestRelease
 	// resetKey keys reset codes and the email keys of limits (passwordreset.go).
 	resetKey []byte
 	// breached says whether a password is known from data breaches

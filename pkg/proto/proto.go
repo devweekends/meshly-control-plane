@@ -174,6 +174,10 @@ type HostReport struct {
 	Labs      bool   `json:"labs,omitempty"`
 	LabsError string `json:"labs_error,omitempty"`
 	Arch      string `json:"arch,omitempty"`
+	// AgentVersion is the agent's release, such as v0.1.0, or dev and its
+	// commit for a build from no release (decision 0056). Agents older than
+	// v0.1.0 leave it out.
+	AgentVersion string `json:"agent_version,omitempty"`
 	// Sandboxes: this machine can run labs, and its guest agent answers the
 	// sandbox ops (labguest.SandboxOps), so it can run agent sandboxes
 	// (decision 0046) if the platform's admin trusts it with them.

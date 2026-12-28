@@ -170,6 +170,22 @@ The control plane believes a visitor's address only from a header nginx writes (
 - The security log keeps a year.
 - nginx's own access log keeps `rotate` days (`/etc/logrotate.d/nginx`; 10 on the live server as of 2026-12-27). It has every request with its address and time, but not which account made it.
 
+## The labs alert
+
+When learners' labs can't start, the control plane tells the team ([0058](decisions/0058-labs-alert.md)): a post in a Slack channel, and an email to every platform admin.
+
+- **Down:** no community lab machine (labs on, online, in no organization) for 5 minutes in a row.
+- **Low on room:** lab machines are online, but none has 1.5 GB free, which the larger labs need.
+- It reminds every hour while the problem lasts, and says when labs are back. It stays quiet on a server with no lab service key.
+
+Email goes out when [email](#email-and-password-resets) is set up. For Slack, make an incoming webhook for the team's channel (Slack > Apps > Incoming Webhooks, or a Slack app with incoming webhooks on). The webhook's address is a secret, so type it in on the main server rather than pasting it into chat or a file in a repository:
+
+```bash
+sudo bash -c 'read -rsp "Slack webhook: " h; echo; echo "LABS_ALERT_SLACK_WEBHOOK=$h" >> /etc/meshly/meshly.env' && sudo systemctl restart meshly-cp
+```
+
+The control plane logs `labs alert: …` with each message's subject, and `labs alert: Slack: …` when Slack refuses one, never the webhook's address.
+
 ## Addresses
 
 | Name | What |
@@ -193,6 +209,10 @@ The dashboard can also be served from Vercel (the `meshly-frontend` repository a
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 
 ## Automatic deploys
+
+**Paused since 2026-12-28.** The main server's `meshly-deploy` still follows the earlier repository, `Taimoo-r/meshly-atrium-mvp`, so merging there no longer reaches meshlycloud.com. The site is now deployed by hand from the devweekends repositories (see [Update the control plane and downloads](#update-the-control-plane-and-downloads)): the control plane from meshly-control-plane's `main`, and the downloads from a meshly-agent release. Don't run `sudo meshly-deploy resume` until it follows devweekends: that needs a release job in devweekends' CI that builds the control plane and the downloads together, and a token for those repositories.
+
+What follows is how it worked with the earlier repository.
 
 Off until someone with `sudo` on the main server sets them up. Then every push to `dev` that passes CI goes live within a few minutes, and nobody builds or uploads anything.
 
@@ -251,9 +271,12 @@ sudo systemctl start meshly-cp
 
 ## Update the control plane and downloads
 
-With [automatic deploys](#automatic-deploys) on, this is only for a build that isn't on `dev`. Run `sudo meshly-deploy pause` first, or the next commit on `dev` replaces it.
+Since 2026-12-28 this is how the site is updated ([automatic deploys](#automatic-deploys) are paused). Check `sudo meshly-deploy status` says `paused` first: otherwise its next deploy replaces yours.
 
-Build in WSL from a clean `dev`. If the dashboard changed, run `npm run build` in `web/` first and commit `internal/cp/ui`.
+- **The control plane** comes from meshly-control-plane's `main`, after its CI passed. It serves the dashboard from `internal/cp/ui`, which must be meshly-frontend's build: when the frontend changed, build it (`npx vite build --outDir ../meshly-control-plane/internal/cp/ui --emptyOutDir`) and commit the result to meshly-control-plane first.
+- **The downloads** come from a meshly-agent release: its GitHub release has every file below and a `SHA256SUMS.txt`, or build them from the tag with `package-provider.sh` as below. Add a file `VERSION` holding the release's name (such as `v0.1.1`), so the control plane can tell machines on an older release to update ([0057](decisions/0057-machines-show-their-agent-version.md)).
+
+Before 2026-12-28 both came from the earlier repository's `dev`. Build in WSL from a clean checkout:
 
 ```bash
 export CGO_ENABLED=0
@@ -264,7 +287,7 @@ GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./
 
 `scripts/package-provider.sh` is meshly-agent's. Run it from a release tag there, or set `VERSION=v0.1.0`, so the agent, the CLI and the apps say which release they are (decision [0056](decisions/0056-versions-for-the-agent-cli-and-app.md)). Without either, they say `dev` and their commit.
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent for each CPU, `agent-linux-amd64` and `agent-linux-arm64`; the Mac app, `meshly-desktop-macos`; the lab tools `labs-linux-amd64.tar.gz` and `labs-linux-arm64.tar.gz` when the build had them; and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, `VERSION`, every file in `dist/download/` (the agent for each CPU, `agent-linux-amd64` and `agent-linux-arm64`; the Mac app, `meshly-desktop-macos`; the lab tools `labs-linux-amd64.tar.gz` and `labs-linux-arm64.tar.gz` when the build had them; and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-linux-arm64` (ARM servers), `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
 
 The lab tools need a lab kernel for each CPU: x86-64 for Linux servers and Windows laptops, ARM for Macs. Build them once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` and `ARCH=arm64 scripts/labs-kernel/build.sh CONFIG_ARM Image`. CONFIG and CONFIG_ARM are Firecracker's `microvm-kernel-ci-x86_64-6.1.config` and `microvm-kernel-ci-aarch64-6.1.config` at v1.18.0. On an x86 machine the ARM build needs `gcc-aarch64-linux-gnu`. CI's `labs-kernel` job builds both and keeps each in its cache. Then run `package-provider.sh` with `LABS_KERNEL=vmlinux LABS_KERNEL_ARM64=Image` (`labs-tools.sh` refuses a kernel built for the other CPU). Without one, the package has no lab tools for that CPU and says so: without the x86-64 kernel, Linux servers and Windows laptops can't share with Edorax's labs; without the ARM one, Macs can't. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 

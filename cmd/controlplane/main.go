@@ -39,6 +39,7 @@ func main() {
 	flag.StringVar(&c.ResendKey, "resend-key", envOr("RESEND_API_KEY", ""), "Resend's API key, for the emails this server sends, such as password resets (env RESEND_API_KEY; empty = no email, and no password resets)")
 	flag.StringVar(&c.MailFrom, "mail-from", envOr("MAIL_FROM", ""), `who emails come from, at a domain Resend has verified (env MAIL_FROM; default "Meshly <no-reply@meshlycloud.com>")`)
 	flag.StringVar(&c.MailReplyTo, "mail-reply-to", envOr("MAIL_REPLY_TO", ""), "where replies to emails go, such as support@meshlycloud.com (env MAIL_REPLY_TO; empty = the sender)")
+	flag.StringVar(&c.LabsAlertSlack, "labs-alert-slack", envOr("LABS_ALERT_SLACK_WEBHOOK", ""), "a Slack incoming webhook for the alert when no lab machine is online (env LABS_ALERT_SLACK_WEBHOOK; empty = email to platform admins only)")
 	flag.BoolVar(&c.MailLog, "mail-log", os.Getenv("MAIL_LOG") != "", "write emails to the log instead of sending them, for development only: reset links in a log let its readers in (env MAIL_LOG)")
 	flag.StringVar(&c.MetricsPath, "metrics-db", "metrics.db", "SQLite file for metrics when -vm-url is empty")
 	flag.StringVar(&c.PikoAdmin, "piko-admin", envOr("PIKO_ADMIN", ""), "Piko's admin address for tunnel status, e.g. http://127.0.0.1:8002 (env PIKO_ADMIN)")

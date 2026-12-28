@@ -583,6 +583,14 @@ CREATE TABLE IF NOT EXISTS security_events(
 CREATE INDEX IF NOT EXISTS security_events_user ON security_events(user_id, at);
 CREATE INDEX IF NOT EXISTS security_events_ip ON security_events(ip, at);
 CREATE INDEX IF NOT EXISTS security_events_at ON security_events(at);
+-- The release each machine's agent runs (versions.go, decision 0057); empty
+-- for agents older than v0.1.0, which don't say.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS agent_version TEXT NOT NULL DEFAULT '';
+-- alerts: what each alert last saw and told (labsalert.go, decision 0058):
+-- its state, since when, and when and what it last told the team.
+CREATE TABLE IF NOT EXISTS alerts(
+  name TEXT PRIMARY KEY, state TEXT NOT NULL, since BIGINT NOT NULL,
+  told_state TEXT NOT NULL DEFAULT '', told_at BIGINT NOT NULL DEFAULT 0);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.
