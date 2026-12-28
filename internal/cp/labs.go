@@ -1131,7 +1131,6 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // one with the internet only to a machine that can give it and whose owner
 // allows it (decision 0049).
 func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
-	var id string
 	only := ""
 	if sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
@@ -1139,15 +1138,37 @@ func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, intern
 			only += " AND m.sandbox_internet"
 		}
 	}
-	err := s.db.QueryRow(`SELECT m.id FROM machines m
+	rows, err := s.db.Query(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
 ORDER BY m.org_id IS NULL, m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 1`, proto.RoleLabs, org, arches, mem).Scan(&id)
-	return id, err == nil
+LIMIT 20`, proto.RoleLabs, org, arches, mem)
+	if err != nil {
+		return "", false
+	}
+	defer rows.Close()
+	// A machine whose agent's tunnel is down runs the session, but the
+	// learner's terminal and the lab's checks can't reach it (they go through
+	// the tunnel). So the first machine with its tunnel up wins; one without
+	// is taken only when none with room has it, as before (2026-12-28: an
+	// online machine's tunnel was down for hours).
+	var first string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) != nil {
+			continue
+		}
+		if s.agentTunnels().Connected(id) {
+			return id, true
+		}
+		if first == "" {
+			first = id
+		}
+	}
+	return first, first != ""
 }
 
 // placeLabs gives each starting session without a machine a lab machine of a

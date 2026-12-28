@@ -559,7 +559,10 @@ machines with the `labs` role that report `labs`, while memory is left in
 the machine's offer: an organization's sessions to its own servers first
 (nobody pays there), then to community machines, never to another
 organization's. Next, machines that are not Macs go before Macs (`os`
-`mac`): a Mac's lab machines run nested in its VM, and are slower. A session
+`mac`): a Mac's lab machines run nested in its VM, and are slower. Among those, a machine whose agent's tunnel is up goes
+first, since learners' terminals and the lab's checks reach a session
+through it; one whose tunnel is down takes a session only when no machine
+with its tunnel up has room. A session
 goes only to lab machines whose CPU type (`amd64`, or `arm64` such as a Mac's
 VM) has a build of every machine's image, read from the registry when the
 session is created; an image whose builds can't be read may run on either,
