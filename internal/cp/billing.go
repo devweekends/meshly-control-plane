@@ -213,12 +213,14 @@ func (s *Server) billingOnce(now int64) error {
 	if err := s.storageOnce(now); err != nil {
 		log.Printf("billing: storage: %v", err)
 	}
+	s.forgetSandboxVolumes() // the rows of volumes deleted long ago (sandboxvolumes.go)
 	rate := fmt.Sprintf(`l.units * CASE WHEN l.role = 'standby' THEN %d ELSE %d END`, rateStandbyMC, ratePrimaryMC)
 	rows, err := s.db.Query(`WITH payers AS (
   SELECT consumer_id AS id FROM leases WHERE end_at = 0 AND org_id IS NULL AND consumer_id != '' AND consumer_id != provider_id
   UNION SELECT user_id FROM billing_status WHERE out_since > 0 OR held_at > 0
   UNION SELECT created_by FROM vps WHERE ` + storeKept + `
-  UNION SELECT vps.created_by FROM gateway_ips g JOIN vps ON vps.id = g.vps_id WHERE vps.org_id IS NULL)
+  UNION SELECT vps.created_by FROM gateway_ips g JOIN vps ON vps.id = g.vps_id WHERE vps.org_id IS NULL
+  UNION SELECT v.owner_id FROM sandbox_volumes v JOIN machines m ON m.id = v.machine_id WHERE v.deleted_at = 0 AND m.org_id IS NULL)
 SELECT p.id, u.email, u.name, COALESCE(b.balance_mc, 0),
   COALESCE((SELECT SUM(` + rate + `) FROM leases l WHERE l.consumer_id = p.id AND l.end_at = 0 AND l.org_id IS NULL
     AND l.provider_id != p.id), 0),
@@ -577,7 +579,7 @@ func keptLine(p payer) string {
 	if p.storeHour < 1000 {
 		cost = "less than a credit an hour"
 	}
-	return "What you keep still costs credits while it is kept: VPS disks, snapshots and public addresses, " + cost +
+	return "What you keep still costs credits while it is kept: VPS disks, snapshots, public addresses and sandbox volumes, " + cost +
 		" now. Your balance goes below zero meanwhile; add credits, or delete what you no longer need."
 }
 

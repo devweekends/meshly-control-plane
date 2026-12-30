@@ -483,6 +483,17 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 3. **The build uses the machine's own network** (`--network host`), as a custom template's script does: its `RUN` lines can reach the machine's home or office network. Trust only machines where that is fine until this changes ([0065](decisions/0065-sandbox-templates-from-a-dockerfile.md#what-it-doesnt-do)).
 4. **Try it:** on the dashboard's Sandboxes page, **Your templates > New template**, keep the example, set **Start** to `cd /srv && python3 -m http.server 8000` and **Ready when** to `python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000')"`, and build. It shows **Building v1**, then **Ready · v1** after a few minutes; the file button shows its output. Then start a sandbox with `{"template": "my-app"}` and run `cat /srv/app.py` and `python3 -c "import urllib.request as u; print(u.urlopen('http://localhost:8000').status)"`: the file is there and the server answers 200 at once. The agent's log says `labs: built a template's Dockerfile as localhost/cc-labs-dockerfile:… (…)`. A Dockerfile with `RUN false` shows **Failed** with its output, and the version before stays in use.
 
+**Before sandbox volumes** (2026-12-30, [0066](decisions/0066-sandbox-volumes.md)). The control plane makes its new table and columns itself; nginx needs nothing new. Then, on each lab machine trusted with sandboxes:
+
+1. **New agent and lab tools:** a machine reports `sandbox_volumes` with the agent and the `labguest` from this deploy on. Every template is made again once, in the background, with its two spare disks. Until a machine reports it, a sandbox with a volume answers 503 and the dashboard's **Volumes** card says so. Nothing new to install: volumes are made with `mkfs.ext4`, which lab machines already use for their disks.
+2. **Disk:** each volume is one sparse file in the agent's lab store, `labs/vps-store/volumes/<id>.img` under the agent's state folder. Making one needs free room for its whole size (plus the store's reserve); it then takes only what has been written (`du -h` shows it). A volume stays on its machine: removing the machine from the platform loses its volumes, so tell their owners first. Its files are removed within a minute of their owner deleting it.
+3. **Try it:** on the dashboard's Sandboxes page, **Volumes**, make `my-project` of 1 GB. Start a sandbox with it, with your sandbox key in `KEY`:
+   ```bash
+   curl -s https://meshlycloud.com/sandbox/v1/sandboxes -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+     -d '{"template": "base", "volumes": [{"name": "my-project", "path": "/data"}]}'
+   ```
+   Once it runs, its terminal (or `POST .../exec`) runs `df -h /data && echo kept > /data/a.txt`: `/data` is a disk of about 1 GB. The card shows **In use** with the sandbox's id, and a second sandbox with `my-project` answers 409. End it, start another the same way, and `cat /data/a.txt` says `kept`. The volume's file is on the machine of the first sandbox, and the second ran there too. Pause and resume one: `/data` is still there. Delete the volume once no sandbox has it, and its file goes from the machine.
+
 **Roll back by hand:**
 
 ```bash

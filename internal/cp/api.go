@@ -419,6 +419,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /sandbox/v1/secrets", s.handleSandboxSecretList)
 	mux.HandleFunc("PUT /sandbox/v1/secrets/{name}", s.handleSandboxSecretPut)
 	mux.HandleFunc("DELETE /sandbox/v1/secrets/{name}", s.handleSandboxSecretDelete)
+	// Volumes (decision 0066, sandboxvolumes.go).
+	mux.HandleFunc("GET /sandbox/v1/volumes", s.handleSandboxVolumeList)
+	mux.HandleFunc("POST /sandbox/v1/volumes", s.handleSandboxVolumeCreate)
+	mux.HandleFunc("GET /sandbox/v1/volumes/{name}", s.handleSandboxVolumeGet)
+	mux.HandleFunc("DELETE /sandbox/v1/volumes/{name}", s.handleSandboxVolumeDelete)
 	mux.HandleFunc("GET /v1/routes", s.member(s.handleRoutes))
 	mux.HandleFunc("POST /v1/workloads", s.member(s.handleCreateWorkload))
 	mux.HandleFunc("GET /v1/workloads", s.member(s.handleListWorkloads))

@@ -27,7 +27,10 @@ import (
 //   - each public address given to such a VPS;
 //   - each paused sandbox (decision 0061) on a community machine, by the
 //     memory it saved there (paused_mb, as its agent says), at the snapshot
-//     rate: its disk is a copy of its template's and costs nothing more.
+//     rate: its disk is a copy of its template's and costs nothing more;
+//   - each sandbox volume (decision 0066) kept on a community machine, by
+//     its size, at the disk rate, from when a sandbox with it was placed
+//     until it is deleted.
 //
 // Taking stock once an hour means a thing kept for part of an hour counts for
 // the whole hour if it is there at the round, and not at all if it is gone by
@@ -48,6 +51,7 @@ const (
 type storeHeld struct {
 	disks, diskMB, snaps, snapBlocks, ips int64
 	paused, pausedMB                      int64 // paused sandboxes, and the memory they saved
+	volumes, volumeMB                     int64 // sandbox volumes, and their sizes
 }
 
 // storageMC is what h costs, in millicredits, kept for d.
@@ -56,7 +60,8 @@ func (s *Server) storageMC(h storeHeld, d time.Duration) int64 {
 	perHour := float64(h.diskMB)/1024*b.DiskRate +
 		float64(h.snapBlocks*vpsdisk.BlockSize)/(1<<30)*b.SnapshotRate +
 		float64(h.ips)*b.IPRate +
-		float64(h.pausedMB)/1024*b.SnapshotRate
+		float64(h.pausedMB)/1024*b.SnapshotRate +
+		float64(h.volumeMB)/1024*b.DiskRate
 	return int64(math.Round(perHour * 1000 * d.Hours()))
 }
 
@@ -64,22 +69,25 @@ func (s *Server) storageMC(h storeHeld, d time.Duration) int64 {
 func storeHoldings(q interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, userID string) (map[string]storeHeld, error) {
-	who, whoSandbox, args := "", "", []any{}
+	who, whoSandbox, whoVolume, args := "", "", "", []any{}
 	if userID != "" {
-		who, whoSandbox, args = ` AND vps.created_by = ?`, ` AND s.payer_id = ?`, []any{userID, userID, userID, userID}
+		who, whoSandbox, whoVolume, args = ` AND vps.created_by = ?`, ` AND s.payer_id = ?`, ` AND v.owner_id = ?`, []any{userID, userID, userID, userID, userID}
 	}
-	rows, err := q.Query(`SELECT u, SUM(disks), SUM(disk_mb), SUM(snaps), SUM(blocks), SUM(ips), SUM(paused), SUM(paused_mb) FROM (
-  SELECT vps.created_by AS u, 1 AS disks, vps.disk_mb AS disk_mb, 0 AS snaps, 0 AS blocks, 0 AS ips, 0 AS paused, 0 AS paused_mb
+	rows, err := q.Query(`SELECT u, SUM(disks), SUM(disk_mb), SUM(snaps), SUM(blocks), SUM(ips), SUM(paused), SUM(paused_mb), SUM(vols), SUM(vol_mb) FROM (
+  SELECT vps.created_by AS u, 1 AS disks, vps.disk_mb AS disk_mb, 0 AS snaps, 0 AS blocks, 0 AS ips, 0 AS paused, 0 AS paused_mb, 0 AS vols, 0 AS vol_mb
     FROM vps WHERE `+storeKept+who+`
-  UNION ALL SELECT vps.created_by, 0, 0, 1, sn.blocks, 0, 0, 0
+  UNION ALL SELECT vps.created_by, 0, 0, 1, sn.blocks, 0, 0, 0, 0, 0
     FROM vps_snapshots sn JOIN vps ON vps.id = sn.vps_id
     WHERE sn.state = 'ready' AND vps.org_id IS NULL AND vps.state != '`+vpsDeleted+`'`+who+`
-  UNION ALL SELECT vps.created_by, 0, 0, 0, 0, 1, 0, 0
+  UNION ALL SELECT vps.created_by, 0, 0, 0, 0, 1, 0, 0, 0, 0
     FROM gateway_ips g JOIN vps ON vps.id = g.vps_id
     WHERE vps.org_id IS NULL AND vps.state != '`+vpsDeleted+`'`+who+`
-  UNION ALL SELECT s.payer_id, 0, 0, 0, 0, 0, 1, s.paused_mb
+  UNION ALL SELECT s.payer_id, 0, 0, 0, 0, 0, 1, s.paused_mb, 0, 0
     FROM lab_sessions s JOIN machines m ON m.id = s.machine_id
     WHERE s.kind = 'sandbox' AND s.state = 'stopped' AND s.payer_id != '' AND m.org_id IS NULL`+whoSandbox+`
+  UNION ALL SELECT v.owner_id, 0, 0, 0, 0, 0, 0, 0, 1, v.size_mb
+    FROM sandbox_volumes v JOIN machines m ON m.id = v.machine_id
+    WHERE v.deleted_at = 0 AND m.org_id IS NULL`+whoVolume+`
 ) x GROUP BY u`, args...)
 	if err != nil {
 		return nil, err
@@ -89,7 +97,7 @@ func storeHoldings(q interface {
 	for rows.Next() {
 		var u string
 		var h storeHeld
-		if err := rows.Scan(&u, &h.disks, &h.diskMB, &h.snaps, &h.snapBlocks, &h.ips, &h.paused, &h.pausedMB); err != nil {
+		if err := rows.Scan(&u, &h.disks, &h.diskMB, &h.snaps, &h.snapBlocks, &h.ips, &h.paused, &h.pausedMB, &h.volumes, &h.volumeMB); err != nil {
 			return nil, err
 		}
 		out[u] = h
@@ -152,6 +160,9 @@ func storageReason(h storeHeld, d time.Duration) string {
 	}
 	if h.paused > 0 {
 		parts = append(parts, fmt.Sprintf("%s (%s)", plural(h.paused, "paused sandbox"), sizeWords(h.pausedMB<<20)))
+	}
+	if h.volumes > 0 {
+		parts = append(parts, fmt.Sprintf("%s (%s)", plural(h.volumes, "sandbox volume"), sizeWords(h.volumeMB<<20)))
 	}
 	return "kept for " + roughly(d) + ": " + strings.Join(parts, ", ")
 }

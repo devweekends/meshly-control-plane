@@ -216,10 +216,11 @@ func sandboxTemplateNamed(name string) (sandboxTemplate, bool) {
 // sandboxMachine is the machine a sandbox runs: the same name for all, so
 // every sandbox of one template, memory and CPUs restores one snapshot. It
 // has a network card from its template on (NIC), so that any sandbox can be
-// given the internet (decision 0049); unconnected, it reaches nothing.
+// given the internet (decision 0049); unconnected, it reaches nothing. And
+// spare disks, so that any sandbox can be given volumes (decision 0066).
 func sandboxMachine(image string, packages []string, build, setup string, mem int, cpus float64) proto.LabMachineSpec {
 	return proto.LabMachineSpec{Name: "sandbox", Main: true, Image: image, Packages: packages, Build: build,
-		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus, NIC: true}
+		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus, NIC: true, VolumeSlots: proto.LabVolumeSlotsMax}
 }
 
 // sandboxWarm is what a trusted machine makes ahead of time: the built-in
@@ -362,6 +363,8 @@ type sandboxView struct {
 	// OutgoingAddress: its internet leaves from this fixed address, its
 	// gateway's (decision 0064); none: from its machine's.
 	OutgoingAddress string `json:"outgoing_address,omitempty"`
+	// Volumes: the person's volumes it has, and where (decision 0066).
+	Volumes []sandboxVolumeRef `json:"volumes,omitempty"`
 }
 
 // sandboxNetView is a sandbox's internet (decision 0049): the websites it may
@@ -391,7 +394,7 @@ func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	var b sandboxRow
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress,
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress, &l.volumes,
 		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB, &b.outgoing)
 	return b, err
 }
@@ -440,6 +443,9 @@ func (b sandboxRow) view() sandboxView {
 		json.Unmarshal([]byte(b.metadata), &v.Metadata)
 	}
 	v.Secrets = b.secretNames()
+	for _, r := range b.volumeRefs() {
+		v.Volumes = append(v.Volumes, sandboxVolumeRef{Name: r.Name, Path: r.Path})
+	}
 	if b.egress != "" {
 		v.OutgoingAddress = orElse(b.outgoing, "its gateway's")
 	}
@@ -509,6 +515,9 @@ type sandboxCreateReq struct {
 	// FixedAddress: its internet leaves from its gateway's fixed address
 	// (decision 0064).
 	FixedAddress bool `json:"fixed_address"`
+	// Volumes: the person's volumes it has, each by name, mounted at its
+	// path (decision 0066).
+	Volumes []sandboxVolumeRef `json:"volumes"`
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
@@ -532,6 +541,7 @@ type sandboxPlan struct {
 	// One of the person's templates (decision 0065): its version's id, and
 	// the machines that have it (comma-separated), tried first.
 	templateID, prefer string
+	volumes            []sandboxVolumeRef // its volumes (decision 0066)
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
@@ -607,6 +617,10 @@ func (req *sandboxCreateReq) validate(own *sandboxTemplate) (p sandboxPlan, fiel
 		p.allow = allow
 	}
 	p.fixed = req.FixedAddress
+	if msg := checkVolumeRefs(req.Volumes); msg != "" {
+		return p, "volumes", msg
+	}
+	p.volumes = req.Volumes
 	if len(req.Secrets) > sandboxMaxSandboxKeys {
 		return p, "secrets", fmt.Sprintf("a sandbox has at most %d keys", sandboxMaxSandboxKeys)
 	}
@@ -713,6 +727,11 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, f.status, f.code, f.msg, "secrets")
 		return
 	}
+	vols, keeper, f := s.pickSandboxVolumes(c.user, plan.volumes) // decision 0066
+	if f != nil {
+		labFailField(w, f.status, f.code, f.msg, "volumes")
+		return
+	}
 	var live int
 	s.db.QueryRow(`SELECT COUNT(*) FROM lab_sessions WHERE kind = 'sandbox' AND owner_id = ? AND state IN ('starting','ready')`, c.user).Scan(&live)
 	if live >= sandboxMaxLive {
@@ -741,12 +760,16 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	internet = internet || egress
 	dockerfile := machine.Dockerfile != ""
 	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys, egress: egress,
-		dockerfile: dockerfile, prefer: plan.prefer})
+		dockerfile: dockerfile, prefer: plan.prefer, volumes: len(vols) > 0, machine: keeper})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
+		case keeper != "":
+			msg = "the machine that keeps the volume " + vols[0].name + " can't take this sandbox right now (no room, or it can't give it what it asks for): try again in a minute, or start it without that volume"
 		case s.sandboxMachines(c.org, false, false) == 0:
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
+		case len(vols) > 0 && s.volumeMachines(c.org) == 0:
+			msg = "no machine can give sandboxes volumes yet (it runs sandboxes, and its agent is up to date): start this sandbox without volumes"
 		case dockerfile && s.dockerfileMachines(c.org) == 0:
 			msg = "no machine can make templates from a Dockerfile yet (it runs sandboxes, and its agent is up to date): start this sandbox from a built-in template"
 		case keys && s.secretMachines(c.org) == 0:
@@ -796,11 +819,16 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	if dockerfile {
 		allowance = max(allowance, sandboxTemplateBuildMax)
 	}
+	volsJSON, f := takeSandboxVolumes(tx, id, vols, now) // one sandbox at a time has a volume
+	if f != nil {
+		labFailField(w, f.status, f.code, f.msg, "volumes")
+		return
+	}
 	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
-  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, template_id, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?,?)`,
+  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, template_id, volumes, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?,?,?)`,
 		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
-		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), plan.templateID, now, now+allowance.Milliseconds(), now); err != nil {
+		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), plan.templateID, volsJSON, now, now+allowance.Milliseconds(), now); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -1624,6 +1652,11 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"egress_always":           s.sandboxForcedEgress(u.OrgID),
 		"dockerfile_machines":     s.dockerfileMachines(u.OrgID), // decision 0065
 		"max_templates":           sandboxMaxTemplates,
+		"volume_machines":         s.volumeMachines(u.OrgID), // decision 0066
+		"max_volumes":             sandboxMaxVolumes,
+		"max_volume_gb":           sandboxVolumeMaxGB,
+		"max_volumes_gb":          sandboxVolumesMaxGB,
+		"max_sandbox_volumes":     proto.LabVolumeSlotsMax,
 	})
 }
 

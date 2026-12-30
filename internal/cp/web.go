@@ -224,6 +224,9 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/sandbox-templates/{name}", s.signedIn(s.handleGetMySandboxTemplate))
 	api("PUT /api/v1/sandbox-templates/{name}", s.signedIn(s.handlePutMySandboxTemplate))
 	api("DELETE /api/v1/sandbox-templates/{name}", s.signedIn(s.handleDeleteMySandboxTemplate))
+	api("GET /api/v1/sandbox-volumes", s.signedIn(s.handleListMySandboxVolumes)) // sandboxvolumes.go
+	api("POST /api/v1/sandbox-volumes", s.signedIn(s.handleCreateMySandboxVolume))
+	api("DELETE /api/v1/sandbox-volumes/{name}", s.signedIn(s.handleDeleteMySandboxVolume))
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
 	api("DELETE /api/v1/ssh-keys/{id}", s.signedIn(s.handleDeleteSSHKey))

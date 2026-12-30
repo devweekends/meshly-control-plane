@@ -217,6 +217,11 @@ type HostReport struct {
 	// a Dockerfile (LabMachineSpec.Dockerfile), and makes a template alone
 	// when asked (LabSpec.TemplateOnly): decision 0065.
 	SandboxDockerfile bool `json:"sandbox_dockerfile,omitempty"`
+	// SandboxVolumes: this machine runs sandboxes and gives them volumes
+	// (decision 0066): disks a person keeps, each a file on this machine,
+	// put in a spare disk of the sandbox's (LabMachineSpec.VolumeSlots) and
+	// mounted by its guest agent (labguest.SandboxVolumes).
+	SandboxVolumes bool `json:"sandbox_volumes,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -802,6 +807,10 @@ type SyncResponse struct {
 	// 0046), for a machine trusted with sandboxes to make ahead of time, one
 	// at a time, so a sandbox's first start needn't wait for them.
 	SandboxTemplates []LabMachineSpec `json:"sandbox_templates,omitempty"`
+	// VolumesGone are sandbox volumes deleted lately (decision 0066) that
+	// were kept on this machine: it removes their files, once no session it
+	// runs has them. It never removes a volume's file that isn't listed.
+	VolumesGone []string `json:"volumes_gone,omitempty"`
 }
 
 type KeyRequest struct {
@@ -936,7 +945,28 @@ type LabSpec struct {
 	// template of its one machine, as a session's first start would, says
 	// ready (with the build's output in LabReport.Log) and starts nothing.
 	TemplateOnly bool `json:"template_only,omitempty"`
+	// Volumes: a sandbox's volumes (decision 0066), at most as many as its
+	// machine's VolumeSlots: disks of the person's that outlive it, each a
+	// file on this machine, in the spare disk of its Slot, mounted at Path.
+	Volumes []LabVolume `json:"volumes,omitempty"`
 }
+
+// LabVolume is one of a sandbox's volumes (decision 0066).
+type LabVolume struct {
+	ID     string `json:"id"`      // its file's name on the machine (sv_...)
+	Slot   int    `json:"slot"`    // the spare disk it takes: 1 or 2
+	Path   string `json:"path"`    // where the sandbox has it: an absolute path
+	SizeMB int    `json:"size_mb"` // its size, which never changes
+	// New: no sandbox had it ready yet, so nothing is on it: its machine
+	// makes it (an empty ext4 disk of SizeMB), in place of a file an
+	// earlier start that failed may have left. A volume that isn't new and
+	// whose file isn't on the machine fails the sandbox.
+	New bool `json:"new,omitempty"`
+}
+
+// LabVolumeSlotsMax is how many spare disks a sandbox's machine has for
+// volumes, and so how many volumes a sandbox may have.
+const LabVolumeSlotsMax = 2
 
 // LabEgress is how a sandbox's filter reaches the internet through a gateway
 // (decision 0064): over TLS to Gateway, whose certificate's key is Pin, it
@@ -1003,6 +1033,11 @@ type LabMachineSpec struct {
 	// on, so a snapshot restored from it can be given the internet (agent
 	// sandboxes, decision 0049). Unconnected, it reaches nothing.
 	NIC bool `json:"nic,omitempty"`
+	// VolumeSlots: the machine has this many spare disks from its template's
+	// first boot on (decision 0066), small and empty, so that a copy
+	// restored from it can have volumes in their place (LabSpec.Volumes). 0:
+	// none (every other template keeps its key).
+	VolumeSlots int `json:"volume_slots,omitempty"`
 }
 
 // LabReport is how a lab session is on its machine.

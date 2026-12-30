@@ -576,7 +576,7 @@ VALUES (?, ?, 'ubuntu', 500, 512, 2, ?, ?, 'off', ?, ?, ?, ?)`, id, id, a.ID, or
 
 	// Out of credits: she is told, and nothing of hers stops.
 	s.billingOnce(now + 31*hour + 60_000)
-	if out := mails.next(t, "billing-out"); !strings.Contains(out.Text, "VPS disks, snapshots and public addresses, 150 an hour") ||
+	if out := mails.next(t, "billing-out"); !strings.Contains(out.Text, "VPS disks, snapshots, public addresses and sandbox volumes, 150 an hour") ||
 		strings.Contains(out.Text, "power off") {
 		t.Fatalf("out of credits for keeping things:\n%s", out.Text)
 	}

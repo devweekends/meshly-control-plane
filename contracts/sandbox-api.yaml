@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.8.0
+  version: 0.9.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
@@ -150,6 +150,22 @@ info:
     cost nothing. A machine that never built a version builds it on its
     first sandbox there, so that first start may take minutes.
 
+    Volumes (decision 0066): a person keeps disks that outlive sandboxes by
+    name (POST /volumes), and a sandbox made with volumes: [{"name":
+    "my-project", "path": "/data"}] has one at /data: what it writes there is
+    there for the next sandbox made with that volume. A volume is in one
+    sandbox at a time (409 conflict while a sandbox that starts, runs or is
+    paused has it), at most 2 a sandbox. It is made empty (ext4) on the
+    machine of the first sandbox that has it, and stays on that machine: its
+    sandboxes run there, so one with a volume waits for that machine (503
+    no_capacity while it is offline or full; 410 gone once it was removed,
+    with the volume), and a sandbox's volumes must be on one machine. A
+    volume is not copied off its machine yet. Its folder may not be one the
+    sandbox's system needs (/etc, /usr, /proc...), nor inside another
+    volume's. A paused sandbox keeps its volumes. At most 10 volumes of 1 to
+    20 GB each (5 by default), 50 GB together; on a community machine one is
+    billed as storage for its size. Deleting one deletes what it holds.
+
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
 servers:
@@ -163,6 +179,7 @@ tags:
   - name: terminal
   - name: secrets
   - name: templates
+  - name: volumes
 paths:
   /templates:
     get:
@@ -280,14 +297,15 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "409": { description: "not_ready (field template): no version of your template has built, or the one named hasn't. conflict: the Idempotency-Key was used with another body. not_supported: see the field.", $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready (field template): no version of your template has built, or the one named hasn't. conflict: the Idempotency-Key was used with another body, or a volume is in another sandbox, or its volumes are on different machines. not_supported: see the field.", $ref: "#/components/responses/Error" }
+        "410": { description: "gone: the machine that kept one of its volumes was removed, and the volume with it.", $ref: "#/components/responses/Error" }
         "429":
           description: "rate_limited: the person has 20 sandboxes running or starting."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503":
-          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet."
+          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet; with volumes, their machine is offline or full, or no machine keeps volumes yet."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -527,6 +545,69 @@ paths:
         "200": { description: Deleted. }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /volumes:
+    get:
+      tags: [volumes]
+      operationId: listVolumes
+      summary: Your volumes
+      responses:
+        "200":
+          description: By name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [volumes]
+                properties:
+                  volumes: { type: array, items: { $ref: "#/components/schemas/Volume" } }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [volumes]
+      operationId: createVolume
+      summary: Make a volume
+      description: Made empty. It gets its machine, and its disk, with the first sandbox that has it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VolumeRequest" }
+      responses:
+        "201":
+          description: Made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { description: "conflict: you keep a volume by that name, or 10 volumes, or this one would take yours past 50 GB.", $ref: "#/components/responses/Error" }
+  /volumes/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,39}$" }
+    get:
+      tags: [volumes]
+      operationId: getVolume
+      summary: One of your volumes
+      responses:
+        "200":
+          description: The volume.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [volumes]
+      operationId: deleteVolume
+      summary: Delete a volume, and what it holds
+      description: For good. Its machine removes its disk once it hears, within minutes.
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "conflict: a sandbox has it (one that starts, runs or is paused): end that one first.", $ref: "#/components/responses/Error" }
   /sandboxes/{id}/timeout:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -916,6 +997,11 @@ components:
         fixed_address:
           type: boolean
           description: "Its internet leaves from its gateway's fixed address, never its machine's (decision 0064). Default false."
+        volumes:
+          type: array
+          maxItems: 2
+          items: { $ref: "#/components/schemas/VolumeRef" }
+          description: "Your volumes it has, and where: what it writes there is kept for the next sandbox made with them (decision 0066)."
     Sandbox:
       type: object
       required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
@@ -953,6 +1039,37 @@ components:
         previews: { type: array, items: { $ref: "#/components/schemas/Preview" }, description: "While it is starting, running or paused: its shared ports (decision 0062)." }
         secrets: { type: array, items: { type: string }, description: "The names of the API keys it was made with (decision 0063)." }
         outgoing_address: { type: string, description: "With a fixed outgoing address: the address websites see its connections come from, its gateway's (decision 0064)." }
+        volumes: { type: array, items: { $ref: "#/components/schemas/VolumeRef" }, description: "Your volumes it has, and where (decision 0066)." }
+    Volume:
+      type: object
+      description: A disk that outlives sandboxes (decision 0066).
+      required: [name, size_gb, state, created_at]
+      properties:
+        name: { type: string }
+        size_gb: { type: integer }
+        state: { type: string, enum: [new, ready, in_use], description: "new: no sandbox has had it yet, so it holds nothing. ready: it holds what sandboxes wrote to it. in_use: the sandbox in sandbox has it now." }
+        sandbox: { type: string, description: "in_use: the sandbox that has it." }
+        unavailable: { type: string, description: "Why no sandbox can have it now: its machine is offline, no longer runs sandboxes, or was removed." }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, description: "When a sandbox last got it." }
+    VolumeRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, pattern: "^[a-z][a-z0-9-]{0,39}$" }
+        size_gb: { type: integer, minimum: 1, maximum: 20, default: 5 }
+    VolumeRef:
+      type: object
+      additionalProperties: false
+      required: [name, path]
+      properties:
+        name: { type: string, description: "One of your volumes." }
+        path:
+          type: string
+          maxLength: 200
+          pattern: "^(/[A-Za-z0-9._-]+)+$"
+          description: "Where the sandbox has it: an absolute folder, made if missing, such as /data or /work/cache. Not /, /var, nor under /proc, /sys, /dev, /run, /boot, /etc, /usr, /bin, /sbin, /lib*, /tmp; not inside another of its volumes."
     Secret:
       type: object
       description: An API key, without its value (decision 0063).

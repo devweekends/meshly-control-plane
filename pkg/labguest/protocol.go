@@ -122,6 +122,9 @@ type Request struct {
 	// sandbox_env.go). With it, an init's Env is the variables every later
 	// run, exec and shell gets: the keys' placeholders.
 	CA string `json:"ca,omitempty"`
+	// Volumes: what a mount mounts, or an unmount writes out and unmounts
+	// (decision 0066, sandbox_volumes.go).
+	Volumes []VolumeMount `json:"volumes,omitempty"`
 }
 
 // ExecResult answers an exec, with the Labs API's field names.
@@ -148,6 +151,8 @@ type Pong struct {
 	Dial string `json:"dial,omitempty"`
 	// Env is SandboxEnv when an init takes a CA and variables too.
 	Env string `json:"env,omitempty"`
+	// Vol is SandboxVolumes when it answers the mount and unmount ops too.
+	Vol string `json:"vol,omitempty"`
 }
 
 // PTYReply answers a pty request before the frames start.

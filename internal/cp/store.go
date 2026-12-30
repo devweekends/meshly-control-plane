@@ -707,6 +707,23 @@ CREATE TABLE IF NOT EXISTS sandbox_templates(
 CREATE INDEX IF NOT EXISTS sandbox_templates_build ON sandbox_templates(build_id);
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS template_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_dockerfile BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandbox volumes (sandboxvolumes.go, decision 0066): a person's disks that
+-- outlive their sandboxes. machine_id: the machine that keeps it ('' until a
+-- sandbox with it is placed); formatted: a sandbox had it ready, so it holds
+-- what was written to it; session_id: the last sandbox given it, which has it
+-- while that sandbox lives; deleted_at > 0: deleted (its machine is told to
+-- remove its file for a week). lab_sessions.volumes: a sandbox's volumes
+-- (JSON [{id, name, path, slot}]; '': none). sandbox_volumes (machines): the
+-- machine gives sandboxes volumes.
+CREATE TABLE IF NOT EXISTS sandbox_volumes(
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, size_mb INTEGER NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '', formatted BOOLEAN NOT NULL DEFAULT FALSE, session_id TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0, deleted_at BIGINT NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS sandbox_volumes_name ON sandbox_volumes(owner_id, name) WHERE deleted_at = 0;
+CREATE INDEX IF NOT EXISTS sandbox_volumes_session ON sandbox_volumes(session_id);
+CREATE INDEX IF NOT EXISTS sandbox_volumes_machine ON sandbox_volumes(machine_id);
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS volumes TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_volumes BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

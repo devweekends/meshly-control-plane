@@ -355,15 +355,16 @@ type labRow struct {
 	pausedAt                                                                       int64  // a sandbox: when it last paused (0: never; sandboxpause.go)
 	secrets                                                                        string // a sandbox's keys' names, JSON ('': none; sandboxsecrets.go)
 	egress                                                                         string // a sandbox's token for its gateway ('': none; sandboxegress.go)
+	volumes                                                                        string // a sandbox's volumes, JSON ('': none; sandboxvolumes.go)
 }
 
 const labCols = `id, COALESCE(org_id, ''), learner, lab_slug, lab_version, spec, state, power, progress, error, machine_id,
-  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet, paused_at, secrets, egress_token`
+  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet, paused_at, secrets, egress_token, volumes`
 
 func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	var l labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress, &l.volumes)
 	return l, err
 }
 
@@ -1149,6 +1150,10 @@ type labNeeds struct {
 	// are machines that have it already (comma-separated), tried first.
 	dockerfile bool
 	prefer     string
+	// volumes: a sandbox with volumes (decision 0066) needs a machine that
+	// gives them; machine, when set, is the one machine that keeps them.
+	volumes bool
+	machine string
 }
 
 // labMachineWithRoom is an online lab machine with memory for mem MB more
@@ -1165,9 +1170,11 @@ type labNeeds struct {
 // a machine that can pause it (decision 0061); one with API keys only to a
 // machine whose filter can add them (decision 0063); one with a fixed
 // outgoing address only to a machine whose filter sends it through a
-// gateway (decision 0064).
+// gateway (decision 0064); one with volumes only to a machine that gives
+// them, and the one that keeps them once they are kept (decision 0066).
 func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds) (string, bool) {
 	only := ""
+	args := []any{proto.RoleLabs, org}
 	if needs.sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
 		if needs.internet {
@@ -1185,6 +1192,13 @@ func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds)
 		if needs.dockerfile {
 			only += " AND m.sandbox_dockerfile"
 		}
+		if needs.volumes {
+			only += " AND m.sandbox_volumes"
+		}
+		if needs.machine != "" {
+			only += " AND m.id = ?"
+			args = append(args, needs.machine)
+		}
 	}
 	rows, err := s.db.Query(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
@@ -1193,7 +1207,7 @@ WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.o
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
 ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 20`, proto.RoleLabs, org, arches, mem, needs.prefer)
+LIMIT 20`, append(args, arches, mem, needs.prefer)...)
 	if err != nil {
 		return "", false
 	}
@@ -1224,33 +1238,38 @@ LIMIT 20`, proto.RoleLabs, org, arches, mem, needs.prefer)
 // had room for in time.
 func (s *Server) placeLabs() {
 	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', on_timeout = 'pause', secrets != '', egress_token != '',
-  template_id != '', COALESCE((SELECT t.machines FROM sandbox_templates t WHERE t.id = lab_sessions.template_id), '') FROM lab_sessions
+  template_id != '', COALESCE((SELECT t.machines FROM sandbox_templates t WHERE t.id = lab_sessions.template_id), ''), volumes != '',
+  COALESCE((SELECT MIN(v.machine_id) FROM sandbox_volumes v WHERE v.session_id = lab_sessions.id AND v.machine_id <> ''), '') FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org, arches, kind, prefer             string
-		mem                                       int
-		created                                   int64
-		internet, pause, keys, egress, dockerfile bool
+		id, org, arches, kind, prefer, keeper              string // keeper: the machine that keeps its volumes
+		mem                                                int
+		created                                            int64
+		internet, pause, keys, egress, dockerfile, volumes bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause, &w.keys, &w.egress, &w.dockerfile, &w.prefer)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause, &w.keys, &w.egress, &w.dockerfile, &w.prefer, &w.volumes, &w.keeper)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
 		// A template's build (decision 0065) goes where its sandboxes would.
 		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox" || w.kind == "build", internet: w.internet, pause: w.pause,
-			secrets: w.keys, egress: w.egress, dockerfile: w.dockerfile, prefer: w.prefer})
+			secrets: w.keys, egress: w.egress, dockerfile: w.dockerfile, prefer: w.prefer, volumes: w.volumes, machine: w.keeper})
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
 				switch {
+				case w.kind == "sandbox" && w.keeper != "":
+					why = "the machine that keeps its volumes had no room for it (or went offline)"
+				case w.kind == "sandbox" && w.volumes:
+					why = "no machine that gives sandboxes volumes (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "build":
 					why = "no machine that builds templates from a Dockerfile (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox" && w.dockerfile:
@@ -1277,7 +1296,8 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 			continue
 		}
 		res, err := tx.Exec(`UPDATE lab_sessions SET machine_id = ?, progress = '{"step":"place","percent":2}' WHERE id = ? AND machine_id = ''`, machine, w.id)
-		if n, _ := res.RowsAffected(); err == nil && n == 1 && bumpVersion(tx, machine) == nil {
+		// Its volumes are kept where it runs (decision 0066).
+		if n, _ := res.RowsAffected(); err == nil && n == 1 && (!w.volumes || placeSandboxVolumes(tx, w.id, machine)) && bumpVersion(tx, machine) == nil {
 			labSessionEvent(tx, w.id, "session", "info", "Placed on a lab machine")
 			if tx.Commit() == nil {
 				s.waits.wake(machine)
@@ -1526,6 +1546,9 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 		if spec.Sandbox && l.egress != "" {
 			spec.Egress = s.specEgress(l.id, l.egress) // decision 0064
 		}
+		if spec.Sandbox {
+			spec.Volumes = s.specVolumes(l) // decision 0066
+		}
 		out = append(out, spec)
 	}
 	return out, rows.Err()
@@ -1575,6 +1598,7 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
   expires_at = CASE WHEN kind = 'sandbox' THEN CAST(? AS BIGINT) + timeout_seconds * 1000 ELSE expires_at END WHERE id = ?`, now, now, rep.ID)
 				if kind == "sandbox" {
 					noteTemplateMachine(tx, machineID, rep.ID) // it has the sandbox's template now (decision 0065)
+					formatSandboxVolumes(tx, rep.ID)           // its volumes hold what it writes (decision 0066)
 				}
 				switch rep.Woke { // a paused sandbox, resumed (decision 0061)
 				case "memory":
