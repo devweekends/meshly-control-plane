@@ -22,11 +22,13 @@ install -m 644 $U/Meshly.zip $U/agent-linux-amd64 /opt/meshly/download/
 # The CLI, under its name meshly-* or its old name ccloud-* (decision 0033):
 # the control plane hands each out under either. For Linux, and for people's
 # own Macs and Windows PCs when they came along.
-# The Mac app (meshly-desktop-macos), the ARM agent (the Mac's VM) and the lab
-# tools (labs-linux-*.tar.gz) go too when the upload has them.
-for f in $U/meshly-linux-amd64 $U/ccloud-linux-amd64 $U/meshly-macos-arm64 $U/meshly-macos-amd64 $U/meshly-windows-amd64.exe \
+# The Mac app (meshly-desktop-macos), the ARM agent (ARM servers and the Mac's
+# VM), the ARM CLI and the lab tools (labs-linux-*.tar.gz) go too when the
+# upload has them. VERSION says which release the downloads are: the control
+# plane tells machines on an older one to update (decision 0057).
+for f in $U/meshly-linux-amd64 $U/ccloud-linux-amd64 $U/meshly-linux-arm64 $U/ccloud-linux-arm64 $U/meshly-macos-arm64 $U/meshly-macos-amd64 $U/meshly-windows-amd64.exe \
   $U/ccloud-macos-arm64 $U/ccloud-macos-amd64 $U/ccloud-windows-amd64.exe \
-  $U/meshly-desktop-macos $U/agent-linux-arm64 $U/labs-linux-amd64.tar.gz $U/labs-linux-arm64.tar.gz; do
+  $U/meshly-desktop-macos $U/agent-linux-arm64 $U/labs-linux-amd64.tar.gz $U/labs-linux-arm64.tar.gz $U/VERSION; do
   [ -f "$f" ] && install -m 644 "$f" /opt/meshly/download/
 done
 echo "control plane updated (old binary: controlplane.old-$TS); downloads updated"

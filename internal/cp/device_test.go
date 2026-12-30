@@ -151,4 +151,11 @@ func TestInstallScript(t *testing.T) {
 		strings.Contains(script, "brew install") { // a Mac needs no Homebrew: the app gets Lima itself
 		t.Fatalf("install.sh: %d\n%.300s", resp.StatusCode, script)
 	}
+	// Each CPU's own build, on servers with no terminal too: a failed redirect
+	// on a bare ":" ends dash, so it is tried in a subshell.
+	for _, want := range []string{"x86_64 | amd64) ARCH=amd64", "aarch64 | arm64) ARCH=arm64", "/download/meshly-linux-$ARCH", "( : < /dev/tty )"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("install.sh has no %q", want)
+		}
+	}
 }

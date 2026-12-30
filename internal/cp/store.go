@@ -130,6 +130,12 @@ ALTER TABLE workloads ADD COLUMN IF NOT EXISTS digest_at BIGINT NOT NULL DEFAULT
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_from TEXT NOT NULL DEFAULT '';
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS rollout_error TEXT NOT NULL DEFAULT '';
+-- desktop_codes: the desktop app signing in through the browser (desktopauth.go,
+-- decision 0047). Only the code's hash is kept, with the PKCE challenge the app
+-- sent; the app trades the code for a session once, within two minutes.
+CREATE TABLE IF NOT EXISTS desktop_codes(
+  code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, challenge TEXT NOT NULL,
+  created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL);
 -- source: where an app built from source comes from (JSON, builds.go); '' for an image.
 ALTER TABLE workloads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
 -- config_rev counts changes to an app's variables and secrets, and each copy
@@ -374,6 +380,19 @@ ALTER TABLE vps ADD COLUMN IF NOT EXISTS daily_snapshots BOOLEAN NOT NULL DEFAUL
 -- once move_at has passed; until then programs inside are warned (metadata).
 -- 0: it starts at once (or has started).
 ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_at BIGINT NOT NULL DEFAULT 0;
+-- A planned move that copies first (decision 0054). move_precopy: its new
+-- machine (move_to) restores its newest copy ahead of the move while it runs
+-- on, and its machine drains it only after; move_ready_seq is the copy the
+-- new machine holds in full, move_doing how far it is with the next.
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_precopy BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_ready_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS move_doing TEXT NOT NULL DEFAULT '';
+-- A VPS that keeps failing to start on its machine (O-5 in the VPS move test
+-- of 2026-12-25): failing_since, as its machine says, is when its tries began
+-- to fail with nothing gained since (0: they don't); fail_moves counts the
+-- moves that made since it last ran (at most failMovesMax).
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS failing_since BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS fail_moves INTEGER NOT NULL DEFAULT 0;
 -- Who may open a shared port's link (decision 0042): comma-separated CIDR
 -- ranges; '' for anyone.
 ALTER TABLE vps_ports ADD COLUMN IF NOT EXISTS allow TEXT NOT NULL DEFAULT '';
@@ -484,6 +503,16 @@ CREATE TABLE IF NOT EXISTS lab_idempotency(
 CREATE TABLE IF NOT EXISTS lab_tickets(
   ticket_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, machine TEXT NOT NULL, term_cols INTEGER NOT NULL,
   term_rows INTEGER NOT NULL, origins TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+-- The labs log (labslog.go, the admin's Labs page): what happened to a lab
+-- session or a lab machine, kept two weeks. topic is session, machine,
+-- terminal or api; level info, warn or error; org_id the session's or the
+-- machine's organization (NULL: the community cloud).
+CREATE TABLE IF NOT EXISTS lab_events(
+  id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, org_id TEXT, session_id TEXT NOT NULL DEFAULT '',
+  machine_id TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL, level TEXT NOT NULL, what TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS lab_events_at ON lab_events(at);
+-- When a lab key last called the Labs API (to the minute).
+ALTER TABLE lab_keys ADD COLUMN IF NOT EXISTS last_used_at BIGINT NOT NULL DEFAULT 0;
 -- A single-use pass for a VPS's terminal (tunnel.go): a minute, one VPS and
 -- person, for a dashboard served from another host.
 CREATE TABLE IF NOT EXISTS vps_tickets(
@@ -543,6 +572,25 @@ ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_trusted BOOLEAN NOT NULL D
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS internet TEXT NOT NULL DEFAULT '';
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS net_blocked TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_internet BOOLEAN NOT NULL DEFAULT FALSE;
+-- The security log (decision 0055, securitylog.go): sign-ups, sign-ins, failed
+-- sign-ins and changes to how an account is protected, with the address and
+-- browser or app each came from. user_id is '' for a failed sign-in to an email
+-- with no account (email_key stands for it). Rows go after a year.
+CREATE TABLE IF NOT EXISTS security_events(
+  id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, user_id TEXT NOT NULL DEFAULT '', email_key TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL, method TEXT NOT NULL DEFAULT '', client TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS security_events_user ON security_events(user_id, at);
+CREATE INDEX IF NOT EXISTS security_events_ip ON security_events(ip, at);
+CREATE INDEX IF NOT EXISTS security_events_at ON security_events(at);
+-- The release each machine's agent runs (versions.go, decision 0057); empty
+-- for agents older than v0.1.0, which don't say.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS agent_version TEXT NOT NULL DEFAULT '';
+-- alerts: what each alert last saw and told (labsalert.go, decision 0058):
+-- its state, since when, and when and what it last told the team.
+CREATE TABLE IF NOT EXISTS alerts(
+  name TEXT PRIMARY KEY, state TEXT NOT NULL, since BIGINT NOT NULL,
+  told_state TEXT NOT NULL DEFAULT '', told_at BIGINT NOT NULL DEFAULT 0);
 -- Real billing (billing.go, decision 0052). A ledger row's kind: usage (a
 -- lease's consumer paid), earning (its machine's owner earned), storage (a
 -- disk, snapshot or address the person keeps), welcome, purchase (a payment,

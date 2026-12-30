@@ -7,8 +7,9 @@ import (
 )
 
 // CPU types. Machines were all x86 (linux/amd64) until Macs joined: on a Mac
-// with an Apple chip the agent runs in an ARM Linux VM (linux/arm64), so it can
-// run only images that have a build for ARM. Each agent reports its CPU type
+// with an Apple chip the agent runs in an ARM Linux VM (linux/arm64). ARM Linux
+// servers join too. Both can run only images that have a build for ARM. Each
+// agent reports its CPU type
 // (machines.arch, Go's names: amd64, arm64); agents from before that report
 // nothing, and they all run on x86.
 //
@@ -60,7 +61,7 @@ func imagePlatforms(q querier, image, digest string) []string {
 }
 
 // labArchList is the CPU types lab machines have: x86 servers and laptops,
-// and the ARM VM of a Mac.
+// and ARM servers and the VM of a Mac.
 var labArchList = []string{"amd64", "arm64"}
 
 // archesFor is the lab CPU types (labArchList) an image built for platforms

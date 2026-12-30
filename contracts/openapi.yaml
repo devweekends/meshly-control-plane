@@ -396,6 +396,34 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { server: { type: string }, tunnel_url: { type: string } } }
+  /api/v1/desktop/latest:
+    get:
+      tags: [provide]
+      summary: The latest desktop app, for the app to update itself (public, decision 0060)
+      description: |
+        The release Meshly.zip says it is (Meshly/VERSION inside it), and the
+        SHA-256 and size of the file this system downloads from
+        {server}/download/{file}. The app downloads only from its own server's
+        address and checks the file against these before using it. The Mac app
+        is offered only while the downloads folder's VERSION names the same
+        release as the zip.
+      security: []
+      parameters:
+        - { name: os, in: query, schema: { type: string, enum: [windows, mac] }, description: "default windows" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string, description: "a release, vMAJOR.MINOR.PATCH" }
+                  file: { type: string, enum: [Meshly.zip, meshly-desktop-macos] }
+                  url: { type: string }
+                  sha256: { type: string }
+                  size: { type: integer, format: int64 }
+        "400": { description: "os is neither windows nor mac" }
+        "404": { description: "no desktop app here, one that doesn't say which release it is, or (Mac) downloads halfway through being replaced" }
   /api/v1/downloads:
     get:
       tags: [provide]
@@ -1164,6 +1192,36 @@ paths:
       summary: Memory shared by status, apps by state and failover times over time (VictoriaMetrics)
       parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Minutes" }]
       responses: { "200": { description: Series keyed by status } }
+  /api/v1/admin/labs:
+    get:
+      tags: [admin]
+      summary: "The Labs page, platform admin only: lab sessions, lab machines, learners, health checks and the labs log"
+      parameters:
+        - { $ref: "#/components/parameters/Org" }
+        - { name: level, in: query, schema: { type: string, enum: [problems] }, description: "problems: only the log's warnings and errors" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  now: { type: integer, description: "the server's time, ms" }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, enum: [machines, connections, api, sessions, terminals] }
+                        title: { type: string }
+                        status: { type: string, enum: [ok, warn, bad, idle], description: "idle: nothing to judge, such as no machine online" }
+                        detail: { type: string }
+                  counts: { type: object, description: "live sessions by state and how many are sandboxes, open terminals, learners now, in the last day, the last week and ever (each platform's own learner ids), the last day's starts and failures, lab machines sharing, online and connected (the agent's tunnel up), people who share, memory free" }
+                  machines: { type: array, items: { type: object }, description: "machines that share with labs, or whose agent could: owner, status, tunnel, error, memory, memory used and sessions" }
+                  keys: { type: array, items: { type: object }, description: "service keys not revoked: prefix, name, cloud, when made and last call (to the minute); never the key" }
+                  sessions: { type: array, items: { type: object }, description: "the live sessions first, then the newest, 60 in all, with their machine" }
+                  events: { type: array, items: { type: object }, description: "the labs log, newest first, 200 at most, kept two weeks: sessions, lab machines, terminals and the Labs API's refusals (the same refusal once a minute)" }
+        "403": { $ref: "#/components/responses/Error" }
   /api/v1/admin/users:
     get:
       tags: [admin]
@@ -2056,6 +2114,8 @@ components:
         pool_ms: { type: integer }
         busy_pct: { type: number }
         earned: { type: number }
+        agent_version: { type: string, description: "the release its agent runs, such as v0.1.0; absent for agents older than v0.1.0 (decision 0057)" }
+        update_to: { type: string, description: "the release on this server's downloads, when this machine's agent is older: its owner should download the app again or run meshly update" }
     JoinInfo:
       type: object
       properties:
@@ -2227,6 +2287,10 @@ components:
               description: "one VPS only, its machine online: where it could move now, best first"
               items: { type: object, properties: { name: { type: string }, online_pct: { type: integer } } }
             machine_online_pct: { type: integer, description: "one VPS only: how much of its life its machine has been online" }
+            move_copying: { type: boolean, description: "a planned move that copies first (decision 0054): its new machine fetches its disk ahead while it runs on" }
+            move_copied: { type: integer, description: "copying first: the copy its new machine holds in full" }
+            move_progress: { type: string, description: "copying first: how far its new machine is with the next, e.g. 420 of 940 MB (45%)" }
+            restoring: { type: string, description: "while it is made: how far its machine is with restoring its copy, e.g. 420 of 940 MB (45%)" }
         ssh:
           type: object
           description: one VPS only

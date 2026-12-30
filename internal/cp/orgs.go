@@ -187,7 +187,7 @@ func (s *Server) serverKeyOf(u account, fresh bool) (serverKeyView, error) {
 		}
 	}
 	return serverKeyView{OrgName: u.OrgName, ServerKey: key,
-		Download:    "sudo curl -fsSL " + s.publicURL() + "/download/meshly-linux-amd64 -o /usr/local/bin/meshly && sudo chmod +x /usr/local/bin/meshly",
+		Download:    "sudo curl -fsSL " + s.publicURL() + "/download/meshly-linux-$(uname -m) -o /usr/local/bin/meshly && sudo chmod +x /usr/local/bin/meshly",
 		JoinCommand: "sudo meshly join --server " + s.publicURL() + " --key " + key}, nil
 }
 

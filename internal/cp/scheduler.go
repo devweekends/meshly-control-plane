@@ -246,7 +246,10 @@ VALUES(?, ?, ?, ?, ?, 'assigned', ?, (SELECT config_rev FROM workloads WHERE id 
 
 // pick chooses the best machine with room for w under strategy, or none.
 func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (candidate, bool) {
-	rows, err := tx.Query(machineQuery + ` AND m.status = 'online' AND m.role = '' ORDER BY m.created_at`) // builders run no apps
+	// Builders run no apps. A machine that joined but has not checked in yet
+	// (synced_at) has not said its CPU type, and no type counts as x86
+	// (arch.go): an ARM one would be given an app it can't run.
+	rows, err := tx.Query(machineQuery + ` AND m.status = 'online' AND m.synced_at > 0 AND m.role = '' ORDER BY m.created_at`)
 	if err != nil {
 		log.Printf("scheduler: %v", err)
 		return candidate{}, false
@@ -297,7 +300,7 @@ func (s *Server) pick(tx *sql.Tx, w workloadRow, strategy Strategy, now int64) (
 		if c.mineHere != 0 || c.failedHere != 0 || c.FreeCPUMilli < w.cpu || c.FreeMemMB < w.mem || !strategy.Eligible(w, c) {
 			continue
 		}
-		if !c.x86() { // a Mac's ARM VM: only a build for its CPU (arch.go)
+		if !c.x86() { // an ARM server or a Mac's VM: only a build for its CPU (arch.go)
 			if !platformsRead {
 				platforms, platformsRead = imagePlatforms(tx, w.image, w.digest), true
 			}

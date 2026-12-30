@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -243,10 +244,19 @@ VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Nam
 		fail(w, 500, err.Error())
 		return
 	}
+	method, joined := methodPassword, ""
 	if viaProvider {
 		s.addSignin(id, pending.identity())
 		dropCookie(w, r, pendingCookie, securePendingCookie)
+		method = pending.Provider
 	}
+	switch c.Org.Mode {
+	case "invite":
+		joined = "joined an organization with an invite link"
+	case "create":
+		joined = "made an organization"
+	}
+	s.logSecurity(r, secEvent{UserID: id, Kind: evSignup, Method: method, Detail: joined})
 	if orgID == "" {
 		s.db.Exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, kind, at) VALUES(?,?,'welcome credits','welcome',?)`, id, welcomeMC, now)
 	}
@@ -268,7 +278,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// that must wait learns nothing; a wrong password and an unknown email
 	// count the same.
 	now := time.Now()
-	keys := signinKeys("login", s.emailKey(c.Email), s.limitIP(r))
+	keys := signinKeys("login", s.emailKey(c.Email), s.trustedIP(r))
 	if wait := s.waitFor(keys, now); wait > 0 {
 		tooMany(w, wait, "too many wrong passwords: reset your password, or wait")
 		return
@@ -278,6 +288,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 WHERE u.email = ?`, normEmail(c.Email)), &hash)
 	if err == nil && hash == "" {
 		// Made with Google or GitHub, and no password set yet.
+		s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: methodPassword, Detail: "no password set"})
 		if clientOf(r) == "web" {
 			fail(w, 401, "this account signs in with "+s.signinNames(u.ID)+": use that button")
 		} else {
@@ -287,6 +298,11 @@ WHERE u.email = ?`, normEmail(c.Email)), &hash)
 	}
 	if err != nil || !passwordMatches(hash, c.Password) {
 		s.failed(keys, now)
+		if err == nil {
+			s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: methodPassword, Detail: "wrong password"})
+		} else {
+			s.logSecurity(r, secEvent{EmailKey: s.emailKey(c.Email), Kind: evSigninFailed, Method: methodPassword, Detail: "no account with this email"})
+		}
 		fail(w, 401, "wrong email or password")
 		return
 	}
@@ -296,9 +312,11 @@ WHERE u.email = ?`, normEmail(c.Email)), &hash)
 	if p, ok := s.pendingOf(r); ok && p.Email == u.Email {
 		if s.addSignin(u.ID, p.identity()) {
 			log.Printf("accounts: %s can sign in with %s (%s)", u.Email, p.Provider, p.Label)
+			s.logSecurity(r, secEvent{UserID: u.ID, Kind: evMethodAdded, Method: p.Provider, Detail: p.Label})
 		}
 		dropCookie(w, r, pendingCookie, securePendingCookie)
 	}
+	s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSignin, Method: methodPassword})
 	s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMS())
 	s.replySession(w, r, u)
 }
@@ -373,14 +391,28 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request, u account
 			fail(w, 400, "role must be provider or consumer")
 			return
 		}
-		s.db.Exec(`UPDATE users SET role = ? WHERE id = ?`, req.Role, target)
+		var was string
+		s.db.QueryRow(`SELECT role FROM users WHERE id = ?`, target).Scan(&was)
+		if res, err := s.db.Exec(`UPDATE users SET role = ? WHERE id = ? AND role <> ?`, req.Role, target, req.Role); err == nil {
+			if n, _ := res.RowsAffected(); n == 1 {
+				s.logSecurity(r, secEvent{UserID: target, Kind: evRoleChanged, Detail: was + " to " + req.Role + by(u, target)})
+			}
+		}
 	}
 	if req.Admin != nil {
 		if !u.IsAdmin {
 			fail(w, 403, "only an admin can make admins")
 			return
 		}
-		s.db.Exec(`UPDATE users SET is_admin = ? WHERE id = ?`, *req.Admin, target)
+		if res, err := s.db.Exec(`UPDATE users SET is_admin = ? WHERE id = ? AND is_admin <> ?`, *req.Admin, target, *req.Admin); err == nil {
+			if n, _ := res.RowsAffected(); n == 1 {
+				kind := evAdminRevoked
+				if *req.Admin {
+					kind = evAdminGranted
+				}
+				s.logSecurity(r, secEvent{UserID: target, Kind: kind, Detail: strings.TrimPrefix(by(u, target), ", ")})
+			}
+		}
 	}
 	v, err := s.accountByID(target)
 	if err != nil {
@@ -403,6 +435,7 @@ WHERE `+cond+` ORDER BY u.created_at`, args...)
 		account
 		Created int64   `json:"created"`
 		Credits credits `json:"credits"`
+		whereFrom
 	}
 	out := []userView{}
 	for rows.Next() {
@@ -413,8 +446,10 @@ WHERE `+cond+` ORDER BY u.created_at`, args...)
 		}
 	}
 	rows.Close()
+	where := s.whereFromAll()
 	for i := range out {
 		out[i].Credits = s.creditsOf(out[i].ID)
+		out[i].whereFrom = where[out[i].ID]
 	}
 	writeJSON(w, 200, out)
 }
@@ -439,15 +474,19 @@ func (s *Server) handleMakeAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin := req.Admin == nil || *req.Admin
-	res, err := s.db.Exec(`UPDATE users SET is_admin = ? WHERE email = ?`, admin, normEmail(req.Email))
-	if err != nil {
+	var target string
+	if err := s.db.QueryRow(`UPDATE users SET is_admin = ? WHERE email = ? RETURNING id`, admin, normEmail(req.Email)).Scan(&target); err == sql.ErrNoRows {
+		fail(w, 404, "no account with that email: they sign up first")
+		return
+	} else if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		fail(w, 404, "no account with that email: they sign up first")
-		return
+	kind := evAdminRevoked
+	if admin {
+		kind = evAdminGranted
 	}
+	s.logSecurity(r, secEvent{UserID: target, Kind: kind, Client: "cli", Detail: "by the operator, with the admin token"})
 	log.Printf("accounts: %s admin=%v", normEmail(req.Email), admin)
 	writeJSON(w, 200, map[string]any{"email": normEmail(req.Email), "admin": admin})
 }

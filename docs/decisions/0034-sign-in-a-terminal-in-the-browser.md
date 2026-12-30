@@ -46,7 +46,7 @@ Joining a Linux computer took five steps across two places:
   - Only the device code's hash. Codes last 10 minutes, at most 20 wait from one address, and a used, denied or expired request goes.
   - User codes are 8 characters with no vowels and no look-alike letters, typed in any case, with or without the dash.
 - **`curl -fsSL https://meshlycloud.com/install.sh | sudo sh`** (served by the control plane with its own address in it) does the rest:
-  - It checks for Linux on x86-64 with systemd.
+  - It checks for Linux on x86-64 or 64-bit ARM (ARM since 2026-12-26) with systemd.
   - It installs Podman with apt, dnf, zypper or pacman.
   - It installs `meshly`, and runs `meshly join` with the terminal as its input, so the questions about how much to share work through the pipe.
   - Arguments after `--` go to `meshly join`.
