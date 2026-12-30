@@ -112,6 +112,7 @@ Date · Status: Fixed | Open
 | [0058](decisions/0058-labs-alert.md) | An alert in Slack when learners' labs can't start (off without a webhook; no email since 2026-12-28) | Accepted |
 | [0059](decisions/0059-choose-what-to-share-and-see-setup-steps.md) | Choose what to share first, and see setup's steps as they go | Accepted |
 | [0060](decisions/0060-the-desktop-app-keeps-itself-current.md) | The desktop app keeps itself current, by release version | Accepted |
+| [0061](decisions/0061-pause-and-resume-sandboxes.md) | Pause a sandbox and resume it where it was, on the machine that keeps it | Accepted |
 
 ## Incidents
 

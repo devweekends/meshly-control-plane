@@ -657,6 +657,15 @@ CREATE INDEX IF NOT EXISTS payments_waiting ON payments(created_at) WHERE state 
 CREATE UNIQUE INDEX IF NOT EXISTS payments_provider_ref ON payments(method, provider_ref) WHERE provider_ref != '';
 CREATE SEQUENCE IF NOT EXISTS payment_receipts;
 CREATE TABLE IF NOT EXISTS payment_events(provider TEXT NOT NULL, event_id TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (provider, event_id));
+-- Pausing a sandbox (sandboxpause.go, decision 0061). on_timeout is what its
+-- time running out does: 'end', or 'pause'. paused_at is when it last paused;
+-- paused_mb is what its saved memory takes on its machine while it is paused
+-- (its agent says), which its payer pays for as for a snapshot.
+-- sandbox_pause: the machine's agent can pause sandboxes.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_timeout TEXT NOT NULL DEFAULT 'end';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS paused_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS paused_mb INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_pause BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

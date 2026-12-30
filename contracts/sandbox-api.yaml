@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.3.0
+  version: 0.4.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
     internet and the browser template (docs/decisions/0049-sandbox-internet.md),
-    and 0053 for the terminal (docs/decisions/0053-sandbox-terminal.md);
+    0053 for the terminal (docs/decisions/0053-sandbox-terminal.md), and 0061
+    for pause and resume (docs/decisions/0061-pause-and-resume-sandboxes.md);
     built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a
@@ -66,6 +67,24 @@ info:
     what its code does or to help: on the dashboard's Sandboxes page, or at
     an address the code asks for (POST /sandboxes/{id}/terminals) and hands
     to a browser, which opens it as a WebSocket (GET /terminal).
+
+    Pause and resume: a running sandbox can be paused (POST
+    /sandboxes/{id}/pause). Its machine saves its memory and its disk and
+    switches it off; resuming it (POST /sandboxes/{id}/resume) carries on
+    where it was, with the programs it ran and their open files, usually in a
+    second or two. It is pausing while its machine saves it, then paused.
+    Calls to it while it is paused answer 409 paused, except its internet
+    list, which may change. A paused sandbox costs no CPU or memory credits;
+    on a community machine the memory it saved is billed as a snapshot. It
+    stays on the machine that ran it, since that is where its memory is: it
+    resumes only there, when that machine is online and has room (503
+    unavailable or no_capacity otherwise). It ends after 7 days paused
+    (end_reason paused_too_long). One person may keep 20 paused. A sandbox
+    made with on_timeout "pause" pauses when its time runs out instead of
+    ending. Its clock jumps forward when it resumes; its machine id stays. If
+    its machine can't bring back its memory, it starts again from its disk:
+    its files are there, its programs are not. A machine whose agent is too
+    old to pause answers 409 not_supported.
 
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
@@ -190,6 +209,64 @@ paths:
         "204": { description: Ended. }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: pauseSandbox
+      summary: Pause it, keeping its memory and its disk
+      description: |
+        Its machine saves it within seconds; it is pausing until then, then
+        paused. Its expires_at becomes when it ends unless it is resumed, 7
+        days on. Pausing a paused sandbox is fine.
+      responses:
+        "200":
+          description: The sandbox, pausing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready: it is still starting. not_supported: its machine can't pause sandboxes.", $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { description: "rate_limited: the person keeps 20 paused sandboxes already.", $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: resumeSandbox
+      summary: Resume a paused sandbox where it was
+      description: |
+        It is starting (progress step resume) until its machine has brought
+        it back, then running, with timeout_seconds of time from then. On a
+        community machine its credits must cover that time, as for a create
+        (402 no_credits). Resuming a running sandbox is fine. The body is
+        optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                timeout_seconds: { type: integer, minimum: 10, maximum: 86400, description: "Default: what it had." }
+      responses:
+        "200":
+          description: The sandbox, starting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { description: "no_credits, as for a create.", $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "pausing: its machine is still saving it; Retry-After says when to ask again.", $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { description: "rate_limited: the person has the most sandboxes running already.", $ref: "#/components/responses/Error" }
+        "503": { description: "unavailable: its machine is offline. no_capacity: its machine is full. Retry-After says when to try again.", $ref: "#/components/responses/Error" }
   /sandboxes/{id}/timeout:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -205,7 +282,7 @@ paths:
               type: object
               required: [timeout_seconds]
               properties:
-                timeout_seconds: { type: integer, minimum: 10, maximum: 3600 }
+                timeout_seconds: { type: integer, minimum: 10, maximum: 86400 }
       responses:
         "200":
           description: The sandbox, with its new expires_at once it runs.
@@ -469,7 +546,7 @@ components:
         error: { type: string }
         code:
           type: string
-          enum: [invalid_request, unauthorized, not_found, not_ready, conflict, gone, too_large, no_credits, rate_limited, no_capacity, unavailable, failed, not_implemented, internal]
+          enum: [invalid_request, unauthorized, not_found, not_ready, conflict, gone, too_large, no_credits, rate_limited, no_capacity, unavailable, failed, not_implemented, internal, paused, pausing, not_supported]
         field: { type: string }
         balance: { type: number, description: "no_credits: the person's credits now" }
         needed: { type: number, description: "no_credits: what this would have needed" }
@@ -505,7 +582,8 @@ components:
         build: { type: string, maxLength: 65536, description: "A custom template's shell script, run once with internet when it is made." }
         memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], description: "Default: its template's (512; browser 2048)." }
         cpus: { type: integer, enum: [1, 2], description: "Default: its template's (1; browser 2)." }
-        timeout_seconds: { type: integer, minimum: 10, maximum: 3600, default: 300, description: "How long it lives once it runs." }
+        timeout_seconds: { type: integer, minimum: 10, maximum: 86400, default: 300, description: "How long it lives once it runs." }
+        on_timeout: { type: string, enum: [end, pause], default: end, description: "What its time running out does: end it, or pause it (decision 0061). pause needs a machine that can pause sandboxes (503 otherwise)." }
         metadata:
           type: object
           maxProperties: 16
@@ -521,20 +599,23 @@ components:
         id: { type: string }
         template: { type: string, description: "A built-in template's name, or custom." }
         image: { type: string }
-        state: { type: string, enum: [starting, running, ended, failed] }
+        state: { type: string, enum: [starting, running, pausing, paused, ended, failed], description: "pausing: its machine saves it; paused: saved and switched off (decision 0061)." }
         progress:
           type: object
           description: While it starts.
           properties:
-            step: { type: string, enum: [queued, place, image, boot, setup] }
+            step: { type: string, enum: [queued, place, image, boot, setup, resume] }
             percent: { type: integer }
             detail: { type: string }
-        end_reason: { type: string, enum: [deleted, timeout, no_credits], description: "no_credits: its account ran out of credits (decision 0052)." }
+        end_reason: { type: string, enum: [deleted, timeout, no_credits, paused_too_long], description: "no_credits: its account ran out of credits (decision 0052). paused_too_long: it was paused for 7 days (decision 0061)." }
         memory_mb: { type: integer }
         cpus: { type: number }
         timeout_seconds: { type: integer }
         created_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time, description: "While it runs: when it ends unless its time changes." }
+        on_timeout: { type: string, enum: [end, pause] }
+        expires_at: { type: string, format: date-time, description: "While it runs: when its time runs out unless it changes. While it is paused: when it ends unless it is resumed." }
+        paused_at: { type: string, format: date-time, description: "While it is pausing or paused: when it was paused." }
+        paused_mb: { type: integer, description: "While it is paused: the memory its machine saved, in MB." }
         ended_at: { type: string, format: date-time }
         error: { type: string, description: "A failed sandbox: why." }
         metadata: { type: object, additionalProperties: { type: string } }

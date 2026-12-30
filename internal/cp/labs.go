@@ -352,15 +352,16 @@ type labRow struct {
 	idle                                                                           int
 	kind                                                                           string // lab, or sandbox (sandboxes.go)
 	internet                                                                       string // a sandbox's websites, JSON ('': none)
+	pausedAt                                                                       int64  // a sandbox: when it last paused (0: never; sandboxpause.go)
 }
 
 const labCols = `id, COALESCE(org_id, ''), learner, lab_slug, lab_version, spec, state, power, progress, error, machine_id,
-  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet`
+  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet, paused_at`
 
 func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	var l labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt)
 	return l, err
 }
 
@@ -519,7 +520,7 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	where, ok := s.labMachineWithRoom(mem, key.org, arches, false, false)
+	where, ok := s.labMachineWithRoom(mem, key.org, arches, labNeeds{})
 	if !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
@@ -1136,6 +1137,10 @@ func (s *Server) labArchesOf(ctx context.Context, machines []proto.LabMachineSpe
 // (an image whose builds can't be read may run on either).
 func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or ") }
 
+// labNeeds is what a session needs of its machine beyond room: a sandbox's
+// trust, and the internet or pausing when it asks for them.
+type labNeeds struct{ sandbox, internet, pause bool }
+
 // labMachineWithRoom is an online lab machine with memory for mem MB more
 // that may run org's sessions, of a CPU type in arches (comma-separated; an
 // agent too old to say is amd64): one of the organization's own servers
@@ -1146,13 +1151,17 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // An agent sandbox (sandboxes.go) goes only to a machine whose guest agent
 // answers the sandbox ops and that the platform's admin trusts with them;
 // one with the internet only to a machine that can give it and whose owner
-// allows it (decision 0049).
-func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
+// allows it (decision 0049); one that pauses when its time runs out only to
+// a machine that can pause it (decision 0061).
+func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds) (string, bool) {
 	only := ""
-	if sandbox {
+	if needs.sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
-		if internet {
+		if needs.internet {
 			only += " AND m.sandbox_internet"
+		}
+		if needs.pause {
+			only += " AND m.sandbox_pause"
 		}
 	}
 	rows, err := s.db.Query(`SELECT m.id FROM machines m
@@ -1192,7 +1201,7 @@ LIMIT 20`, proto.RoleLabs, org, arches, mem)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '' FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', on_timeout = 'pause' FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
@@ -1202,17 +1211,17 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 		id, org, arches, kind string
 		mem                   int
 		created               int64
-		internet              bool
+		internet, pause       bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.kind == "sandbox", w.internet)
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox", internet: w.internet, pause: w.pause})
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
@@ -1278,12 +1287,21 @@ func (s *Server) reapLabs() {
 	tooLong := fmt.Sprintf("it did not start within %d minutes: its template took too long to make", int(sandboxStartAllowance/time.Minute))
 	collect("error", "Failed: "+tooLong, `UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
 WHERE kind = 'sandbox' AND state = 'starting' AND expires_at < ? RETURNING id, machine_id`, now, tooLong, now)
+	// A running sandbox that asked to pause when its time runs out pauses,
+	// if its machine can pause it; a paused one kept past sandboxPausedKeep
+	// ends (sandboxpause.go, decision 0061).
+	collect("info", "Paused: its time limit ran out", `UPDATE lab_sessions l SET state = 'stopped', power = 'off', stopping = true,
+  paused_at = ?, paused_mb = 0, last_active_at = ?, expires_at = ?
+FROM machines m WHERE m.id = l.machine_id AND l.kind = 'sandbox' AND l.state = 'ready' AND l.on_timeout = 'pause'
+  AND m.sandbox_pause AND l.expires_at < ? RETURNING l.id, l.machine_id`, now, now, now+sandboxPausedKeep.Milliseconds(), now)
+	collect("info", "Ended: "+pausedTooLongNote, `UPDATE lab_sessions SET state = 'expired', ended_at = ?, error = ?
+WHERE kind = 'sandbox' AND state = 'stopped' AND expires_at < ? RETURNING id, machine_id`, now, pausedTooLongNote, now)
 	collect("info", "Ended: its time limit ran out", `UPDATE lab_sessions SET state = 'expired', ended_at = ?
 WHERE state IN ('starting','ready','stopped') AND expires_at < ? RETURNING id, machine_id`, now, now)
 	collect("info", "Stopped: the learner was idle", `UPDATE lab_sessions SET state = 'stopped', power = 'off', stopping = true
 WHERE state = 'ready' AND kind = 'lab' AND last_active_at + idle_seconds * 1000 < ? RETURNING id, machine_id`, now)
 	collect("info", "Ended: stopped for a day", `UPDATE lab_sessions SET state = 'ended', ended_at = ?
-WHERE state = 'stopped' AND last_active_at < ? RETURNING id, machine_id`, now, now-labStoppedKeep.Milliseconds())
+WHERE state = 'stopped' AND kind = 'lab' AND last_active_at < ? RETURNING id, machine_id`, now, now-labStoppedKeep.Milliseconds())
 	collect("error", "Failed: its lab machine went offline", `UPDATE lab_sessions l SET state = 'failed', error = 'its lab machine went offline'
 FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AND m.status <> 'online'
   AND m.last_seen < ? RETURNING l.id, l.machine_id`, now-labOfflineGrace.Milliseconds())
@@ -1346,15 +1364,18 @@ func followLabsShare(tx *sql.Tx, machineID string, share bool, now int64) (bool,
 	}
 	log.Printf("labs: %s's owner stopped sharing it with labs: its sessions end", machineID)
 	labEvent(tx, org, "", machineID, "machine", "warn", "Its owner stopped sharing it with labs: its sessions end")
-	return true, endMachineLabs(tx, machineID, "its machine's owner stopped sharing it with labs", now)
+	return true, endMachineLabs(tx, machineID, "its machine's owner stopped sharing it with labs", now, false)
 }
 
 // endMachineLabs fails every live session a machine keeps (its owner stopped
 // sharing it, paused, or the agent is stopping: sessions don't survive that),
-// so the learner can start the lab again on another machine.
-func endMachineLabs(tx *sql.Tx, machineID, why string, now int64) error {
+// so the learner can start the lab again on another machine. With
+// keepPaused, paused sandboxes stay (decision 0061): their memory and disk
+// are saved in a folder the agent keeps, and they resume when it is back.
+func endMachineLabs(tx *sql.Tx, machineID, why string, now int64, keepPaused bool) error {
 	rows, err := tx.Query(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ?
-WHERE machine_id = ? AND state IN ('starting','ready','stopped') RETURNING id`, why, now, machineID)
+WHERE machine_id = ? AND state IN ('starting','ready','stopped') AND NOT (? AND kind = 'sandbox' AND state = 'stopped') RETURNING id`,
+		why, now, machineID, keepPaused)
 	if err != nil {
 		return err
 	}
@@ -1449,7 +1470,8 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 		if l.power == "off" {
 			power = proto.VPSOff
 		}
-		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox"}
+		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox",
+			Paused: l.kind == "sandbox" && l.pausedAt > 0}
 		if allow := l.internetAllow(); spec.Sandbox && allow != nil {
 			spec.Internet = &proto.LabInternet{Allow: allow}
 		}
@@ -1465,8 +1487,10 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 	for _, rep := range reps {
 		var state, power, kind string
 		var gen, since int64 // since: when it was asked for, started again or reset
-		if tx.QueryRow(`SELECT state, power, generation, kind, last_active_at FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
-			Scan(&state, &power, &gen, &kind, &since) != nil || gen != rep.Generation || !labLive(state) {
+		var stopping bool
+		var pausedMB int
+		if tx.QueryRow(`SELECT state, power, generation, kind, last_active_at, stopping, paused_mb FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
+			Scan(&state, &power, &gen, &kind, &since, &stopping, &pausedMB) != nil || gen != rep.Generation || !labLive(state) {
 			continue
 		}
 		// What a sandbox's filter turned away lately (decision 0049), for the
@@ -1491,13 +1515,23 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 				// A sandbox's time starts when it is ready: the minutes its
 				// template took to make are not its own.
 				now := nowMS()
-				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?,
+				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?, paused_mb = 0,
   expires_at = CASE WHEN kind = 'sandbox' THEN CAST(? AS BIGINT) + timeout_seconds * 1000 ELSE expires_at END WHERE id = ?`, now, now, rep.ID)
-				labSessionEvent(tx, rep.ID, "session", "info", "Ready after "+labDuration(now-since))
+				switch rep.Woke { // a paused sandbox, resumed (decision 0061)
+				case "memory":
+					labSessionEvent(tx, rep.ID, "session", "info", "Resumed after "+labDuration(now-since)+": it carried on from its saved memory")
+				case "disk":
+					labSessionEvent(tx, rep.ID, "session", "warn", "Resumed after "+labDuration(now-since)+" from its disk: its saved memory could not be used, so the programs it ran had stopped; its files are kept")
+				default:
+					labSessionEvent(tx, rep.ID, "session", "info", "Ready after "+labDuration(now-since))
+				}
 			}
 		case proto.LabStopped:
-			if power == "off" {
-				tx.Exec(`UPDATE lab_sessions SET state = 'stopped', stopping = false WHERE id = ?`, rep.ID)
+			if power == "off" && (state != "stopped" || stopping || pausedMB != rep.PausedMB) {
+				tx.Exec(`UPDATE lab_sessions SET state = 'stopped', stopping = false, paused_mb = ? WHERE id = ?`, rep.PausedMB, rep.ID)
+				if kind == "sandbox" && stopping {
+					labSessionEvent(tx, rep.ID, "session", "info", fmt.Sprintf("Paused: its machine saved its memory (%d MB) and its disk", rep.PausedMB))
+				}
 			}
 		case proto.LabFailed:
 			tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ?`, rep.Error, nowMS(), rep.ID)

@@ -108,6 +108,10 @@ type Request struct {
 	Hostname string `json:"hostname,omitempty"`
 	Seed     []byte `json:"seed,omitempty"`
 	TmpMB    int    `json:"tmp_mb,omitempty"`
+	// Wake: an init for a paused sandbox that just resumed (decision 0061),
+	// not a new copy: it keeps its machine id. (A guest agent from before
+	// this field gives it a new one, which does no harm.)
+	Wake bool `json:"wake,omitempty"`
 	// Net: an init's or a net op's network card settings (sandbox_net.go).
 	Net *NetConfig `json:"net,omitempty"`
 }

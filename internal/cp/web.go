@@ -210,6 +210,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("DELETE /api/v1/sandbox-keys/{prefix}", s.signedIn(s.handleRevokeSandboxKey))
 	api("GET /api/v1/sandboxes", s.signedIn(s.handleListMySandboxes))
 	api("DELETE /api/v1/sandboxes/{id}", s.signedIn(s.handleEndMySandbox))
+	api("POST /api/v1/sandboxes/{id}/pause", s.signedIn(s.handlePauseMySandbox))        // decision 0061
+	api("POST /api/v1/sandboxes/{id}/resume", s.signedIn(s.handleResumeMySandbox))      // decision 0061
 	api("POST /api/v1/sandboxes/{id}/terminals", s.signedIn(s.handleMySandboxTerminal)) // decision 0053
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))

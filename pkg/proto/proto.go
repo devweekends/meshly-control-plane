@@ -188,6 +188,11 @@ type HostReport struct {
 	// (meshly labs internet on): websites see the machine's own address
 	// (decision 0049).
 	SandboxInternet bool `json:"sandbox_internet,omitempty"`
+	// SandboxPause: this machine can run sandboxes and pause them (decision
+	// 0061): a sandbox told to switch off is saved, its memory and its disk,
+	// in a folder of its own that survives the agent's restarts, and switched
+	// on again it carries on where it was.
+	SandboxPause bool `json:"sandbox_pause,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -888,6 +893,11 @@ type LabSpec struct {
 	// (decision 0049); nil: none, the sandbox has no network. It may change
 	// while the sandbox runs.
 	Internet *LabInternet `json:"internet,omitempty"`
+	// Paused: a sandbox that has been paused (decision 0061). Its machine
+	// keeps its saved memory and disk in a folder of its own; switched on, it
+	// resumes from them, and never starts afresh from its template: if they
+	// are gone, it failed.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // LabInternet is what a sandbox may reach on the internet: websites (TCP 80
@@ -929,4 +939,11 @@ type LabReport struct {
 	// Blocked: a sandbox with the internet: the last websites its filter
 	// turned away, newest last (at most 20).
 	Blocked []string `json:"blocked,omitempty"`
+	// PausedMB: a paused sandbox (decision 0061): what its saved memory takes
+	// on this machine's disk, in MB, while it is stopped.
+	PausedMB int `json:"paused_mb,omitempty"`
+	// Woke: a paused sandbox just ready again: "memory" when it carried on
+	// from its saved memory, "disk" when that could not be used and it booted
+	// from its disk (its files are there; the programs it ran are not).
+	Woke string `json:"woke,omitempty"`
 }

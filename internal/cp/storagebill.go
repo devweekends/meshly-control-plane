@@ -24,7 +24,10 @@ import (
 //     until it is deleted: a VPS still waiting for a machine has no disk yet,
 //     and a lost one has none any more;
 //   - each ready snapshot of such a VPS, by what it holds (its blocks);
-//   - each public address given to such a VPS.
+//   - each public address given to such a VPS;
+//   - each paused sandbox (decision 0061) on a community machine, by the
+//     memory it saved there (paused_mb, as its agent says), at the snapshot
+//     rate: its disk is a copy of its template's and costs nothing more.
 //
 // Taking stock once an hour means a thing kept for part of an hour counts for
 // the whole hour if it is there at the round, and not at all if it is gone by
@@ -44,6 +47,7 @@ const (
 // storeHeld is what one person keeps.
 type storeHeld struct {
 	disks, diskMB, snaps, snapBlocks, ips int64
+	paused, pausedMB                      int64 // paused sandboxes, and the memory they saved
 }
 
 // storageMC is what h costs, in millicredits, kept for d.
@@ -51,7 +55,8 @@ func (s *Server) storageMC(h storeHeld, d time.Duration) int64 {
 	b := s.cfg.Billing
 	perHour := float64(h.diskMB)/1024*b.DiskRate +
 		float64(h.snapBlocks*vpsdisk.BlockSize)/(1<<30)*b.SnapshotRate +
-		float64(h.ips)*b.IPRate
+		float64(h.ips)*b.IPRate +
+		float64(h.pausedMB)/1024*b.SnapshotRate
 	return int64(math.Round(perHour * 1000 * d.Hours()))
 }
 
@@ -59,19 +64,22 @@ func (s *Server) storageMC(h storeHeld, d time.Duration) int64 {
 func storeHoldings(q interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, userID string) (map[string]storeHeld, error) {
-	who, args := "", []any{}
+	who, whoSandbox, args := "", "", []any{}
 	if userID != "" {
-		who, args = ` AND vps.created_by = ?`, []any{userID, userID, userID}
+		who, whoSandbox, args = ` AND vps.created_by = ?`, ` AND s.payer_id = ?`, []any{userID, userID, userID, userID}
 	}
-	rows, err := q.Query(`SELECT u, SUM(disks), SUM(disk_mb), SUM(snaps), SUM(blocks), SUM(ips) FROM (
-  SELECT vps.created_by AS u, 1 AS disks, vps.disk_mb AS disk_mb, 0 AS snaps, 0 AS blocks, 0 AS ips
+	rows, err := q.Query(`SELECT u, SUM(disks), SUM(disk_mb), SUM(snaps), SUM(blocks), SUM(ips), SUM(paused), SUM(paused_mb) FROM (
+  SELECT vps.created_by AS u, 1 AS disks, vps.disk_mb AS disk_mb, 0 AS snaps, 0 AS blocks, 0 AS ips, 0 AS paused, 0 AS paused_mb
     FROM vps WHERE `+storeKept+who+`
-  UNION ALL SELECT vps.created_by, 0, 0, 1, sn.blocks, 0
+  UNION ALL SELECT vps.created_by, 0, 0, 1, sn.blocks, 0, 0, 0
     FROM vps_snapshots sn JOIN vps ON vps.id = sn.vps_id
     WHERE sn.state = 'ready' AND vps.org_id IS NULL AND vps.state != '`+vpsDeleted+`'`+who+`
-  UNION ALL SELECT vps.created_by, 0, 0, 0, 0, 1
+  UNION ALL SELECT vps.created_by, 0, 0, 0, 0, 1, 0, 0
     FROM gateway_ips g JOIN vps ON vps.id = g.vps_id
     WHERE vps.org_id IS NULL AND vps.state != '`+vpsDeleted+`'`+who+`
+  UNION ALL SELECT s.payer_id, 0, 0, 0, 0, 0, 1, s.paused_mb
+    FROM lab_sessions s JOIN machines m ON m.id = s.machine_id
+    WHERE s.kind = 'sandbox' AND s.state = 'stopped' AND s.payer_id != '' AND m.org_id IS NULL`+whoSandbox+`
 ) x GROUP BY u`, args...)
 	if err != nil {
 		return nil, err
@@ -81,7 +89,7 @@ func storeHoldings(q interface {
 	for rows.Next() {
 		var u string
 		var h storeHeld
-		if err := rows.Scan(&u, &h.disks, &h.diskMB, &h.snaps, &h.snapBlocks, &h.ips); err != nil {
+		if err := rows.Scan(&u, &h.disks, &h.diskMB, &h.snaps, &h.snapBlocks, &h.ips, &h.paused, &h.pausedMB); err != nil {
 			return nil, err
 		}
 		out[u] = h
@@ -142,15 +150,18 @@ func storageReason(h storeHeld, d time.Duration) string {
 	if h.ips > 0 {
 		parts = append(parts, plural(h.ips, "public address"))
 	}
+	if h.paused > 0 {
+		parts = append(parts, fmt.Sprintf("%s (%s)", plural(h.paused, "paused sandbox"), sizeWords(h.pausedMB<<20)))
+	}
 	return "kept for " + roughly(d) + ": " + strings.Join(parts, ", ")
 }
 
-// plural is "1 snapshot", "2 snapshots", "3 public addresses".
+// plural is "1 snapshot", "2 snapshots", "3 public addresses", "2 paused sandboxes".
 func plural(n int64, one string) string {
 	if n == 1 {
 		return "1 " + one
 	}
-	if strings.HasSuffix(one, "s") {
+	if strings.HasSuffix(one, "s") || strings.HasSuffix(one, "x") {
 		return fmt.Sprintf("%d %ses", n, one)
 	}
 	return fmt.Sprintf("%d %ss", n, one)

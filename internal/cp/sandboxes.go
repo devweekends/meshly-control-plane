@@ -22,7 +22,11 @@ package cp
 //     template's packages and build script install once, when the agent makes
 //     the template, with the internet.
 //   - Its time (timeout_seconds) starts when it is ready, and it never stops
-//     idle: it ends when its time is up, or when its caller ends it.
+//     idle: it ends when its time is up, or when its caller ends it. Its
+//     caller may pause it instead (sandboxpause.go, decision 0061): its
+//     machine saves its memory and disk and switches it off, and a resume
+//     carries on where it was, on the same machine; with on_timeout "pause",
+//     its time running out pauses it too.
 //   - Runs, files and lists go through the agent's tunnel straight to the
 //     guest agent (labguest's run, write, read and list); before a sandbox
 //     is ready, its agent sets its clock and gives it fresh randomness
@@ -62,7 +66,7 @@ const (
 	sandboxMaxLive        = 20  // sandboxes starting or running per person
 	sandboxDefaultSecs    = 300 // a sandbox's time once ready, unless it says
 	sandboxMinSecs        = 10
-	sandboxMaxSecs        = 3600
+	sandboxMaxSecs        = 86400
 	sandboxStartAllowance = 20 * time.Minute // a sandbox still starting after this failed
 	sandboxRunDefaultSecs = 60
 	sandboxMaxUpload      = 100 << 20
@@ -329,14 +333,17 @@ type sandboxView struct {
 	ID             string            `json:"id"`
 	Template       string            `json:"template"` // a built-in template's name, or custom
 	Image          string            `json:"image"`
-	State          string            `json:"state"` // starting, running, ended or failed
+	State          string            `json:"state"` // starting, running, pausing, paused, ended or failed
 	Progress       *labProgress      `json:"progress,omitempty"`
-	EndReason      string            `json:"end_reason,omitempty"` // ended: deleted, timeout or no_credits
+	EndReason      string            `json:"end_reason,omitempty"` // ended: deleted, timeout, no_credits or paused_too_long
 	MemoryMB       int               `json:"memory_mb"`
 	CPUs           float64           `json:"cpus"`
 	TimeoutSeconds int               `json:"timeout_seconds"`
+	OnTimeout      string            `json:"on_timeout"` // end, or pause (decision 0061)
 	CreatedAt      string            `json:"created_at"`
-	ExpiresAt      string            `json:"expires_at,omitempty"` // running: when it ends unless its time changes
+	ExpiresAt      string            `json:"expires_at,omitempty"` // running: when its time runs out; paused: when it ends unless resumed
+	PausedAt       string            `json:"paused_at,omitempty"`  // pausing or paused: since when
+	PausedMB       int               `json:"paused_mb,omitempty"`  // paused: the memory it saved, which is billed as a snapshot
 	EndedAt        string            `json:"ended_at,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
@@ -358,21 +365,24 @@ type sandboxRow struct {
 	timeout                    int
 	ended                      int64
 	netBlocked                 string
+	stopping                   bool   // paused, and its machine hasn't said it saved it yet: pausing
+	onTimeout                  string // end, or pause (decision 0061)
+	pausedMB                   int
 }
 
-const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked`
+const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked, stopping, on_timeout, paused_mb`
 
 func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	var b sandboxRow
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet,
-		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt,
+		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB)
 	return b, err
 }
 
 func (b sandboxRow) view() sandboxView {
-	v := sandboxView{ID: b.id, Template: b.slug, TimeoutSeconds: b.timeout, CreatedAt: rfc3339(b.created), Error: b.errMsg}
+	v := sandboxView{ID: b.id, Template: b.slug, TimeoutSeconds: b.timeout, OnTimeout: b.onTimeout, CreatedAt: rfc3339(b.created), Error: b.errMsg}
 	if ms := b.machines(); len(ms) == 1 {
 		v.Image, v.MemoryMB, v.CPUs = ms[0].Image, ms[0].MemMB, ms[0].CPUs
 	}
@@ -384,9 +394,18 @@ func (b sandboxRow) view() sandboxView {
 		v.Progress = &p
 	case "ready":
 		v.State, v.ExpiresAt = "running", rfc3339(b.expires)
+	case "stopped": // paused (sandboxpause.go)
+		v.State, v.ExpiresAt, v.PausedAt = "paused", rfc3339(b.expires), rfc3339(b.pausedAt)
+		if b.stopping {
+			v.State = "pausing"
+		} else {
+			v.PausedMB = b.pausedMB
+		}
 	case "ended", "expired":
 		v.State, v.EndReason = "ended", "deleted"
 		switch {
+		case b.state == "expired" && b.errMsg == pausedTooLongNote:
+			v.EndReason = "paused_too_long"
 		case b.state == "expired":
 			v.EndReason = "timeout"
 		case b.errMsg == noCreditsNote: // the stop at zero (billing.go)
@@ -439,6 +458,8 @@ func sandboxRunning(w http.ResponseWriter, b sandboxRow) bool {
 	switch {
 	case b.state == "starting":
 		labFail(w, http.StatusConflict, "not_ready", "the sandbox is still starting")
+	case b.state == "stopped":
+		labFail(w, http.StatusConflict, "paused", "the sandbox is paused: resume it first (POST /sandbox/v1/sandboxes/"+b.id+"/resume)")
 	case b.state != "ready":
 		labFail(w, http.StatusGone, "gone", "the sandbox has "+map[bool]string{true: "failed", false: "ended"}[b.state == "failed"])
 	default:
@@ -455,6 +476,7 @@ type sandboxCreateReq struct {
 	MemoryMB       int               `json:"memory_mb"`
 	CPUs           float64           `json:"cpus"`
 	TimeoutSeconds int               `json:"timeout_seconds"`
+	OnTimeout      string            `json:"on_timeout"` // end (the default), or pause (decision 0061)
 	Metadata       map[string]string `json:"metadata"`
 	Internet       *sandboxInternet  `json:"internet"`
 }
@@ -467,12 +489,14 @@ type sandboxInternet struct {
 }
 
 // sandboxPlan is a checked create: the sandbox's machine, its template's
-// name, its time, and the websites it may reach (nil: none).
+// name, its time, what its time running out does, and the websites it may
+// reach (nil: none).
 type sandboxPlan struct {
-	machine  proto.LabMachineSpec
-	template string
-	secs     int
-	allow    []string
+	machine   proto.LabMachineSpec
+	template  string
+	secs      int
+	onTimeout string
+	allow     []string
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
@@ -521,6 +545,14 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 	}
 	if secs < sandboxMinSecs || secs > sandboxMaxSecs {
 		return p, "timeout_seconds", fmt.Sprintf("timeout_seconds is %d to %d", sandboxMinSecs, sandboxMaxSecs)
+	}
+	switch req.OnTimeout {
+	case "", "end":
+		p.onTimeout = "end"
+	case "pause":
+		p.onTimeout = "pause"
+	default:
+		return p, "on_timeout", `on_timeout is "end" (the sandbox ends when its time runs out) or "pause" (it pauses, and a resume carries on)`
 	}
 	if len(req.Metadata) > 16 {
 		return p, "metadata", "at most 16 metadata labels"
@@ -627,15 +659,17 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", msg, "image")
 		return
 	}
-	internet := plan.allow != nil
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, true, internet)
+	internet, pause := plan.allow != nil, plan.onTimeout == "pause"
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
-		case s.sandboxMachines(c.org, false) == 0:
+		case s.sandboxMachines(c.org, false, false) == 0:
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
-		case internet && s.sandboxMachines(c.org, true) == 0:
+		case internet && s.sandboxMachines(c.org, true, false) == 0:
 			msg = "no machine gives sandboxes the internet yet: a machine's owner allows it with meshly labs internet on; or start this sandbox without internet"
+		case pause && s.sandboxMachines(c.org, internet, true) == 0:
+			msg = `no machine that runs sandboxes can pause them yet (their agents need an update): start this sandbox with on_timeout "end"`
 		case internet:
 			msg = "no machine that gives sandboxes the internet (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		}
@@ -664,10 +698,10 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
-  idle_seconds, timeout_seconds, metadata, internet, kind, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,'sandbox',?,?,?)`,
+  idle_seconds, timeout_seconds, on_timeout, metadata, internet, kind, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,'sandbox',?,?,?)`,
 		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
-		secs, secs, meta, internetJSON(plan.allow), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
+		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -745,11 +779,12 @@ WHERE kind = 'sandbox' AND payer_id = ? AND id != ? AND state IN ('starting','re
 }
 
 // sandboxMachines counts the online machines that may run org's sandboxes;
-// with internet, those that also give them the internet.
-func (s *Server) sandboxMachines(org string, internet bool) int {
+// with internet, those that also give them the internet; with pause, those
+// that can also pause them.
+func (s *Server) sandboxMachines(org string, internet, pause bool) int {
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM machines WHERE role = ? AND labs AND sandboxes AND sandbox_trusted AND status = 'online'
-  AND (org_id IS NULL OR org_id = ?) AND (sandbox_internet OR NOT ?)`, proto.RoleLabs, org, internet).Scan(&n)
+  AND (org_id IS NULL OR org_id = ?) AND (sandbox_internet OR NOT ?) AND (sandbox_pause OR NOT ?)`, proto.RoleLabs, org, internet, pause).Scan(&n)
 	return n
 }
 
@@ -763,8 +798,8 @@ func (s *Server) handleSandboxGet(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleSandboxList: the caller's sandboxes that are starting or running,
-// or with ?all=1 also those that ended in the last day.
+// handleSandboxList: the caller's sandboxes that are starting, running or
+// paused, or with ?all=1 also those that ended in the last day.
 func (s *Server) handleSandboxList(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.sandboxAuth(w, r)
 	if !ok {
@@ -779,9 +814,9 @@ func (s *Server) handleSandboxList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sandboxesOf(owner string, ended, dashboard bool) ([]sandboxView, error) {
-	cond, args := ` AND state IN ('starting','ready')`, []any{owner}
+	cond, args := ` AND state IN ('starting','ready','stopped')`, []any{owner}
 	if ended {
-		cond, args = ` AND (state IN ('starting','ready') OR created_at > ?)`, append(args, nowMS()-sandboxListKeep.Milliseconds())
+		cond, args = ` AND (state IN ('starting','ready','stopped') OR created_at > ?)`, append(args, nowMS()-sandboxListKeep.Milliseconds())
 	}
 	rows, err := s.db.Query(`SELECT `+sandboxCols+` FROM lab_sessions WHERE kind = 'sandbox' AND owner_id = ?`+cond+` ORDER BY created_at DESC LIMIT 200`, args...)
 	if err != nil {
@@ -808,9 +843,9 @@ WHERE l.instance_id = ? AND x.user_id = ? AND x.delta_mc < 0`, b.id, owner).Scan
 }
 
 // endSandbox ends a sandbox now: its machine throws it away at its next
-// sync, and its billing stops.
+// sync (a paused one's saved memory and disk too), and its billing stops.
 func (s *Server) endSandbox(b sandboxRow) error {
-	if b.state != "starting" && b.state != "ready" {
+	if b.state != "starting" && b.state != "ready" && b.state != "stopped" {
 		return nil
 	}
 	return s.labChange(b.labRow, `state = 'ended', ended_at = ?`, nowMS())
@@ -890,7 +925,7 @@ FROM lab_sessions s LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = ?`,
 // handleSandboxInternet changes the websites a sandbox may reach (decision
 // 0049): {"allow": [...]}; an empty list takes its internet away. Its
 // machine applies the change within seconds (one still starting gets it as
-// it starts), and connections it has open stay. Its machine must give
+// it starts, a paused one as it resumes), and connections it has open stay. Its machine must give
 // sandboxes the internet: one placed on a machine that doesn't is told to
 // start a new sandbox instead.
 func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
@@ -914,7 +949,7 @@ func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", "allow: "+err.Error(), "allow")
 		return
 	}
-	if b.state != "starting" && b.state != "ready" {
+	if b.state != "starting" && b.state != "ready" && b.state != "stopped" {
 		sandboxRunning(w, b)
 		return
 	}
@@ -1421,8 +1456,11 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"default_timeout_seconds": sandboxDefaultSecs,
 		"max_timeout_seconds":     sandboxMaxSecs,
 		"max_live":                sandboxMaxLive,
-		"machines":                s.sandboxMachines(u.OrgID, false),
-		"internet_machines":       s.sandboxMachines(u.OrgID, true), // decision 0049
+		"machines":                s.sandboxMachines(u.OrgID, false, false),
+		"internet_machines":       s.sandboxMachines(u.OrgID, true, false), // decision 0049
+		"pause_machines":          s.sandboxMachines(u.OrgID, false, true), // decision 0061
+		"paused_keep_days":        int(sandboxPausedKeep / (24 * time.Hour)),
+		"max_paused":              sandboxMaxPaused,
 		"max_internet_allow":      proto.InternetMaxAllow,
 	})
 }
@@ -1474,7 +1512,7 @@ func (s *Server) handleSetSandboxTrust(w http.ResponseWriter, r *http.Request, u
 	now := nowMS()
 	if !req.Trusted {
 		if _, err := tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = 'its machine is no longer trusted with sandboxes', ended_at = ?
-WHERE machine_id = ? AND kind = 'sandbox' AND state IN ('starting','ready')`, now, id); err != nil {
+WHERE machine_id = ? AND kind = 'sandbox' AND state IN ('starting','ready','stopped')`, now, id); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}

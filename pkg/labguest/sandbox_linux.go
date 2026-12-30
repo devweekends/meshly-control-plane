@@ -17,7 +17,10 @@ import (
 // the clock is set to the host's, the generator gets the host's random bytes
 // and reseeds, and the machine gets a name and an id of its own. /work is
 // made, /tmp (a small tmpfs in a lab) grows to req.TmpMB, and a sandbox with
-// the internet gets its network settings (req.Net, setNet).
+// the internet gets its network settings (req.Net, setNet). A paused sandbox
+// that just resumed (req.Wake) wakes with its own clock and generator state
+// from when it paused: it gets the clock and fresh random bytes, and keeps
+// its id.
 func initCopy(req Request) Reply {
 	var problems []string
 	if req.UnixMS > 0 {
@@ -38,10 +41,12 @@ func initCopy(req Request) Reply {
 		os.WriteFile("/etc/hostname", []byte(req.Hostname+"\n"), 0o644)
 		os.WriteFile("/etc/hosts", []byte(hostsFile(req.Hostname, "")), 0o644)
 	}
-	id := make([]byte, 16)
-	rand.Read(id)
-	if err := os.WriteFile("/etc/machine-id", []byte(fmt.Sprintf("%x\n", id)), 0o444); err != nil {
-		problems = append(problems, "the machine id: "+err.Error())
+	if !req.Wake {
+		id := make([]byte, 16)
+		rand.Read(id)
+		if err := os.WriteFile("/etc/machine-id", []byte(fmt.Sprintf("%x\n", id)), 0o444); err != nil {
+			problems = append(problems, "the machine id: "+err.Error())
+		}
 	}
 	if err := os.MkdirAll(WorkDir, 0o755); err != nil {
 		problems = append(problems, WorkDir+": "+err.Error())

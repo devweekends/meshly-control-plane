@@ -395,6 +395,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /sandbox/v1/sandboxes/{id}", s.handleSandboxDelete)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/timeout", s.handleSandboxTimeout)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/internet", s.handleSandboxInternet) // decision 0049
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/pause", s.handleSandboxPause)       // decision 0061
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/resume", s.handleSandboxResume)     // decision 0061
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/exec", s.handleSandboxExec)
 	mux.HandleFunc("PUT /sandbox/v1/sandboxes/{id}/files", s.handleSandboxPutFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files", s.handleSandboxGetFile)
@@ -697,7 +699,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 		// Its lab sessions stop with it (the agent stops their machines when
 		// paused, and they don't survive a restart): learners start again
 		// elsewhere at once rather than after labOfflineGrace.
-		if err := endMachineLabs(tx, machineID, "its lab machine left (paused or stopped by its owner)", now); err != nil {
+		// Paused sandboxes stay (decision 0061): the agent keeps their saved
+		// memory and disk, and they resume once it is back.
+		if err := endMachineLabs(tx, machineID, "its lab machine left (paused or stopped by its owner)", now, true); err != nil {
 			return err
 		}
 		if err := setStatus(tx, machineID, "offline", now); err != nil {
