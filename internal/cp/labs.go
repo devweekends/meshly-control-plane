@@ -99,6 +99,10 @@ func (s *Server) labAuth(w http.ResponseWriter, r *http.Request) (labKey, bool) 
 			Scan(&key.hash, &org, &key.origins, &key.payer)
 		if err == nil {
 			key.org = org.String
+			s.labKeyUsed(key.hash)
+			if rec, ok := w.(*labReply); ok {
+				rec.authed, rec.org = true, key.org // labsAPI logs a refusal in the key's organization
+			}
 			return key, true
 		}
 	}
@@ -552,6 +556,7 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 		return
 	}
 	remember(id, 201)
+	labSessionEvent(s.db, id, "session", "info", "Started: waiting for a lab machine with room")
 	s.kickAssigner()
 	l, _ := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions WHERE id = ?`, id))
 	writeJSON(w, 201, l.view())
@@ -616,6 +621,7 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug <> ? AND state IN ('
 		if err := s.labChange(l, `state = 'ended', ended_at = ?`, nowMS()); err != nil {
 			return err
 		}
+		labSessionEvent(s.db, l.id, "session", "info", "Ended: the learner started another lab")
 	}
 	return nil
 }
@@ -634,6 +640,7 @@ func (s *Server) handleLabDelete(w http.ResponseWriter, r *http.Request) {
 			labFail(w, 500, "internal", err.Error())
 			return
 		}
+		labSessionEvent(s.db, l.id, "session", "info", "Ended through the API")
 	}
 	w.WriteHeader(204)
 }
@@ -654,10 +661,12 @@ func (s *Server) handleLabPower(action string) http.HandlerFunc {
 		}
 		now := nowMS()
 		var err error
+		did := "" // the line for the labs log, if the action changed anything
 		switch action {
 		case "stop":
 			if l.state != "stopped" {
 				err = s.labChange(l, `state = 'stopped', power = 'off', stopping = true, last_active_at = ?`, now)
+				did = "Stopped through the API"
 			}
 		case "start":
 			if l.state != "stopped" {
@@ -677,13 +686,18 @@ func (s *Server) handleLabPower(action string) http.HandlerFunc {
 				return
 			}
 			err = s.labChange(l, `state = 'starting', power = 'on', stopping = false, progress = '{"step":"boot","percent":0}', last_active_at = ?`, now)
+			did = "Started again through the API"
 		case "reset":
 			err = s.labChange(l, `state = 'starting', power = 'on', stopping = false, generation = generation + 1, error = '',
   progress = '{"step":"queued","percent":0}', last_active_at = ?`, now)
+			did = "Reset through the API: fresh machines"
 		}
 		if err != nil {
 			labFail(w, 500, "internal", err.Error())
 			return
+		}
+		if did != "" {
+			labSessionEvent(s.db, l.id, "session", "info", did)
 		}
 		l, _ = scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions WHERE id = ?`, l.id))
 		writeJSON(w, 200, l.view())
@@ -878,6 +892,9 @@ func (s *Server) handleLabTerminalSocket(w http.ResponseWriter, r *http.Request)
 	err := s.db.QueryRow(`UPDATE lab_tickets SET used_at = ? WHERE ticket_hash = ? AND used_at = 0 AND expires_at > ?
 RETURNING session_id, machine, term_cols, term_rows, origins`, now, hash, now).Scan(&sessionID, &machine, &cols, &rows, &origins)
 	if err != nil {
+		if s.labLogOnce("terminal ticket") {
+			labEvent(s.db, "", "", "", "terminal", "warn", "A terminal address was refused: used already, expired, or never made")
+		}
 		labFail(w, http.StatusForbidden, "forbidden", "this terminal address was used already, has expired, or never existed")
 		return
 	}
@@ -897,22 +914,30 @@ RETURNING session_id, machine, term_cols, term_rows, origins`, now, hash, now).S
 				}
 				why = fmt.Sprintf("this page (origin %q) may not open the lab's terminal: the service key does not list that origin", o)
 			}
+			labSessionEvent(s.db, sessionID, "terminal", "warn", "Terminal refused: "+why)
 			labFail(w, http.StatusForbidden, "forbidden", why)
 			return
 		}
 	}
 	l, err := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions WHERE id = ?`, sessionID))
 	if err != nil || l.state != "ready" {
+		why := "the session is not running"
+		if err == nil {
+			why = "the session is " + l.state
+		}
+		labSessionEvent(s.db, sessionID, "terminal", "warn", "Terminal refused: "+why)
 		labFail(w, http.StatusGone, "gone", "the lab session is not running")
 		return
 	}
 	st, err := s.labStream(l.machine, proto.TunnelOpen{Op: proto.TunnelLab, Lab: l.id, Machine: machine, Who: "learner"})
 	if err != nil {
+		labSessionEvent(s.db, l.id, "terminal", "error", "Terminal could not reach the lab machine: "+err.Error())
 		labFail(w, http.StatusBadGateway, "internal", err.Error())
 		return
 	}
 	defer st.Close()
 	if err := labguest.OpenPTY(st, labguest.Request{Cols: cols, Rows: rows}); err != nil {
+		labSessionEvent(s.db, l.id, "terminal", "error", "Terminal could not open a shell in the lab machine: "+err.Error())
 		labFail(w, http.StatusBadGateway, "internal", err.Error())
 		return
 	}
@@ -922,7 +947,11 @@ RETURNING session_id, machine, term_cols, term_rows, origins`, now, hash, now).S
 	}
 	defer ws.Close()
 	s.labTouch(l.id)
+	opened := nowMS()
+	s.labTerms.Add(1)
+	defer s.labTerms.Add(-1)
 	s.bridgeLabTerminal(ws, st, l.id, nil)
+	labSessionEvent(s.db, l.id, "terminal", "info", "Terminal closed after "+labDuration(nowMS()-opened))
 }
 
 // bridgeLabTerminal carries terminal frames between a browser and a lab's
@@ -1119,7 +1148,6 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // one with the internet only to a machine that can give it and whose owner
 // allows it (decision 0049).
 func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
-	var id string
 	only := ""
 	if sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
@@ -1127,15 +1155,37 @@ func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, intern
 			only += " AND m.sandbox_internet"
 		}
 	}
-	err := s.db.QueryRow(`SELECT m.id FROM machines m
+	rows, err := s.db.Query(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
 ORDER BY m.org_id IS NULL, m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 1`, proto.RoleLabs, org, arches, mem).Scan(&id)
-	return id, err == nil
+LIMIT 20`, proto.RoleLabs, org, arches, mem)
+	if err != nil {
+		return "", false
+	}
+	defer rows.Close()
+	// A machine whose agent's tunnel is down runs the session, but the
+	// learner's terminal and the lab's checks can't reach it (they go through
+	// the tunnel). So the first machine with its tunnel up wins; one without
+	// is taken only when none with room has it, as before (2026-12-28: an
+	// online machine's tunnel was down for hours).
+	var first string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) != nil {
+			continue
+		}
+		if s.agentTunnels().Connected(id) {
+			return id, true
+		}
+		if first == "" {
+			first = id
+		}
+	}
+	return first, first != ""
 }
 
 // placeLabs gives each starting session without a machine a lab machine of a
@@ -1172,7 +1222,11 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 				case w.kind == "sandbox":
 					why = "no machine that runs sandboxes (" + labCPUs(w.arches) + ") had room for it"
 				}
-				s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ? AND machine_id = ''`, why, nowMS(), w.id)
+				if res, err := s.db.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ? AND machine_id = ''`, why, nowMS(), w.id); err == nil {
+					if n, _ := res.RowsAffected(); n == 1 {
+						labSessionEvent(s.db, w.id, "session", "error", "Failed: "+why)
+					}
+				}
 			}
 			continue
 		}
@@ -1181,9 +1235,12 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 			continue
 		}
 		res, err := tx.Exec(`UPDATE lab_sessions SET machine_id = ?, progress = '{"step":"place","percent":2}' WHERE id = ? AND machine_id = ''`, machine, w.id)
-		if n, _ := res.RowsAffected(); err == nil && n == 1 && bumpVersion(tx, machine) == nil && tx.Commit() == nil {
-			s.waits.wake(machine)
-			continue
+		if n, _ := res.RowsAffected(); err == nil && n == 1 && bumpVersion(tx, machine) == nil {
+			labSessionEvent(tx, w.id, "session", "info", "Placed on a lab machine")
+			if tx.Commit() == nil {
+				s.waits.wake(machine)
+				continue
+			}
 		}
 		tx.Rollback()
 	}
@@ -1195,42 +1252,51 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 func (s *Server) reapLabs() {
 	now := nowMS()
 	var touched []string
-	collect := func(q string, args ...any) {
+	type line struct{ id, level, what string }
+	var lines []line
+	// collect runs an update that returns each session it changed and its
+	// machine: the machines to tell, and a line of the labs log for each.
+	collect := func(level, what, q string, args ...any) {
 		rows, err := s.db.Query(q, args...)
 		if err != nil {
 			log.Printf("labs: %v", err)
 			return
 		}
 		for rows.Next() {
-			var m string
-			rows.Scan(&m)
+			var id, m string
+			rows.Scan(&id, &m)
 			if m != "" {
 				touched = append(touched, m)
 			}
+			lines = append(lines, line{id, level, what})
 		}
 		rows.Close()
 	}
 	// A sandbox that is still starting at its expiry never got its template
 	// made in time (sandboxStartAllowance): it failed. A ready one ran out its
 	// time: it expired, as a lab does.
-	collect(`UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
-WHERE kind = 'sandbox' AND state = 'starting' AND expires_at < ? RETURNING machine_id`, now,
-		fmt.Sprintf("it did not start within %d minutes: its template took too long to make", int(sandboxStartAllowance/time.Minute)), now)
-	collect(`UPDATE lab_sessions SET state = 'expired', ended_at = ?
-WHERE state IN ('starting','ready','stopped') AND expires_at < ? RETURNING machine_id`, now, now)
-	collect(`UPDATE lab_sessions SET state = 'stopped', power = 'off', stopping = true
-WHERE state = 'ready' AND kind = 'lab' AND last_active_at + idle_seconds * 1000 < ? RETURNING machine_id`, now)
-	collect(`UPDATE lab_sessions SET state = 'ended', ended_at = ?
-WHERE state = 'stopped' AND last_active_at < ? RETURNING machine_id`, now, now-labStoppedKeep.Milliseconds())
-	collect(`UPDATE lab_sessions l SET state = 'failed', error = 'its lab machine went offline'
+	tooLong := fmt.Sprintf("it did not start within %d minutes: its template took too long to make", int(sandboxStartAllowance/time.Minute))
+	collect("error", "Failed: "+tooLong, `UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
+WHERE kind = 'sandbox' AND state = 'starting' AND expires_at < ? RETURNING id, machine_id`, now, tooLong, now)
+	collect("info", "Ended: its time limit ran out", `UPDATE lab_sessions SET state = 'expired', ended_at = ?
+WHERE state IN ('starting','ready','stopped') AND expires_at < ? RETURNING id, machine_id`, now, now)
+	collect("info", "Stopped: the learner was idle", `UPDATE lab_sessions SET state = 'stopped', power = 'off', stopping = true
+WHERE state = 'ready' AND kind = 'lab' AND last_active_at + idle_seconds * 1000 < ? RETURNING id, machine_id`, now)
+	collect("info", "Ended: stopped for a day", `UPDATE lab_sessions SET state = 'ended', ended_at = ?
+WHERE state = 'stopped' AND last_active_at < ? RETURNING id, machine_id`, now, now-labStoppedKeep.Milliseconds())
+	collect("error", "Failed: its lab machine went offline", `UPDATE lab_sessions l SET state = 'failed', error = 'its lab machine went offline'
 FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AND m.status <> 'online'
-  AND m.last_seen < ? RETURNING l.machine_id`, now-labOfflineGrace.Milliseconds())
+  AND m.last_seen < ? RETURNING l.id, l.machine_id`, now-labOfflineGrace.Milliseconds())
+	for _, ln := range lines {
+		labSessionEvent(s.db, ln.id, "session", ln.level, ln.what)
+	}
 	if err := syncLabLeases(s.db, now, ""); err != nil {
 		log.Printf("labs: leases: %v", err)
 	}
 	s.db.Exec(`DELETE FROM lab_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds())
 	s.db.Exec(`DELETE FROM sandbox_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds()) // sandboxterminal.go
 	s.db.Exec(`DELETE FROM lab_idempotency WHERE created_at < ?`, now-labIdemKeep.Milliseconds())
+	s.db.Exec(`DELETE FROM lab_events WHERE at < ?`, now-labEventsKeep.Milliseconds())
 	seen := map[string]bool{}
 	for _, m := range touched {
 		if seen[m] {
@@ -1256,8 +1322,8 @@ FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AN
 // do; one that stops sharing ends the lab sessions it kept, since their disks
 // are on it. A builder stays a builder.
 func followLabsShare(tx *sql.Tx, machineID string, share bool, now int64) (bool, error) {
-	var role string
-	if err := tx.QueryRow(`SELECT role FROM machines WHERE id = ?`, machineID).Scan(&role); err != nil {
+	var role, org string
+	if err := tx.QueryRow(`SELECT role, COALESCE(org_id, '') FROM machines WHERE id = ?`, machineID).Scan(&role, &org); err != nil {
 		return false, err
 	}
 	want := role
@@ -1275,9 +1341,11 @@ func followLabsShare(tx *sql.Tx, machineID string, share bool, now int64) (bool,
 	}
 	if want == proto.RoleLabs {
 		log.Printf("labs: %s's owner shares it with labs: its apps move elsewhere", machineID)
+		labEvent(tx, org, "", machineID, "machine", "info", "Its owner started sharing it with labs")
 		return true, markLost(tx, machineID, proto.StateEvicted, now)
 	}
 	log.Printf("labs: %s's owner stopped sharing it with labs: its sessions end", machineID)
+	labEvent(tx, org, "", machineID, "machine", "warn", "Its owner stopped sharing it with labs: its sessions end")
 	return true, endMachineLabs(tx, machineID, "its machine's owner stopped sharing it with labs", now)
 }
 
@@ -1285,9 +1353,20 @@ func followLabsShare(tx *sql.Tx, machineID string, share bool, now int64) (bool,
 // sharing it, paused, or the agent is stopping: sessions don't survive that),
 // so the learner can start the lab again on another machine.
 func endMachineLabs(tx *sql.Tx, machineID, why string, now int64) error {
-	if _, err := tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ?
-WHERE machine_id = ? AND state IN ('starting','ready','stopped')`, why, now, machineID); err != nil {
+	rows, err := tx.Query(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ?
+WHERE machine_id = ? AND state IN ('starting','ready','stopped') RETURNING id`, why, now, machineID)
+	if err != nil {
 		return err
+	}
+	var failed []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		failed = append(failed, id)
+	}
+	rows.Close()
+	for _, id := range failed {
+		labSessionEvent(tx, id, "session", "error", "Failed: "+why)
 	}
 	return syncLabLeases(tx, now, machineID)
 }
@@ -1385,9 +1464,9 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 	for _, rep := range reps {
 		var state, power, kind string
-		var gen int64
-		if tx.QueryRow(`SELECT state, power, generation, kind FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
-			Scan(&state, &power, &gen, &kind) != nil || gen != rep.Generation || !labLive(state) {
+		var gen, since int64 // since: when it was asked for, started again or reset
+		if tx.QueryRow(`SELECT state, power, generation, kind, last_active_at FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
+			Scan(&state, &power, &gen, &kind, &since) != nil || gen != rep.Generation || !labLive(state) {
 			continue
 		}
 		// What a sandbox's filter turned away lately (decision 0049), for the
@@ -1414,6 +1493,7 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 				now := nowMS()
 				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?,
   expires_at = CASE WHEN kind = 'sandbox' THEN CAST(? AS BIGINT) + timeout_seconds * 1000 ELSE expires_at END WHERE id = ?`, now, now, rep.ID)
+				labSessionEvent(tx, rep.ID, "session", "info", "Ready after "+labDuration(now-since))
 			}
 		case proto.LabStopped:
 			if power == "off" {
@@ -1421,6 +1501,7 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 			}
 		case proto.LabFailed:
 			tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ?`, rep.Error, nowMS(), rep.ID)
+			labSessionEvent(tx, rep.ID, "session", "error", "Failed on its machine: "+rep.Error)
 		}
 	}
 }

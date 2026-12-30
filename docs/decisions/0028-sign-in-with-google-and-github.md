@@ -86,7 +86,7 @@ Not checked yet: the real Google and GitHub consent screens, which need the live
 
 - Someone who made a password account and forgot the password can't join Google to it, and there is no password reset yet. The platform admin has to help.
 - Someone whose address another person took first with a password can't use it here until that account is removed. That is a nuisance, but it is not a takeover.
-- An account made with Google or GitHub needs a password for the desktop app and the CLI until those get a browser-based log-in.
+- An account made with Google or GitHub needs a password for the desktop app and the CLI until those get a browser-based log-in. (The CLI got one in [0034](0034-sign-in-a-terminal-in-the-browser.md), the desktop app in [0047](0047-desktop-app-signs-in-in-the-browser.md).)
 - Disconnecting GitHub as a sign-in leaves the GitHub connection for repositories in place. The import page removes that one. They are two things, and the page says so.
 - The GitHub App's callback serves both connecting and signing in. A sign-in's state starts with `in.`, and a connection's with a user id.
 - Changing `PIKO_SECRET` breaks sign-ins that are under way. They are 10 minutes long, so people just try again.

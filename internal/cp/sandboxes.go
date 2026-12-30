@@ -679,6 +679,7 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?
 		s.db.Exec(`INSERT INTO lab_idempotency(key_hash, idem, body_hash, session_id, status, created_at) VALUES (?,?,?,?,?,?)
 ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 	}
+	labSessionEvent(s.db, id, "session", "info", "Started: waiting for a machine that runs sandboxes")
 	s.kickAssigner()
 	b, _ := scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, id))
 	writeJSON(w, 201, b.view())

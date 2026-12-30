@@ -109,7 +109,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := tx.Exec(`INSERT INTO machines(id,name,token_hash,owner_id,org_id,os,public_ip,cpu_milli,mem_mb,hw_cpu_milli,hw_mem_mb,
   host_free_cpu,host_free_mem,status,last_seen,version,created_at,online_since,role)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, clientIP(r),
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(token), ownerID, orgID, req.OS, s.clientIP(r),
 		cpu, mem, req.HWCPUMilli, req.HWMemMB, cpu, mem, now, now, now, role); err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -139,10 +139,15 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'online',?,1,?,?,?)`, id, req.Name, hashToken(t
 	writeJSON(w, http.StatusOK, proto.EnrollResponse{MachineID: id, Token: token, Mode: proto.ModeMeshly})
 }
 
-// clientIP is the address a request came from. Behind nginx it is the first
-// address in X-Forwarded-For (or X-Real-IP). Copies of one app prefer machines
-// on different networks, so a house's power cut cannot take them all down.
-func clientIP(r *http.Request) string {
+// clientIP is the address a request came from: the one the proxy in front
+// vouches for (CLIENT_IP_HEADER) when there is one, or else, behind nginx, the
+// first address in X-Forwarded-For (or X-Real-IP), which the sender may have
+// written. Copies of one app prefer machines on different networks, so a
+// house's power cut cannot take them all down.
+func (s *Server) clientIP(r *http.Request) string {
+	if ip := s.visitorIP(r); ip != "" {
+		return ip
+	}
 	if f := r.Header.Get("X-Forwarded-For"); f != "" {
 		return strings.TrimSpace(strings.Split(f, ",")[0])
 	}
@@ -183,8 +188,8 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 			h.VPSStore, h.VPSRoomMB, h.VPSStoreError, h.VPSSetAside, h.VPSSystemd, strings.Join(h.VPSCan, ","), machineID)
 	}
 	if err == nil { // whether it can run lab sessions (labs.go)
-		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ? WHERE id = ?`,
-			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, machineID)
+		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ?, agent_version = ? WHERE id = ?`,
+			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, cleanVersion(h.AgentVersion), machineID)
 	}
 	if err == nil && h.Device != nil {
 		_, err = tx.Exec(`UPDATE machines SET dev_busy_pct = ?, dev_mem_total = ?, dev_mem_avail = ? WHERE id = ?`,
@@ -225,7 +230,7 @@ SELECT m.id, m.name, m.status, m.cpu_milli, m.mem_mb, m.last_seen, m.version,
     + COALESCE((SELECT SUM(v.units) FROM vps v WHERE v.machine_id = m.id AND ` + vpsHolds + `), 0),
   (SELECT COUNT(*) FROM instances i WHERE i.machine_id = m.id AND i.state IN ` + active + `),
   COALESCE(u.email, ''), m.owner_id, COALESCE(m.org_id, ''), COALESCE(o.name, ''), m.os, m.public_ip,
-  m.hw_cpu_milli, m.hw_mem_mb, m.pool_ms, m.online_since, m.synced_at, m.created_at, m.role, m.arch
+  m.hw_cpu_milli, m.hw_mem_mb, m.pool_ms, m.online_since, m.synced_at, m.created_at, m.role, m.arch, m.agent_version
 FROM machines m LEFT JOIN users u ON u.id = m.owner_id LEFT JOIN orgs o ON o.id = m.org_id
 WHERE m.status != 'removed'`
 
@@ -234,6 +239,7 @@ type machineRow struct {
 	ownerID, orgID, orgName string
 	os, publicIP            string
 	arch                    string // its CPU type, amd64 or arm64 ("" from older agents: x86)
+	agentVersion            string // its agent's release ("" from agents older than v0.1.0)
 	hwCPU, hwMem            int
 	usedUnits               int
 	poolMS, onlineSince     int64
@@ -251,7 +257,7 @@ func scanMachines(rows *sql.Rows) []machineRow {
 			&m.Host.FreeCPUMilli, &m.Host.FreeMemMB, &m.Host.CPUBusyPct, &m.Host.MemTotalMB, &m.Host.MemAvailMB,
 			&dev.CPUBusyPct, &dev.MemTotalMB, &dev.MemAvailMB, &m.RuntimeError,
 			&usedCPU, &usedMem, &m.usedUnits, &m.Running, &m.Provider, &m.ownerID, &m.orgID, &m.orgName, &m.os, &m.publicIP,
-			&m.hwCPU, &m.hwMem, &m.poolMS, &m.onlineSince, &m.syncedAt, &m.createdAt, &m.Role, &m.arch); err != nil {
+			&m.hwCPU, &m.hwMem, &m.poolMS, &m.onlineSince, &m.syncedAt, &m.createdAt, &m.Role, &m.arch, &m.agentVersion); err != nil {
 			log.Printf("registry: %v", err)
 			continue
 		}

@@ -105,7 +105,11 @@ RETURNING sandbox_id, who, term_cols, term_rows`, now, hashToken(r.URL.Query().G
 		return
 	}
 	defer ws.Close()
+	opened := nowMS()
+	s.labTerms.Add(1)
+	defer s.labTerms.Add(-1)
 	s.bridgeLabTerminal(ws, st, b.id, func() string { return s.sandboxEndNote(b.id) })
+	labSessionEvent(s.db, b.id, "terminal", "info", "Terminal for "+who+" closed after "+labDuration(nowMS()-opened))
 }
 
 // sandboxEndNote is why a sandbox's terminal closed, once the sandbox itself
