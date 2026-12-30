@@ -349,6 +349,7 @@ type sandboxView struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	Internet       *sandboxNetView   `json:"internet,omitempty"` // none: it has no network
 	Previews       []sandboxPreview  `json:"previews,omitempty"` // its shared ports' links (decision 0062)
+	Secrets        []string          `json:"secrets,omitempty"`  // its API keys' names (decision 0063)
 	Key            string            `json:"key,omitempty"`      // the dashboard's list: the prefix of the key that made it
 	Credits        float64           `json:"credits,omitempty"`  // the dashboard's list: what it has cost so far
 }
@@ -377,7 +378,7 @@ func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	var b sandboxRow
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt,
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets,
 		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB)
 	return b, err
 }
@@ -425,6 +426,7 @@ func (b sandboxRow) view() sandboxView {
 	if b.metadata != "" && b.metadata != "{}" {
 		json.Unmarshal([]byte(b.metadata), &v.Metadata)
 	}
+	v.Secrets = b.secretNames()
 	if allow := b.internetAllow(); allow != nil {
 		v.Internet = &sandboxNetView{Allow: allow}
 		if b.netBlocked != "" {
@@ -487,6 +489,7 @@ type sandboxCreateReq struct {
 	OnTimeout      string            `json:"on_timeout"` // end (the default), or pause (decision 0061)
 	Metadata       map[string]string `json:"metadata"`
 	Internet       *sandboxInternet  `json:"internet"`
+	Secrets        []string          `json:"secrets"` // the person's API keys it gets (decision 0063)
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
@@ -505,6 +508,7 @@ type sandboxPlan struct {
 	secs      int
 	onTimeout string
 	allow     []string
+	secrets   []string // its API keys' names (decision 0063)
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
@@ -576,6 +580,17 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 			return p, "internet", "internet.allow: " + err.Error()
 		}
 		p.allow = allow
+	}
+	if len(req.Secrets) > sandboxMaxSandboxKeys {
+		return p, "secrets", fmt.Sprintf("a sandbox has at most %d keys", sandboxMaxSandboxKeys)
+	}
+	for _, name := range req.Secrets {
+		if msg := checkSecretName(name); msg != "" {
+			return p, "secrets", msg
+		}
+		if !slices.Contains(p.secrets, name) {
+			p.secrets = append(p.secrets, name)
+		}
 	}
 	if req.Image == "" {
 		p.machine, p.template, p.secs = sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, mem, cpus), t.Name, secs
@@ -656,6 +671,10 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	machine, template, secs := plan.machine, plan.template, plan.secs
+	if f := s.checkSandboxSecrets(c.user, plan.secrets); f != nil {
+		labFailField(w, f.status, f.code, f.msg, "secrets")
+		return
+	}
 	var live int
 	s.db.QueryRow(`SELECT COUNT(*) FROM lab_sessions WHERE kind = 'sandbox' AND owner_id = ? AND state IN ('starting','ready')`, c.user).Scan(&live)
 	if live >= sandboxMaxLive {
@@ -667,17 +686,22 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", msg, "image")
 		return
 	}
-	internet, pause := plan.allow != nil, plan.onTimeout == "pause"
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause})
+	keys := len(plan.secrets) > 0
+	internet, pause := plan.allow != nil || keys, plan.onTimeout == "pause"
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
 		case s.sandboxMachines(c.org, false, false) == 0:
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
+		case keys && s.secretMachines(c.org) == 0:
+			msg = "no machine can add sandboxes' API keys yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without secrets"
 		case internet && s.sandboxMachines(c.org, true, false) == 0:
 			msg = "no machine gives sandboxes the internet yet: a machine's owner allows it with meshly labs internet on; or start this sandbox without internet"
 		case pause && s.sandboxMachines(c.org, internet, true) == 0:
 			msg = `no machine that runs sandboxes can pause them yet (their agents need an update): start this sandbox with on_timeout "end"`
+		case keys:
+			msg = "no machine that adds sandboxes' API keys (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		case internet:
 			msg = "no machine that gives sandboxes the internet (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		}
@@ -706,10 +730,10 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
-  idle_seconds, timeout_seconds, on_timeout, metadata, internet, kind, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,'sandbox',?,?,?)`,
+  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?)`,
 		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
-		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
+		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -1481,6 +1505,10 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"previews":                s.links != nil,                          // decision 0062
 		"preview_machines":        s.previewMachines(u.OrgID),
 		"max_previews":            sandboxMaxPreviews,
+		"secrets":                 s.vault != nil, // decision 0063
+		"secret_machines":         s.secretMachines(u.OrgID),
+		"max_secrets":             sandboxMaxSecrets,
+		"max_sandbox_secrets":     sandboxMaxSandboxKeys,
 		"paused_keep_days":        int(sandboxPausedKeep / (24 * time.Hour)),
 		"max_paused":              sandboxMaxPaused,
 		"max_internet_allow":      proto.InternetMaxAllow,

@@ -8,7 +8,10 @@
 //     as opposed to the WSL virtual machine the agent runs in
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Mode is still sent to agents: agents built before Meshly became the only
 // product turn the owner's protection on only when they see it.
@@ -198,6 +201,13 @@ type HostReport struct {
 	// (labguest.SandboxDial), which joins a visit to a port inside the
 	// sandbox.
 	SandboxPreview bool `json:"sandbox_preview,omitempty"`
+	// SandboxSecrets: this machine gives sandboxes the internet
+	// (SandboxInternet) and can add their API keys on the way out (decision
+	// 0063): its filter opens the TLS of a call to a key's website with its
+	// own certificate authority, which its guest agent puts in the sandbox's
+	// trust store (labguest.SandboxEnv), and swaps the key's placeholder for
+	// the key.
+	SandboxSecrets bool `json:"sandbox_secrets,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -903,6 +913,26 @@ type LabSpec struct {
 	// resumes from them, and never starts afresh from its template: if they
 	// are gone, it failed.
 	Paused bool `json:"paused,omitempty"`
+	// Secrets: a sandbox's API keys (decision 0063). Its programs see each as
+	// its placeholder, in the variable Name; the machine's filter puts Value
+	// in place of Placeholder in the calls it makes to Hosts over HTTPS. Only
+	// in memory, never written down or logged.
+	Secrets []LabSecret `json:"secrets,omitempty"`
+}
+
+// LabSecret is one of a sandbox's API keys (decision 0063). Hosts are names
+// as an internet allow list has them (example.com or *.example.com); the
+// sandbox's list has them too.
+type LabSecret struct {
+	Name        string   `json:"name"`
+	Placeholder string   `json:"placeholder"`
+	Value       string   `json:"value"`
+	Hosts       []string `json:"hosts"`
+}
+
+// String never shows a secret's value, so a spec logged by mistake keeps it.
+func (s LabSecret) String() string {
+	return s.Name + " (" + s.Placeholder + ") for " + strings.Join(s.Hosts, ", ")
 }
 
 // LabInternet is what a sandbox may reach on the internet: websites (TCP 80

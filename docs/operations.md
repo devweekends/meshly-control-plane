@@ -462,6 +462,12 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 1. **New lab tools:** the `labguest` built with this deploy has the dial call (`labguest/sandbox-dial/v1`). A machine reports `sandbox_preview` only then; its templates are made again once, in the background.
 2. **Try it:** in a sandbox run `nohup python3 -m http.server 8000 > /tmp/web.log 2>&1 &`, then the globe button on its row, port 8000. The link opens the folder listing; with the server stopped it says "Nothing answers on port 8000 of this sandbox". Every visit goes through this server, as for VPS links.
 
+**Before sandbox API keys** (2026-12-30, [0063](decisions/0063-sandbox-api-keys.md)). Keys are sealed with `SECRETS_KEY`: without it, keeping one answers 409 and the dashboard shows no Secrets card. nginx needs nothing new. Then, on a lab machine trusted with sandboxes:
+
+1. **New agent and lab tools:** the `labguest` built with this deploy takes the machine's authority and the placeholders in its `init` (`labguest/sandbox-env/v1`); templates are made again once, in the background. A machine reports `sandbox_secrets` only with the new tools and the internet on (`sudo meshly labs internet on`), since keys travel through its filter.
+2. **The machine's authority** is made by the agent the first time it checks: `sandbox-ca.key` (0600) and `sandbox-ca.crt` in its labs folder. Only that machine's sandboxes trust it. Keep the key as private as the agent's other files; deleting both makes a new one, which new sandboxes get (running ones keep the old until they start again).
+3. **Try it:** on the Sandboxes page, **Secrets**: variable `TEST_KEY`, key `hello-from-the-filter`, websites `httpbin.org`. Start a sandbox with it, then run `echo $TEST_KEY` (a `meshly-secret-…` placeholder) and `curl -s https://httpbin.org/headers -H "Authorization: Bearer $TEST_KEY"`: the answer's body shows `Bearer hello-from-the-filter`, because httpbin writes what it got back, which is why a key should only go to the API it belongs to. The agent's log says `labs: sandbox …: added its key TEST_KEY to a call to httpbin.org`.
+
 **Roll back by hand:**
 
 ```bash

@@ -68,7 +68,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func pong() Pong {
-	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet, Dial: SandboxDial}
+	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet, Dial: SandboxDial, Env: SandboxEnv}
 	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		p.BootID = strings.TrimSpace(string(b))
 	}
@@ -158,6 +158,7 @@ func asUser(cmd *exec.Cmd, name string) error {
 		"LOGNAME=" + name,
 		"LANG=C.UTF-8",
 	}
+	cmd.Env = append(cmd.Env, sandboxEnv()...) // a sandbox's keys' placeholders (sandbox_env.go)
 	return nil
 }
 

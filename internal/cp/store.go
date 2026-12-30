@@ -674,6 +674,15 @@ CREATE TABLE IF NOT EXISTS sandbox_previews(
   name TEXT PRIMARY KEY, session_id TEXT NOT NULL, port INTEGER NOT NULL, dev BOOLEAN NOT NULL DEFAULT FALSE,
   allow TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, UNIQUE (session_id, port));
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_preview BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandboxes' API keys (sandboxsecrets.go, decision 0063): a person's keys,
+-- each sealed under SECRETS_KEY with its id, and the websites it is for
+-- (JSON). lab_sessions.secrets: a sandbox's keys' names (JSON; '': none).
+-- sandbox_secrets: the machine's filter can add them.
+CREATE TABLE IF NOT EXISTS sandbox_secrets(
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, hosts TEXT NOT NULL,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (owner_id, name));
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS secrets TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_secrets BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

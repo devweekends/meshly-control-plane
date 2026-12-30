@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.5.0
+  version: 0.6.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
@@ -100,6 +100,28 @@ info:
     ports per sandbox. A platform without links, or a machine whose lab
     tools are too old, answers 409 not_supported.
 
+    API keys: a person keeps keys here (PUT /secrets/{name}), each with the
+    websites it is for, and a sandbox made with secrets: ["OPENAI_API_KEY"]
+    can call those websites with it without ever holding it. Its programs
+    see a placeholder in that variable, made for that sandbox alone, and its
+    machine's filter puts the key in place of the placeholder in their HTTPS
+    calls to the key's websites: in headers (a Basic login's password too),
+    paths and queries. To read those calls the filter answers them with a
+    certificate from its machine's own authority, which the sandbox trusts
+    (its trust store, and SSL_CERT_FILE, REQUESTS_CA_BUNDLE and
+    NODE_EXTRA_CA_CERTS for programs with lists of their own). Its other
+    websites stay end to end. A key's websites are on the sandbox's
+    internet list while it has the key. A key never goes over plain HTTP,
+    nor to any other website; the request goes to the website its TLS named,
+    whatever its Host says. Answers come back as they are: a website that
+    writes the key back in a body shows it to the sandbox (the filter hides
+    it in headers only). A key's value is never shown again; a new one
+    counts in running sandboxes within seconds, and a key deleted is no
+    longer added. At most 50 keys, 20 a sandbox, 10 websites a key. A
+    platform without SECRETS_KEY answers 409 not_supported; a sandbox with
+    keys runs only on a machine whose filter can add them (503 no_capacity
+    otherwise).
+
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
 servers:
@@ -111,6 +133,7 @@ tags:
   - name: commands
   - name: files
   - name: terminal
+  - name: secrets
 paths:
   /templates:
     get:
@@ -348,6 +371,72 @@ paths:
         "204": { description: Closed. }
         "401": { $ref: "#/components/responses/Error" }
         "404": { description: "not_found: no such sandbox, or it shares no such port.", $ref: "#/components/responses/Error" }
+  /secrets:
+    get:
+      tags: [secrets]
+      operationId: listSecrets
+      summary: Your API keys
+      description: Their names and websites; never their values.
+      responses:
+        "200":
+          description: By name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secrets]
+                properties:
+                  secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
+        "401": { $ref: "#/components/responses/Error" }
+  /secrets/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The variable sandboxes see it in, such as OPENAI_API_KEY.
+        schema: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+    put:
+      tags: [secrets]
+      operationId: putSecret
+      summary: Add an API key, or change one
+      description: |
+        A new key needs its value and its websites; a key you keep takes a
+        new value, new websites, or both. Running sandboxes with it use the
+        new value within seconds. The value is stored encrypted and never
+        shown again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                value: { type: string, minLength: 1, maxLength: 8192, description: "The key: one line." }
+                hosts: { type: array, minItems: 1, maxItems: 10, items: { type: string }, description: "The websites it is for, by name as an internet list has them: api.openai.com, or *.example.com; never *." }
+      responses:
+        "200":
+          description: Changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        "201":
+          description: Added.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        "400": { description: "invalid_request: a name a sandbox sets itself (PATH, SSL_CERT_FILE...), a value of more than one line, a website that is * or an address.", $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_supported: this platform keeps no keys (no SECRETS_KEY). conflict: you keep 50 keys already.", $ref: "#/components/responses/Error" }
+    delete:
+      tags: [secrets]
+      operationId: deleteSecret
+      summary: Delete an API key
+      description: Sandboxes with it no longer get it added; their programs keep the placeholder.
+      responses:
+        "200": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /sandboxes/{id}/timeout:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -673,6 +762,11 @@ components:
         internet:
           $ref: "#/components/schemas/Internet"
           description: "The websites it may reach. Without it, no network at all."
+        secrets:
+          type: array
+          maxItems: 20
+          items: { type: string }
+          description: "Names of your API keys (PUT /secrets/{name}) its programs may use: each one's variable holds a placeholder, and its machine adds the key in calls to the key's websites, which it may reach too (decision 0063)."
     Sandbox:
       type: object
       required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
@@ -708,6 +802,16 @@ components:
             allow: { type: array, items: { type: string } }
             blocked: { type: array, items: { type: string } }
         previews: { type: array, items: { $ref: "#/components/schemas/Preview" }, description: "While it is starting, running or paused: its shared ports (decision 0062)." }
+        secrets: { type: array, items: { type: string }, description: "The names of the API keys it was made with (decision 0063)." }
+    Secret:
+      type: object
+      description: An API key, without its value (decision 0063).
+      required: [name, hosts, created_at, updated_at]
+      properties:
+        name: { type: string }
+        hosts: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Preview:
       type: object
       description: A shared port and its link (decision 0062).

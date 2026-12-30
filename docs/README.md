@@ -114,6 +114,7 @@ Date · Status: Fixed | Open
 | [0060](decisions/0060-the-desktop-app-keeps-itself-current.md) | The desktop app keeps itself current, by release version | Accepted |
 | [0061](decisions/0061-pause-and-resume-sandboxes.md) | Pause a sandbox and resume it where it was, on the machine that keeps it | Accepted |
 | [0062](decisions/0062-sandbox-preview-links.md) | Preview links: a sandbox's port gets a link anyone can open | Accepted |
+| [0063](decisions/0063-sandbox-api-keys.md) | API keys for sandboxes: the machine adds them on the way out, the sandbox holds a placeholder | Accepted |
 
 ## Incidents
 

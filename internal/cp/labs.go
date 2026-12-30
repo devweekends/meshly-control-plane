@@ -353,15 +353,16 @@ type labRow struct {
 	kind                                                                           string // lab, or sandbox (sandboxes.go)
 	internet                                                                       string // a sandbox's websites, JSON ('': none)
 	pausedAt                                                                       int64  // a sandbox: when it last paused (0: never; sandboxpause.go)
+	secrets                                                                        string // a sandbox's keys' names, JSON ('': none; sandboxsecrets.go)
 }
 
 const labCols = `id, COALESCE(org_id, ''), learner, lab_slug, lab_version, spec, state, power, progress, error, machine_id,
-  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet, paused_at`
+  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet, paused_at, secrets`
 
 func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	var l labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets)
 	return l, err
 }
 
@@ -1138,8 +1139,9 @@ func (s *Server) labArchesOf(ctx context.Context, machines []proto.LabMachineSpe
 func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or ") }
 
 // labNeeds is what a session needs of its machine beyond room: a sandbox's
-// trust, and the internet or pausing when it asks for them.
-type labNeeds struct{ sandbox, internet, pause bool }
+// trust, and the internet, pausing or adding its API keys when it asks for
+// them.
+type labNeeds struct{ sandbox, internet, pause, secrets bool }
 
 // labMachineWithRoom is an online lab machine with memory for mem MB more
 // that may run org's sessions, of a CPU type in arches (comma-separated; an
@@ -1152,7 +1154,8 @@ type labNeeds struct{ sandbox, internet, pause bool }
 // answers the sandbox ops and that the platform's admin trusts with them;
 // one with the internet only to a machine that can give it and whose owner
 // allows it (decision 0049); one that pauses when its time runs out only to
-// a machine that can pause it (decision 0061).
+// a machine that can pause it (decision 0061); one with API keys only to a
+// machine whose filter can add them (decision 0063).
 func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds) (string, bool) {
 	only := ""
 	if needs.sandbox {
@@ -1162,6 +1165,9 @@ func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds)
 		}
 		if needs.pause {
 			only += " AND m.sandbox_pause"
+		}
+		if needs.secrets {
+			only += " AND m.sandbox_internet AND m.sandbox_secrets"
 		}
 	}
 	rows, err := s.db.Query(`SELECT m.id FROM machines m
@@ -1201,7 +1207,7 @@ LIMIT 20`, proto.RoleLabs, org, arches, mem)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', on_timeout = 'pause' FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', on_timeout = 'pause', secrets != '' FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
@@ -1211,21 +1217,23 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 		id, org, arches, kind string
 		mem                   int
 		created               int64
-		internet, pause       bool
+		internet, pause, keys bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause, &w.keys)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox", internet: w.internet, pause: w.pause})
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox", internet: w.internet, pause: w.pause, secrets: w.keys})
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
 				switch {
+				case w.kind == "sandbox" && w.keys:
+					why = "no machine that can add sandboxes' API keys (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox" && w.internet:
 					why = "no machine that gives sandboxes the internet (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox":
@@ -1476,7 +1484,14 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 		}
 		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox",
 			Paused: l.kind == "sandbox" && l.pausedAt > 0}
-		if allow := l.internetAllow(); spec.Sandbox && allow != nil {
+		allow := l.internetAllow()
+		if spec.Sandbox {
+			// Its API keys (decision 0063), whose websites it may reach too.
+			if spec.Secrets = s.specSecrets(l.id, l.secretNames()); len(spec.Secrets) > 0 {
+				allow = withSecretHosts(allow, spec.Secrets)
+			}
+		}
+		if spec.Sandbox && len(allow) > 0 {
 			spec.Internet = &proto.LabInternet{Allow: allow}
 		}
 		out = append(out, spec)
