@@ -468,6 +468,14 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 2. **The machine's authority** is made by the agent the first time it checks: `sandbox-ca.key` (0600) and `sandbox-ca.crt` in its labs folder. Only that machine's sandboxes trust it. Keep the key as private as the agent's other files; deleting both makes a new one, which new sandboxes get (running ones keep the old until they start again).
 3. **Try it:** on the Sandboxes page, **Secrets**: variable `TEST_KEY`, key `hello-from-the-filter`, websites `httpbin.org`. Start a sandbox with it, then run `echo $TEST_KEY` (a `meshly-secret-…` placeholder) and `curl -s https://httpbin.org/headers -H "Authorization: Bearer $TEST_KEY"`: the answer's body shows `Bearer hello-from-the-filter`, because httpbin writes what it got back, which is why a key should only go to the API it belongs to. The agent's log says `labs: sandbox …: added its key TEST_KEY to a call to httpbin.org`.
 
+**Before a fixed outgoing address for sandboxes** (2026-12-30, [0064](decisions/0064-sandbox-fixed-outgoing-address.md)). It needs a gateway ([Gateways](#gateways)); without one, nothing changes and asking for it answers 409.
+
+1. **Update each gateway** ([Update one](#update-one)). The new `meshly-gateway` also listens on **TCP 443**, where machines' filters ask it to make sandboxes' connections. The installer opens 443 in ufw; open **TCP 443 from anywhere** in the provider's firewall too (the AWS security group). Its card in **Admin → Gateways** is fine either way: an older gateway, or 443 closed, just means sandboxes asking for a fixed address get no internet. It makes its own certificate the first time (`proxy.key`, 0600, and `proxy.crt` in `/var/lib/meshly-gateway`); keep them, or machines pick up the new one at their next sync.
+2. **New agents on lab machines:** a machine reports `sandbox_egress` with the internet on (`sudo meshly labs internet on`) and the new agent. Until one does, asking for a fixed address answers 503.
+3. **Choose whose sandboxes must use it:** `SANDBOX_EGRESS` in `meshly.env` (restart `meshly-cp`): `optin` (the default: only sandboxes made with `"fixed_address": true`), `community` (every sandbox with the internet on community machines, so a stranger's code never uses a volunteer's home address) or `all`. It applies only once a gateway runs.
+4. **Every byte goes in and out of the gateway**, as for VPSs: on AWS, both are billed.
+5. **Try it:** make a sandbox with `{"template": "base", "internet": {"allow": ["api.ipify.org"]}, "fixed_address": true}`, then run `curl -s https://api.ipify.org`: it prints the gateway's address, the same as the sandbox's `outgoing_address`. One made without it prints the machine's. The agent's log says `labs: sandbox …: goes out through the gateway at …`, and the gateway's (`sudo journalctl -u meshly-gateway -g meshly-out`) says `meshly-out: sandbox sbx_… of … to api.ipify.org:443 (…)`. Stop `meshly-gateway` for a moment: the curl fails, and doesn't fall back to the machine's address.
+
 **Roll back by hand:**
 
 ```bash
@@ -562,6 +570,7 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
    - **Size:** 1 vCPU and 1 GB are plenty to start.
 2. **Open its ports** in the provider's firewall (on AWS, the security group):
    - UDP 51820 from anywhere, for the tunnels;
+   - TCP 443 from anywhere, for sandboxes' connections through it ([0064](decisions/0064-sandbox-fixed-outgoing-address.md));
    - SSH from your own address;
    - if it will give VPSs public addresses: **all TCP, all UDP and all ICMP from anywhere**. Visits to a VPS's address can come on any port, and the provider's firewall sees them before the gateway does. Leave this out and those visits never arrive.
 3. **Name it, if you want to.** The address VPSs reach is its IP, or a name that points at it. A name must be **DNS only**: Cloudflare's proxy doesn't carry UDP.
@@ -612,7 +621,13 @@ A complaint names an address, a time and often a port.
   sudo journalctl -k -g 'meshly-out' --since '2026-12-11 14:00' --until '2026-12-11 14:10'
   ```
 
-- **To stop it:** take its public address back, and tell its owner. A cut-off button isn't built yet.
+- **A sandbox** with a fixed address ([0064](decisions/0064-sandbox-fixed-outgoing-address.md)) also leaves from the gateway's own address. Its connections are in the gateway's own log, with the sandbox and its owner:
+
+  ```bash
+  sudo journalctl -u meshly-gateway -g 'meshly-out: sandbox' --since '2026-12-30 14:00' --until '2026-12-30 14:10'
+  ```
+
+- **To stop it:** take its public address back, and tell its owner. A cut-off button isn't built yet. A sandbox: its owner ends it, or taking its machine's trust away (the machines card on the **Sandboxes** page) ends the sandboxes there. An ended sandbox's token stops working within a sync. A button that ends one sandbox for the admin isn't built yet.
 
 ### Update one
 

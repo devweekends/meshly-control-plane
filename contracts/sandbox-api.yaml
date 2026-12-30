@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.6.0
+  version: 0.7.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
@@ -121,6 +121,17 @@ info:
     platform without SECRETS_KEY answers 409 not_supported; a sandbox with
     keys runs only on a machine whose filter can add them (503 no_capacity
     otherwise).
+
+    A fixed outgoing address: a sandbox made with fixed_address: true reaches
+    the internet from its gateway's address (outgoing_address), wherever it
+    runs, so a company's API can allow that one address. Its machine makes
+    none of its connections: its filter asks the gateway for each one, and
+    with the gateway out of reach the sandbox has no internet, never its
+    machine's instead. The gateway is the one its owner's VPSs use, so their
+    address is the same. Only ports 80 and 443, as ever. A platform without a
+    gateway running answers 409 not_supported (field fixed_address). A
+    platform may send every sandbox's internet through a gateway
+    (SANDBOX_EGRESS); then its view shows outgoing_address unasked.
 
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
@@ -767,6 +778,9 @@ components:
           maxItems: 20
           items: { type: string }
           description: "Names of your API keys (PUT /secrets/{name}) its programs may use: each one's variable holds a placeholder, and its machine adds the key in calls to the key's websites, which it may reach too (decision 0063)."
+        fixed_address:
+          type: boolean
+          description: "Its internet leaves from its gateway's fixed address, never its machine's (decision 0064). Default false."
     Sandbox:
       type: object
       required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
@@ -803,6 +817,7 @@ components:
             blocked: { type: array, items: { type: string } }
         previews: { type: array, items: { $ref: "#/components/schemas/Preview" }, description: "While it is starting, running or paused: its shared ports (decision 0062)." }
         secrets: { type: array, items: { type: string }, description: "The names of the API keys it was made with (decision 0063)." }
+        outgoing_address: { type: string, description: "With a fixed outgoing address: the address websites see its connections come from, its gateway's (decision 0064)." }
     Secret:
       type: object
       description: An API key, without its value (decision 0063).

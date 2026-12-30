@@ -352,6 +352,10 @@ type sandboxView struct {
 	Secrets        []string          `json:"secrets,omitempty"`  // its API keys' names (decision 0063)
 	Key            string            `json:"key,omitempty"`      // the dashboard's list: the prefix of the key that made it
 	Credits        float64           `json:"credits,omitempty"`  // the dashboard's list: what it has cost so far
+
+	// OutgoingAddress: its internet leaves from this fixed address, its
+	// gateway's (decision 0064); none: from its machine's.
+	OutgoingAddress string `json:"outgoing_address,omitempty"`
 }
 
 // sandboxNetView is a sandbox's internet (decision 0049): the websites it may
@@ -370,16 +374,19 @@ type sandboxRow struct {
 	stopping                   bool   // paused, and its machine hasn't said it saved it yet: pausing
 	onTimeout                  string // end, or pause (decision 0061)
 	pausedMB                   int
+	outgoing                   string // its gateway's address, with egress (decision 0064)
 }
 
-const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked, stopping, on_timeout, paused_mb`
+const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked, stopping, on_timeout, paused_mb,
+  COALESCE((SELECT g.egress_ip FROM vps_networks n JOIN gateways g ON g.id = n.gateway_id
+    WHERE lab_sessions.egress_token <> '' AND n.owner = ` + labNetOwner + `), '')`
 
 func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	var b sandboxRow
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets,
-		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress,
+		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB, &b.outgoing)
 	return b, err
 }
 
@@ -427,6 +434,9 @@ func (b sandboxRow) view() sandboxView {
 		json.Unmarshal([]byte(b.metadata), &v.Metadata)
 	}
 	v.Secrets = b.secretNames()
+	if b.egress != "" {
+		v.OutgoingAddress = orElse(b.outgoing, "its gateway's")
+	}
 	if allow := b.internetAllow(); allow != nil {
 		v.Internet = &sandboxNetView{Allow: allow}
 		if b.netBlocked != "" {
@@ -490,6 +500,9 @@ type sandboxCreateReq struct {
 	Metadata       map[string]string `json:"metadata"`
 	Internet       *sandboxInternet  `json:"internet"`
 	Secrets        []string          `json:"secrets"` // the person's API keys it gets (decision 0063)
+	// FixedAddress: its internet leaves from its gateway's fixed address
+	// (decision 0064).
+	FixedAddress bool `json:"fixed_address"`
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
@@ -509,6 +522,7 @@ type sandboxPlan struct {
 	onTimeout string
 	allow     []string
 	secrets   []string // its API keys' names (decision 0063)
+	fixed     bool     // a fixed outgoing address (decision 0064)
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
@@ -581,6 +595,7 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 		}
 		p.allow = allow
 	}
+	p.fixed = req.FixedAddress
 	if len(req.Secrets) > sandboxMaxSandboxKeys {
 		return p, "secrets", fmt.Sprintf("a sandbox has at most %d keys", sandboxMaxSandboxKeys)
 	}
@@ -688,7 +703,20 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	keys := len(plan.secrets) > 0
 	internet, pause := plan.allow != nil || keys, plan.onTimeout == "pause"
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys})
+	// A fixed outgoing address (decision 0064): asked for, or this platform's
+	// rule for sandboxes with the internet once a gateway runs.
+	egress := plan.fixed || (internet && s.sandboxForcedEgress(c.org))
+	if egress {
+		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
+			if plan.fixed {
+				labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "fixed_address")
+				return
+			}
+			egress = false
+		}
+	}
+	internet = internet || egress
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys, egress: egress})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
@@ -696,12 +724,18 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
 		case keys && s.secretMachines(c.org) == 0:
 			msg = "no machine can add sandboxes' API keys yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without secrets"
+		case egress && s.egressMachines(c.org) == 0 && plan.fixed:
+			msg = "no machine can send sandboxes' internet through a gateway yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without fixed_address"
+		case egress && s.egressMachines(c.org) == 0:
+			msg = "on this platform sandboxes' internet leaves from a gateway, and no machine can send it there yet (its agent needs an update): start this sandbox without internet"
 		case internet && s.sandboxMachines(c.org, true, false) == 0:
 			msg = "no machine gives sandboxes the internet yet: a machine's owner allows it with meshly labs internet on; or start this sandbox without internet"
 		case pause && s.sandboxMachines(c.org, internet, true) == 0:
 			msg = `no machine that runs sandboxes can pause them yet (their agents need an update): start this sandbox with on_timeout "end"`
 		case keys:
 			msg = "no machine that adds sandboxes' API keys (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
+		case egress:
+			msg = "no machine that sends sandboxes' internet through a gateway (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		case internet:
 			msg = "no machine that gives sandboxes the internet (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		}
@@ -737,9 +771,23 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
+	var gateway string
+	if egress {
+		if gateway, err = giveEgress(tx, id, c.org, c.user, now); err != nil {
+			if errors.Is(err, errNoGateway) {
+				labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "fixed_address")
+			} else {
+				labFail(w, 500, "internal", err.Error())
+			}
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
+	}
+	if gateway != "" {
+		s.waits.wake(gatewayWait(gateway)) // it knows the sandbox before its filter asks
 	}
 	if idem != "" {
 		s.db.Exec(`INSERT INTO lab_idempotency(key_hash, idem, body_hash, session_id, status, created_at) VALUES (?,?,?,?,?,?)
@@ -1001,6 +1049,13 @@ func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
 		s.db.QueryRow(`SELECT sandbox_internet FROM machines WHERE id = ?`, b.machine).Scan(&can)
 		if !can {
 			labFail(w, http.StatusConflict, "conflict", "this sandbox's machine doesn't give sandboxes the internet: start a new sandbox with internet, and it goes to one that does")
+			return
+		}
+	}
+	// On a platform whose sandboxes' internet leaves from a gateway (decision
+	// 0064), one made without the internet gets its token now.
+	if allow != nil && b.egress == "" && s.sandboxForcedEgress(b.org) {
+		if gw, _ := s.egressGateway(b.org, b.owner); gw != "" && !s.giveEgressNow(w, b) {
 			return
 		}
 	}
@@ -1491,6 +1546,7 @@ func (s *Server) handleSandboxListFiles(w http.ResponseWriter, r *http.Request) 
 // handleSandboxInfo: what the Sandboxes page shows: where the API is, the
 // templates and limits, and how many machines may run the person's sandboxes.
 func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u account) {
+	gateway, address := s.egressGateway(u.OrgID, u.ID)
 	writeJSON(w, 200, map[string]any{
 		"api_url":                 s.publicURL() + "/sandbox/v1",
 		"templates":               sandboxTemplates,
@@ -1512,6 +1568,10 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"paused_keep_days":        int(sandboxPausedKeep / (24 * time.Hour)),
 		"max_paused":              sandboxMaxPaused,
 		"max_internet_allow":      proto.InternetMaxAllow,
+		"fixed_address":           gateway != "", // decision 0064
+		"outgoing_address":        address,
+		"egress_machines":         s.egressMachines(u.OrgID),
+		"egress_always":           s.sandboxForcedEgress(u.OrgID),
 	})
 }
 

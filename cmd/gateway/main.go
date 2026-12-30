@@ -27,6 +27,7 @@ func main() {
 	flag.StringVar(&cfg.Iface, "iface", "mgw0", "its WireGuard interface")
 	flag.StringVar(&cfg.WAN, "wan", "", "its internet-facing interface (empty: the default route's)")
 	flag.IntVar(&cfg.Port, "port", proto.GatewayPort, "the UDP port WireGuard listens on")
+	flag.StringVar(&cfg.Proxy, "proxy", "", "where it takes sandboxes' connections, TCP (empty: every address, port 443; off: none; decision 0064)")
 	version := flag.Bool("version", false, "say which build this is and stop")
 	flag.Parse()
 	if *version {

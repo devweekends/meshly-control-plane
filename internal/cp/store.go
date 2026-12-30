@@ -683,6 +683,15 @@ CREATE TABLE IF NOT EXISTS sandbox_secrets(
   created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (owner_id, name));
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS secrets TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_secrets BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandboxes' fixed outgoing address (sandboxegress.go, decision 0064):
+-- lab_sessions.egress_token: the token its filter shows its gateway ('':
+-- this machine's internet); gateways.proxy_port and proxy_pin: where the
+-- gateway takes sandboxes' connections and its certificate's key's hash;
+-- sandbox_egress: the machine's filter can send them through a gateway.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS egress_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE gateways ADD COLUMN IF NOT EXISTS proxy_port INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE gateways ADD COLUMN IF NOT EXISTS proxy_pin TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_egress BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

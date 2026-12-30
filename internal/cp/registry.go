@@ -189,9 +189,9 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 	}
 	if err == nil { // whether it can run lab sessions (labs.go)
 		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ?, sandbox_pause = ?, sandbox_preview = ?,
-  sandbox_secrets = ?, agent_version = ? WHERE id = ?`,
+  sandbox_secrets = ?, sandbox_egress = ?, agent_version = ? WHERE id = ?`,
 			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, h.Sandboxes && h.SandboxPause, h.Sandboxes && h.SandboxPreview,
-			h.Sandboxes && h.SandboxInternet && h.SandboxSecrets, cleanVersion(h.AgentVersion), machineID)
+			h.Sandboxes && h.SandboxInternet && h.SandboxSecrets, h.Sandboxes && h.SandboxInternet && h.SandboxEgress, cleanVersion(h.AgentVersion), machineID)
 	}
 	if err == nil && h.Device != nil {
 		_, err = tx.Exec(`UPDATE machines SET dev_busy_pct = ?, dev_mem_total = ?, dev_mem_avail = ? WHERE id = ?`,

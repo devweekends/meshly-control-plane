@@ -121,6 +121,11 @@ type Config struct {
 	// community, every VPS in the community cloud as well; all, every VPS.
 	// It applies once a gateway is set up.
 	VPSEgress string
+	// SandboxEgress is the same for sandboxes with the internet (decision
+	// 0064): optin (or empty), those made with internet.fixed_address;
+	// community, every community-cloud sandbox as well; all, every sandbox.
+	// It applies once a gateway runs.
+	SandboxEgress string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration

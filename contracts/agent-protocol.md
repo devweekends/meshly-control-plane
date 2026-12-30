@@ -494,7 +494,7 @@ is a server Meshly rents, running `meshly-gateway` (installed by
 unknown token gets 401, and the gateway tries again, waiting up to 30 s.
 
 Request (`GatewaySyncRequest`): `{have_version, public_key, listen_port,
-addresses?, peers?, error?}`.
+addresses?, peers?, error?, proxy_port?, proxy_pin?}`.
 
 - `public_key`: its WireGuard key. The private half is made on the gateway
   (`<state>/private.key`, mode 0600) and never sent. The gateway takes VPSs only
@@ -507,9 +507,14 @@ addresses?, peers?, error?}`.
   its page, but only with the key of its current placement.
 - `error`: why applying the last state failed, or which VPSs it left out (a key
   or address that isn't valid).
+- `proxy_port`, `proxy_pin` ([decision 0064](../docs/decisions/0064-sandbox-fixed-outgoing-address.md)):
+  where it takes sandboxes' connections over TLS (443 by default), and the
+  base64 SHA-256 of its certificate's public key. The certificate is its own,
+  made on its first start (`<state>/proxy.key`, 0600, and `proxy.crt`). A
+  changed port or pin reaches every machine with a sandbox on its networks.
 
 The control plane holds the request while nothing changed, as for agents, and
-answers `GatewayState`: `{version, peers, addresses, translated?}`.
+answers `GatewayState`: `{version, peers, addresses, translated?, sandboxes?}`.
 
 - `peers[]`: `{vps, public_key, address, network, egress?, public_ip?, firewall?}`, every
   VPS on one of its networks whose machine reported a `wg_key` for its current
@@ -525,6 +530,15 @@ answers `GatewayState`: `{version, peers, addresses, translated?}`.
   on its interface.
 - `translated`: that local form → the public address, for addresses the
   provider translates (AWS Elastic IPs).
+- `sandboxes[]`: `{id, owner, token_hash}`, the live sandboxes with a fixed
+  outgoing address on its networks, `token_hash` the SHA-256 of the token
+  (hex). The gateway takes the list from every answer, a new version or not,
+  so an ended sandbox drops off within a sync; when only the list changed, it
+  applies nothing else. Its proxy carries a `CONNECT` only for a listed token,
+  to ports 80 and 443, by name (never an address), to the name's public IPv4
+  addresses that aren't its own or held for VPSs, from its own address, at
+  most 256 connections a sandbox at once. It logs each one: `meshly-out:
+  sandbox <id> of <owner> to <name>:<port> (<address>)`, at most 200 a second.
 
 The gateway applies a state whole, in this order:
 
@@ -635,6 +649,7 @@ above). The agent keeps its tunnel while it keeps a VPS or a lab session.
 - **The host report** says `"sandbox_internet": true` when the machine runs sandboxes, jailed, its guest agent carries `labguest/sandbox-net/v1` (the guest's `ping` answers it as `"net"`), and its owner allows sandboxes the internet (`meshly labs internet on`, kept in `owner.json` as `sandbox_internet`). The control plane places a sandbox with internet only on such a machine. Each listed sandbox's report may carry `"blocked"`: the last names (at most 20, newest last) its filter turned away.
 - **Preview links** ([decision 0062](../docs/decisions/0062-sandbox-preview-links.md)): the host report says `"sandbox_preview": true` when the machine runs sandboxes and its guest agent's binary carries `labguest/sandbox-dial/v1` (the guest's `ping` answers it as `"dial"`). The control plane lets a sandbox's ports be shared only there (409 `not_supported` otherwise). A visit to a shared port is a lab stream (`op: "lab"`, `who: "preview"`) on which the control plane sends the guest's `dial` op; nothing else changes in the agent.
 - **API keys** ([decision 0063](../docs/decisions/0063-sandbox-api-keys.md)): the host report says `"sandbox_secrets": true` when it says `sandbox_internet`, its guest agent's binary carries `labguest/sandbox-env/v1` (the guest's `ping` answers it as `"env"`), and the agent has its certificate authority for sandboxes (ECDSA P-256, made once in the labs folder: `sandbox-ca.key`, 0600, and `sandbox-ca.crt`). The control plane places a sandbox with keys only there. Its entry in `labs` then carries `"secrets": [{name, placeholder, value, hosts}]`, and its `internet.allow` lists the keys' hosts too; the agent keeps them in memory only. The guest's `init` carries the authority's certificate (`ca`) and `env`, each key's name with its placeholder. In the filter, a connection on port 443 whose TLS server name a key's `hosts` match is not joined byte for byte: the filter answers its TLS with a certificate for that name signed by the authority (a week long, made once), offering `h2` and `http/1.1`, reads each request, refuses one whose Host isn't that name (421), puts each matching key's `value` in place of its `placeholder` in the request's header values (inside a Basic `Authorization` too), path and query (escaped there), and sends it to that name over TLS checked against the machine's own trusted authorities, HTTP/2 when the website speaks it; answers stream back as they come, with each key's value replaced by its placeholder in their headers. A new value, new hosts or a key gone apply from the next request. Byte and rate limits count as for any connection. Port 80 never gets a key.
+- **A fixed outgoing address** ([decision 0064](../docs/decisions/0064-sandbox-fixed-outgoing-address.md)): the host report says `"sandbox_egress": true` when it says `sandbox_internet`. The control plane places a sandbox with a fixed address only there. Its entry in `labs` then carries `"egress": {gateway, pin, token, address?}`: `gateway` is `host:port` of its gateway's proxy, empty while the gateway takes no sandboxes' connections; `pin` the base64 SHA-256 of the gateway certificate's public key. The filter then makes none of the sandbox's connections itself: for each one (after its usual checks of the name), it opens TLS 1.3 to `gateway`, accepts only a certificate whose key matches `pin`, and sends `CONNECT name:port HTTP/1.1` with `Proxy-Authorization: Bearer <token>`; after `200` the connection carries the sandbox's bytes. A refusal's `Meshly-Reason` says why: `private` (the name has only private addresses), `no-such-host`, `token`, `port`, `name`, `busy`. With `gateway` empty, the gateway out of reach or any refusal, the sandbox's connection fails; it never goes out from the machine instead. API keys' calls go through it too. The agent never logs the token.
 - **Pause and resume** ([decision 0061](../docs/decisions/0061-pause-and-resume-sandboxes.md)): the host report says `"sandbox_pause": true` when the machine runs sandboxes and its agent can pause them; the control plane pauses only there (409 `not_supported` otherwise) and places a sandbox made with `on_timeout: "pause"` only there. A paused sandbox's entry in `labs` has `"power": "off"` and `"paused": true`. Switched off, the agent runs `sync` in the guest, pauses the VM, takes a full snapshot under new names in its folder, stops it, and moves its disk, the snapshot and the memory into `store/paused/<id>/` with `paused.json` (`key`, the template key it was made from; `snap`; `mem`; `at`), then reports the session `stopped` with `"paused_mb"`, the size of what it kept. With too little free disk for the memory it keeps the disk alone. An entry that is `paused` on again resumes from that folder: when `paused.json` names a snapshot of the same template key, the agent restores it (the memory file shared, as a template's is), sends `init` with `"wake": true`, then deletes the snapshot and memory files, and reports `ready` with `"woke": "memory"`; when that fails or there is no snapshot, it boots the kept disk with a full `init` and reports `"woke": "disk"`. A `paused` entry with no folder fails ("its saved memory and disk are gone from this machine"). The agent keeps a paused folder while its session is listed, and while it isn't sharing (stopped, paused, labs off) whatever folders there are; a folder no session lists is removed while it shares, and any older than 8 days when it starts.
 
 The control plane speaks these calls to the guest through the lab stream above (one JSON request line, one JSON answer line `{"ok", "error"?, "code"?, …}`, then frames as the terminal's, a 4-byte length and a type byte):

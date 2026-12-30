@@ -208,6 +208,11 @@ type HostReport struct {
 	// trust store (labguest.SandboxEnv), and swaps the key's placeholder for
 	// the key.
 	SandboxSecrets bool `json:"sandbox_secrets,omitempty"`
+	// SandboxEgress: this machine gives sandboxes the internet
+	// (SandboxInternet) and can send it through a gateway (decision 0064):
+	// its filter asks the gateway in LabSpec.Egress to make each connection,
+	// so websites see the gateway's fixed address, never the machine's.
+	SandboxEgress bool `json:"sandbox_egress,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -918,6 +923,31 @@ type LabSpec struct {
 	// in place of Placeholder in the calls it makes to Hosts over HTTPS. Only
 	// in memory, never written down or logged.
 	Secrets []LabSecret `json:"secrets,omitempty"`
+	// Egress: a sandbox whose internet leaves from a gateway's fixed address
+	// (decision 0064). Its machine's filter makes no connection of its own:
+	// each goes through the gateway, and none at all while the gateway can't
+	// be reached (or Gateway is empty: it has no way out yet).
+	Egress *LabEgress `json:"egress,omitempty"`
+}
+
+// LabEgress is how a sandbox's filter reaches the internet through a gateway
+// (decision 0064): over TLS to Gateway, whose certificate's key is Pin, it
+// asks for each connection (CONNECT) with Token, which the gateway knows as
+// this sandbox's. Address is the gateway's outgoing address, which websites
+// see.
+type LabEgress struct {
+	Gateway string `json:"gateway"` // host:port of its proxy; "": none yet
+	Pin     string `json:"pin"`     // base64 SHA-256 of its certificate's public key
+	Token   string `json:"token"`
+	Address string `json:"address,omitempty"`
+}
+
+// String keeps the token out of logs.
+func (e LabEgress) String() string {
+	if e.Gateway == "" {
+		return "a gateway not ready yet"
+	}
+	return "the gateway at " + e.Gateway + " (" + e.Address + ")"
 }
 
 // LabSecret is one of a sandbox's API keys (decision 0063). Hosts are names

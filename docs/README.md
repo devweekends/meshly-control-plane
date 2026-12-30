@@ -115,6 +115,7 @@ Date · Status: Fixed | Open
 | [0061](decisions/0061-pause-and-resume-sandboxes.md) | Pause a sandbox and resume it where it was, on the machine that keeps it | Accepted |
 | [0062](decisions/0062-sandbox-preview-links.md) | Preview links: a sandbox's port gets a link anyone can open | Accepted |
 | [0063](decisions/0063-sandbox-api-keys.md) | API keys for sandboxes: the machine adds them on the way out, the sandbox holds a placeholder | Accepted |
+| [0064](decisions/0064-sandbox-fixed-outgoing-address.md) | A fixed outgoing address for sandboxes: the machine's filter asks the owner's gateway to make each connection | Accepted |
 
 ## Incidents
 
