@@ -41,24 +41,32 @@ var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "a
 var downloads = map[string]string{
 	"Meshly.zip":           "the desktop app for Windows laptops",
 	"meshly-desktop-macos": "the desktop app for Macs with Apple chips (install.sh sets it up)",
-	"meshly-linux-amd64":   "the CLI for Linux servers",
+	"meshly-linux-amd64":   "the CLI for x86-64 Linux servers",
+	"meshly-linux-arm64":   "the CLI for ARM Linux servers",
 	// meshly on people's own computers: login and ssh to their VPSs.
 	"meshly-macos-arm64":       "the CLI for Macs with Apple chips",
 	"meshly-macos-amd64":       "the CLI for Intel Macs",
 	"meshly-windows-amd64.exe": "the CLI for Windows",
 	"agent-linux-amd64":        "the agent the CLI installs",
-	"agent-linux-arm64":        "the agent for ARM Linux: the Mac app's VM downloads it at setup",
+	"agent-linux-arm64":        "the agent for ARM Linux: the CLI installs it on servers, and the Mac app's VM at setup",
 	// A gateway's program (decision 0044): install-gateway.sh fetches it. Its
 	// files are named as the live server's meshly-deploy accepts
 	// (meshly-WORD-WORD), so a release carrying them installs there as is.
 	"meshly-gateway-amd64": "Meshly's gateway, for x86-64 servers (Linux)",
 	"meshly-gateway-arm64": "Meshly's gateway, for ARM servers (Linux)",
 	// The lab tools (scripts/labs-tools.sh), so that a machine with KVM may
-	// share with Edorax's labs: the CLI installs the x86-64 ones on Linux
-	// servers (Meshly.zip carries them for Windows laptops), and the Mac
+	// share with Edorax's labs: the CLI installs its CPU's on Linux servers
+	// (Meshly.zip carries the x86-64 ones for Windows laptops), and the Mac
 	// app's VM downloads the ARM ones.
 	"labs-linux-amd64.tar.gz": "the lab tools for x86-64 machines",
-	"labs-linux-arm64.tar.gz": "the lab tools for ARM: the Mac app's VM downloads them",
+	"labs-linux-arm64.tar.gz": "the lab tools for ARM machines",
+}
+
+// unameNames are the Linux CLI under the CPU names uname -m gives, so one
+// command to copy fits every server: .../download/meshly-linux-$(uname -m).
+var unameNames = map[string]string{
+	"meshly-linux-x86_64":  "meshly-linux-amd64",
+	"meshly-linux-aarch64": "meshly-linux-arm64",
 }
 
 // The CLI was called ccloud until 2026-11-23 (decision 0033). A release may
@@ -94,6 +102,10 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/device/poll", jsonWrites(s.handleDevicePoll))
 	api("GET /api/v1/device/{code}", s.signedIn(s.handleDeviceShow))
 	api("POST /api/v1/device/{code}", s.signedIn(s.handleDeviceAnswer))
+	// The desktop app signs in through the browser, which hands it back on 127.0.0.1 (desktopauth.go).
+	api("POST /api/v1/desktop/authorize", s.signedIn(s.handleDesktopAuthorize))
+	api("POST /api/v1/desktop/token", jsonWrites(s.handleDesktopToken))
+	api("GET /api/v1/desktop/latest", s.handleDesktopLatest) // the app keeps itself current (decision 0060)
 	// Accounts and organizations
 	api("GET /api/v1/join-config", s.handleJoinConfig)
 	api("GET /api/v1/invites/{code}", s.handleInvite)
@@ -238,6 +250,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("PUT /api/v1/admin/machines/{id}/role", s.adminOnly(s.handleSetMachineRole))
 	api("GET /api/v1/admin/sandbox-machines", s.adminOnly(s.handleListSandboxMachines))    // sandboxes.go
 	api("PUT /api/v1/admin/machines/{id}/sandboxes", s.adminOnly(s.handleSetSandboxTrust)) // sandboxes.go
+	api("GET /api/v1/admin/labs", s.adminOnly(s.handleAdminLabs))                          // labsadmin.go
 	// Gateways: the private network, fixed outgoing and public addresses (gateways.go, decision 0044)
 	api("GET /api/v1/admin/gateways", s.adminOnly(s.handleListGateways))
 	api("POST /api/v1/admin/gateways", s.adminOnly(s.handleAddGateway))
@@ -251,6 +264,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/orgs", s.adminOnly(s.handleListOrgs))
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
+	api("GET /api/v1/admin/security", s.adminOnly(s.handleSecurityLog))
 	api("POST /api/v1/admin/users/{id}/credits", s.adminOnly(s.handleGrantCredits)) // billing.go
 	// Buying credits (payments.go, decision 0052).
 	api("GET /api/v1/payments", s.signedIn(s.handlePayments))
@@ -362,6 +376,9 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
+	if n, ok := unameNames[name]; ok {
+		name = n
+	}
 	p := s.downloadPath(name)
 	if p == "" {
 		fail(w, 404, "that download is not available here yet")

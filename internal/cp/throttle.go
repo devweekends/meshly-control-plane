@@ -107,11 +107,13 @@ func waitWords(d time.Duration) string {
 	return fmt.Sprintf("%d minutes", m)
 }
 
-// limitIP is the visitor's address for limits: the one the proxy in front
-// vouches for (CLIENT_IP_HEADER), or the connection's own when nothing is in
-// front. Behind a proxy that vouches for nothing every visitor would share its
-// address, so then there is none ("") and only the email keys count.
-func (s *Server) limitIP(r *http.Request) string {
+// trustedIP is the visitor's address as far as this server can be sure of
+// it, for limits and the security log: the one the proxy in front vouches for
+// (CLIENT_IP_HEADER), or the connection's own when nothing is in front.
+// Behind a proxy that vouches for nothing every visitor would share its
+// address, so then there is none (""): limits count only the email keys, and
+// the security log records no address.
+func (s *Server) trustedIP(r *http.Request) string {
 	if s.cfg.ClientIPHeader != "" {
 		return s.visitorIP(r)
 	}

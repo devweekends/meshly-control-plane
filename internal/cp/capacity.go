@@ -86,6 +86,11 @@ type capacityView struct {
 	Sandboxes      bool `json:"sandboxes,omitempty"`
 	SandboxTrusted bool `json:"sandbox_trusted,omitempty"`
 	SandboxCount   int  `json:"sandbox_count,omitempty"`
+	// AgentVersion: the release its agent runs, "" before v0.1.0. UpdateTo:
+	// the release on this server's downloads, when the agent is older
+	// (versions.go), so its owner knows to download the app again.
+	AgentVersion string `json:"agent_version,omitempty"`
+	UpdateTo     string `json:"update_to,omitempty"`
 }
 
 // runtimeProblem says what is wrong with a machine whose container runtime
@@ -187,6 +192,7 @@ WHERE machine_id = ? AND state IN ('starting','ready') AND power = 'on'`, m.ID).
 			}
 		}
 		v.LastSeen, v.PoolMS, v.RuntimeError = m.LastSeen, m.poolTime(now), runtimeDetail(m.RuntimeError)
+		v.AgentVersion, v.UpdateTo = m.agentVersion, s.updateTo(m.agentVersion)
 		v.BusyPct = m.Host.CPUBusyPct
 		if m.Host.Device != nil {
 			v.BusyPct = m.Host.Device.CPUBusyPct

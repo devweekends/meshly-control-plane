@@ -52,6 +52,12 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 **The meshly command signs in in the browser, and Linux joins with one line: built 2026-11-23** ([0034](decisions/0034-sign-in-a-terminal-in-the-browser.md)). Next: serve the CLI and the installer from `get.meshlycloud.com` (Cloudflare R2), with versions, checksums and `meshly update`; Homebrew, Scoop and an apt repository after.
 
+**The desktop app signs in with Google and GitHub, in the browser: built 2026-12-25** ([0047](decisions/0047-desktop-app-signs-in-in-the-browser.md)). The browser hands the sign-in back to the app on `127.0.0.1` (PKCE), as Claude's desktop app does. Next: try it with the live Google client once deployed.
+
+**Sharing a laptop: choose first, see each step, start again by itself: built 2026-12-26** ([0059](decisions/0059-choose-what-to-share-and-see-setup-steps.md)). Presets before installing, a checklist with an overall bar and Try again, "Waiting for the first app", and the agent started again when Windows stops Ubuntu. Next: run a first install from nothing on Windows and on a Mac; an "only when I'm not using it" switch, as BOINC and Folding@home have.
+
+**The desktop app keeps itself current: built 2026-12-26, ported for v0.2.0 on 2026-12-28** ([0060](decisions/0060-the-desktop-app-keeps-itself-current.md)). Meshly checks the server a minute after opening and every 6 hours, downloads a newer release in the background, checks its SHA-256, and offers Restart to update, or applies it at the next start; the agent follows. Still to do: sign Meshly.exe and the Mac app with a code-signing certificate.
+
 **The ports an app really listens on: built 2026-11-23** ([0032](decisions/0032-see-the-ports-an-app-listens-on.md)): read by its machine once it runs, shown on its page when its port is wrong, with a button that moves it (image apps; one copy at a time, back on failure). Needs the new agent on each machine.
 
 ## Phase 0: Safe for strangers
@@ -213,7 +219,7 @@ Each kind plugs into the resource model. In order, because each depends on the o
 
 **26. Compose import and templates.** Both produce plans. Compose translates only the allowed fields and never runs the user's file as it is: `privileged`, `network_mode: host` and host folders would break out of our limits.
 
-**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Since the Mac port (2026-12-11), Macs with Apple chips share from an ARM VM (`linux/arm64`), and the scheduler places a copy there only when its image also has an ARM build (read from its registry). The builder, VPSs and every other machine are still x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0026](decisions/0026-read-images-before-deploying.md)).
+**Later:** Arm machines (multi-architecture images), postponed on 2026-11-07. Since the Mac port (2026-12-11), Macs with Apple chips share from an ARM VM (`linux/arm64`), and the scheduler places a copy there only when its image also has an ARM build (read from its registry). Since 2026-12-26 ARM Linux servers join the same way, with `install.sh`. The builder and VPSs are still x86 (`linux/amd64`): an image with no amd64 build is refused at deploy, and import warns about repositories that pin ARM ([0026](decisions/0026-read-images-before-deploying.md)).
 
 **Later, for laptop owners:** Meshly starts at Windows sign-in, so a shared laptop shares again after a restart without opening the app ([0027](decisions/0027-keep-wsl-awake.md) keeps Ubuntu running only once Meshly has been opened).
 

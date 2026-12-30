@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
 // Liveness monitor, every 2 s:
@@ -126,13 +128,17 @@ func (s *Server) pikoEndpoints() (map[string]int, error) {
 // setStatus moves a machine between online, offline, unhealthy and removed,
 // and keeps its pool time: only time spent online, able to take work, counts.
 func setStatus(tx *sql.Tx, machineID, status string, now int64) error {
-	var prev string
+	var prev, role, org string
 	var since int64
-	if err := tx.QueryRow(`SELECT status, online_since FROM machines WHERE id = ?`, machineID).Scan(&prev, &since); err != nil {
+	if err := tx.QueryRow(`SELECT status, online_since, role, COALESCE(org_id, '') FROM machines WHERE id = ?`, machineID).
+		Scan(&prev, &since, &role, &org); err != nil {
 		return err
 	}
 	if prev == status {
 		return nil
+	}
+	if role == proto.RoleLabs {
+		labMachineStatus(tx, org, machineID, status)
 	}
 	switch {
 	case status == "online":

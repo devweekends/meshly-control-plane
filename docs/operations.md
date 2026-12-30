@@ -119,7 +119,7 @@ The control plane emails people who forgot their password, through Resend ([0043
    ```
 
    `MAIL_REPLY_TO=support@meshlycloud.com` sends replies there once that mailbox exists.
-4. **Give the control plane visitors' real addresses**, or the limits per address are off and only the limits per email count. That is the same setup as VPS link allow-lists ([0042](decisions/0042-vps-link-allow-lists.md): step 4 under **Before turning on VPS links**, below), plus `proxy_set_header X-Real-IP $remote_addr;` in the dashboard's `location /`, not only the links'. Without that line, a visitor could send their own `X-Real-IP`. Then `CLIENT_IP_HEADER=X-Real-IP` in `meshly.env`. It was not set on the live server (checked 2026-12-13).
+4. **Give the control plane visitors' real addresses** ([below](#visitors-addresses-and-the-security-log)), or the limits per address are off and only the limits per email count.
 5. **Check it.** The log says how email is sent, and each email's kind and masked address:
 
    ```bash
@@ -129,6 +129,62 @@ The control plane emails people who forgot their password, through Resend ([0043
    Then use **Forgot password?** with your own address. If a reset never arrives, the log has Resend's reason, for example a domain that isn't verified.
 
 Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
+
+## Visitors' addresses and the security log
+
+The control plane believes a visitor's address only from a header nginx writes ([0055](decisions/0055-security-log.md)). Without it:
+- the limits on guessing passwords count per email only, never per address ([0043](decisions/0043-reset-a-forgotten-password.md));
+- the security log keeps rows with no address;
+- VPS links can't be limited to some addresses ([0042](decisions/0042-vps-link-allow-lists.md)).
+
+`X-Forwarded-For` won't do, because its first entry is whatever the visitor sent.
+
+**Set it up:**
+
+1. **nginx resolves Cloudflare's address.** `/etc/nginx/meshlycloud-realip.conf` lists Cloudflare's ranges (`set_real_ip_from`, from https://www.cloudflare.com/ips) and `real_ip_header CF-Connecting-IP;`. Every `meshlycloud.com` server block includes it, so `$remote_addr` is the visitor. Keep the ranges current: a range missing from the list makes those visitors show up as Cloudflare.
+2. **Pass it on in every `location` that goes to the control plane** (`proxy_pass http://127.0.0.1:8080`) in `meshlycloud.conf`, `meshlycloud-links.conf`, `meshlycloud-registry.conf` and the old `meshly.conf`:
+
+   ```nginx
+   proxy_set_header X-Real-IP $remote_addr;
+   ```
+
+   It replaces any `X-Real-IP` the visitor sent. A location without it lets a visitor write their own, so check them all:
+
+   ```bash
+   sudo grep -c "127.0.0.1:8080" /etc/nginx/conf.d/*.conf; sudo grep -c "X-Real-IP" /etc/nginx/conf.d/*.conf
+   ```
+
+   Then `sudo nginx -t && sudo systemctl reload nginx`.
+3. **Tell the control plane:** `CLIENT_IP_HEADER=X-Real-IP` in `/etc/meshly/meshly.env`, then `sudo systemctl restart meshly-cp`.
+4. **Check it:** sign in, then open **Admin > People**. Your row's **Last sign-in** shows your own public address, not `127.0.0.1` and not a Cloudflare one.
+
+**Look someone up.**
+- In the dashboard: **Admin > People** shows where each person signed up from and their last sign-in. **Security log** opens their sign-ins, failed sign-ins and account changes. Clicking an address shows everything from it, which reveals several accounts made from one place.
+- On the server:
+
+  ```bash
+  sudo -u postgres psql -d cc -c "SELECT to_timestamp(e.at/1000) AS at, e.kind, e.method, e.ip, e.detail FROM security_events e JOIN users u ON u.id = e.user_id WHERE u.email = 'someone@example.com' ORDER BY e.at"
+  ```
+
+**How long things are kept:**
+- The security log keeps a year.
+- nginx's own access log keeps `rotate` days (`/etc/logrotate.d/nginx`; 10 on the live server as of 2026-12-27). It has every request with its address and time, but not which account made it.
+
+## The labs alert
+
+When learners' labs can't start, the control plane posts in the team's Slack channel for Meshly issues ([0058](decisions/0058-labs-alert.md)). **It is off on meshlycloud.com since 2026-12-28:** it sends no email any more, and nothing at all until `LABS_ALERT_SLACK_WEBHOOK` is set. Emailing every admin, with a 5-minute wait and a "back" message, made 7 emails in 3 hours while lab laptops came and went.
+
+- **Down:** no community lab machine (labs on, online, in no organization) for 30 minutes in a row.
+- **Low on room:** lab machines are online, but none has 1.5 GB free, which the larger labs need, for 30 minutes.
+- It reminds every hour while the problem lasts. Labs coming back are not posted: the reminders stop, and the next problem is posted afresh. It stays quiet on a server with no lab service key.
+
+To turn it on, make an incoming webhook for the channel (Slack > Apps > Incoming Webhooks, or a Slack app with incoming webhooks on). The webhook's address is a secret, so type it in on the main server rather than pasting it into a chat or a file:
+
+```bash
+sudo bash -c 'read -rsp "Slack webhook: " h; echo; echo "LABS_ALERT_SLACK_WEBHOOK=$h" >> /etc/meshly/meshly.env' && sudo systemctl restart meshly-cp
+```
+
+The control plane logs `labs alert: …` with each message's subject, and `labs alert: Slack: …` when Slack refuses one, never the webhook's address.
 
 ## Addresses
 
@@ -153,6 +209,10 @@ The dashboard can also be served from Vercel (the `meshly-frontend` repository a
 DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certificate (`/etc/nginx/meshlycloud/origin.pem`) is self-signed for Cloudflare, so the records must stay proxied ([incident](incidents/2026-11-06-cloudflare-dns-only-broke-https.md)). Cloudflare Free caps request bodies at 100 MB and proxied requests at 100 s.
 
 ## Automatic deploys
+
+**Paused since 2026-12-28.** The main server's `meshly-deploy` still follows the earlier repository, `Taimoo-r/meshly-atrium-mvp`, so merging there no longer reaches meshlycloud.com. The site is now deployed by hand from the devweekends repositories (see [Update the control plane and downloads](#update-the-control-plane-and-downloads)): the control plane from meshly-control-plane's `main`, and the downloads from a meshly-agent release. Don't run `sudo meshly-deploy resume` until it follows devweekends: that needs a release job in devweekends' CI that builds the control plane and the downloads together, and a token for those repositories.
+
+What follows is how it worked with the earlier repository.
 
 Off until someone with `sudo` on the main server sets them up. Then every push to `dev` that passes CI goes live within a few minutes, and nobody builds or uploads anything.
 
@@ -211,9 +271,12 @@ sudo systemctl start meshly-cp
 
 ## Update the control plane and downloads
 
-With [automatic deploys](#automatic-deploys) on, this is only for a build that isn't on `dev`. Run `sudo meshly-deploy pause` first, or the next commit on `dev` replaces it.
+Since 2026-12-28 this is how the site is updated ([automatic deploys](#automatic-deploys) are paused). Check `sudo meshly-deploy status` says `paused` first: otherwise its next deploy replaces yours.
 
-Build in WSL from a clean `dev`. If the dashboard changed, run `npm run build` in `web/` first and commit `internal/cp/ui`.
+- **The control plane** comes from meshly-control-plane's `main`, after its CI passed. It serves the dashboard from `internal/cp/ui`, which must be meshly-frontend's build: when the frontend changed, build it (`npx vite build --outDir ../meshly-control-plane/internal/cp/ui --emptyOutDir`) and commit the result to meshly-control-plane first.
+- **The downloads** come from a meshly-agent release: its GitHub release has every file below and a `SHA256SUMS.txt`, or build them from the tag with `package-provider.sh` as below. Add a file `VERSION` holding the release's name (such as `v0.1.1`), so the control plane can tell machines on an older release to update ([0057](decisions/0057-machines-show-their-agent-version.md)).
+
+Before 2026-12-28 both came from the earlier repository's `dev`. Build in WSL from a clean checkout:
 
 ```bash
 export CGO_ENABLED=0
@@ -222,7 +285,9 @@ mkdir -p dist/server
 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/server/controlplane ./cmd/controlplane
 ```
 
-Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, every file in `dist/download/` (the agent for each CPU, `agent-linux-amd64` and `agent-linux-arm64`; the Mac app, `meshly-desktop-macos`; the lab tools `labs-linux-amd64.tar.gz` and `labs-linux-arm64.tar.gz` when the build had them; and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
+`scripts/package-provider.sh` is meshly-agent's. Run it from a release tag there, or set `VERSION=v0.1.0`, so the agent, the CLI and the apps say which release they are (decision [0056](decisions/0056-versions-for-the-agent-cli-and-app.md)). Without either, they say `dev` and their commit.
+
+Upload these to `~/cc-upload` on the main server: `dist/server/controlplane`, `dist/Meshly.zip`, `VERSION`, every file in `dist/download/` (the agent for each CPU, `agent-linux-amd64` and `agent-linux-arm64`; the Mac app, `meshly-desktop-macos`; the lab tools `labs-linux-amd64.tar.gz` and `labs-linux-arm64.tar.gz` when the build had them; and the meshly CLI for Linux, macOS and Windows, still under its old file names: `ccloud-linux-amd64`, `ccloud-linux-arm64` (ARM servers), `ccloud-macos-arm64`, `ccloud-macos-amd64`, `ccloud-windows-amd64.exe`) and `scripts/ops/update.sh`.
 
 The lab tools need a lab kernel for each CPU: x86-64 for Linux servers and Windows laptops, ARM for Macs. Build them once with `ARCH=x86_64 scripts/labs-kernel/build.sh CONFIG vmlinux` and `ARCH=arm64 scripts/labs-kernel/build.sh CONFIG_ARM Image`. CONFIG and CONFIG_ARM are Firecracker's `microvm-kernel-ci-x86_64-6.1.config` and `microvm-kernel-ci-aarch64-6.1.config` at v1.18.0. On an x86 machine the ARM build needs `gcc-aarch64-linux-gnu`. CI's `labs-kernel` job builds both and keeps each in its cache. Then run `package-provider.sh` with `LABS_KERNEL=vmlinux LABS_KERNEL_ARM64=Image` (`labs-tools.sh` refuses a kernel built for the other CPU). Without one, the package has no lab tools for that CPU and says so: without the x86-64 kernel, Linux servers and Windows laptops can't share with Edorax's labs; without the ARM one, Macs can't. A ccloud file the server doesn't have simply isn't offered on the VPS page.
 
@@ -242,6 +307,8 @@ sudo install -m 644 -b -S .old-$(date +%Y%m%d-%H%M%S) ~/meshly-desktop-macos /op
 ```
 
 The old ones stay next to them as `Meshly.zip.old-<time>` and `meshly-desktop-macos.old-<time>`. Cloudflare checks the file with the server again (`cf-cache-status` REVALIDATED or EXPIRED), so the new zip was served at once on 2026-11-18. A browser that fetched it in the last 4 hours may still hand out its own copy.
+
+Running desktop apps from v0.2.0 on learn of a new Meshly.zip by themselves ([decision 0060](decisions/0060-the-desktop-app-keeps-itself-current.md)): `GET /api/v1/desktop/latest` reads `Meshly/VERSION` inside the zip (the release, such as `v0.2.0`, written by meshly-agent's `package-provider.sh` for a clean release tag only) and gives each app the file's SHA-256. A zip without it, or one from a build that isn't a release (`-dirty`, `-3-gabc1234`), isn't offered. The Mac app is offered only while the folder's `VERSION` names the same release as the zip, so install `VERSION` last. Check what apps see with `curl -s https://meshlycloud.com/api/v1/desktop/latest?os=windows` and `?os=mac`. If Cloudflare serves an old copy of the file, its hash doesn't match, the apps throw the download away and try again at their next check, 6 hours later. Apps v0.1.1 and older have no updater, and their owners download the new one once.
 
 New columns go in `internal/cp/store.go` as `ALTER TABLE … ADD COLUMN IF NOT EXISTS`: the live database already holds data.
 
@@ -303,7 +370,7 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh)|labs/v1/termi
 
 What it costs: with the write log, one PUT per batch (at most one every 2 s per VPS while it writes) and a copy every 15 minutes; photos only, about one PUT per VPS per minute (an idle VPS still sends a tiny pack, see 0021). Plus the stored bytes, about the used part of each disk. At 1,000 busy VPSs, batches as separate objects cost about $6,500 a month: before the fleet grows past a few hundred, the hub must write all VPSs' batches as one object every 1-2 s (0022).
 
-An agent restart or upgrade doesn't touch running VPSs: the kernel holds their disks' I/O for up to 10 minutes and the new agent takes the devices over. To see them: `cat /sys/block/nbd*/backend`. A machine rebooted without stopping its VPSs sends each VPS's disk as a photo before its log goes on.
+An agent restart or upgrade doesn't touch running VPSs: the kernel holds their disks' I/O for up to 10 minutes and the new agent takes the devices over. To see them: `cat /sys/block/nbd*/backend`. An agent away for more than a minute finds its VPSs paused, until the control plane answers it ([0051](decisions/0051-vps-fence-keeper.md)). A machine rebooted without stopping its VPSs sends each VPS's disk as a photo before its log goes on.
 
 6. **Moving** ([0023](decisions/0023-vps-stays-put-newest-disk-wins.md)). A VPS whose machine is offline past its `move_after_min` moves only when another machine has room; otherwise it stays, and its activity says `no other machine has room: it waits for …`. A machine that keeps a VPS's older disk can take it back only with an agent from 2026-11-20 or later (`vps_set_aside` in its host report): upgrade providers' agents so VPSs can come back to them. On a provider, set-aside disks are folders `<id>.old-g<gen>-<unix>` in the store (`vps-store/`), deleted after a day, or sooner, oldest first, when the store has less than 5 GB free; `owner.json` in a VPS's folder says which placement its disk belongs to. A leftover (the disk of a VPS that moved away) goes a day after the VPS is saved on its new machine.
 
@@ -356,6 +423,8 @@ A wildcard DNS record (`*.meshlycloud.com`, proxied) and Cloudflare's free certi
 To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a folder is enough: `podman run -d --name cc-s3 -p 127.0.0.1:9600:7070 -e ROOT_ACCESS_KEY=devkey -e ROOT_SECRET_KEY=devsecret123456 -v /var/lib/cc-s3:/data docker.io/versity/versitygw:latest posix /data`, then `VPS_COPIES=s3://meshly-copies/dev`, `VPS_COPIES_ENDPOINT=http://127.0.0.1:9600` and `VPS_COPIES_PATH_STYLE=1` (with `posix` a bucket is a folder: `mkdir -p /var/lib/cc-s3/meshly-copies` first). Or skip S3: `VPS_COPIES=/root/cc-copies`, a folder.
 
 **Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
+
+**The Labs page** (2026-12-28). Platform admins see the labs under **Platform > Labs** (`/admin/labs`): sessions running and starting, learners now, today, this week and in all, the lab machines with their owner, memory and whether the control plane reaches them, the service keys with their last call, five health checks, and the labs log. The log (the `lab_events` table) keeps two weeks of what happened to sessions, lab machines and terminals, and what the Labs API refused, with the same refusal at most once a minute. To give someone access, turn on **Platform admin** for them under **People**: that also gives them the rest of the platform. The deploy adds the table; nothing else to set up.
 
 **Before turning on agent sandboxes** (2026-12-25, [0046](decisions/0046-agent-sandboxes.md)). Nothing runs until the admin trusts a machine, so the deploy itself changes nothing for people. Then:
 
@@ -419,6 +488,20 @@ VPSs on the machine keep running through an agent restart (checked on the local 
 - **Until then:** the machine doesn't list `net` in `vps_can`, its VPSs can't join the network, and their **Network** tab says why.
 
 **From the agent of 2026-12-25 on** ([0046](decisions/0046-agent-sandboxes.md)): agent sandboxes. The machine also needs the lab tools built with it (their `labguest`): `meshly join` fetches them when it sets up a lab machine; on a machine set up before, replace `labs-tools/` in the agent's state folder from the new `labs-linux-ARCH.tar.gz` (check its SHA256SUMS), then restart the agent. Lab sessions keep working with the old tools; only sandboxes need the new ones. The same agent and tools give sandboxes the internet once the machine's owner allows it ([0049](decisions/0049-sandbox-internet.md)): `sudo meshly labs internet on`.
+
+**From the agent of 2026-12-26 on** ([0051](decisions/0051-vps-fence-keeper.md), [incident](incidents/2026-12-25-new-vps-disks-damaged-at-birth.md)):
+
+- **A second process, the fence keeper** (`agent -vps-fence`). Under systemd, as root, it runs in its own scope, `Meshly VPS fence keeper`, so stopping the agent doesn't stop it. It runs while the machine has VPSs. Once the agent hasn't heard from the control plane for 60 s (it stopped, hung, or lost its connection), the keeper pauses the machine's VPSs, then stops itself. The agent resumes them, and starts the keeper again, once the control plane answers. So a VPS now pauses a minute after its agent is stopped on purpose (`systemctl stop`, quitting the desktop app), where it used to run on. To see it: `pgrep -fa -- -vps-fence`. The agent touches `vps-fence.beat` in its state folder after each answer.
+- **Disks are checked before they open.** `e2fsck` runs on a VPS's disk at its start when its filesystem recorded an error, and once for each disk an older agent made (no `checked` file in its folder in the store). A VPS running through the upgrade is checked at its next start, not before. Most checks take seconds. A disk e2fsck can't mend doesn't start: restore a copy.
+- **The VPS store gives its free room back** to the machine's disk, when the store is an XFS file (as on WSL): `fstrim` a minute after a disk is deleted, 15 minutes after the agent starts, then every day. Its log says `the VPS store gave … MB back`.
+
+**From the agent of 2026-12-27 on** ([0054](decisions/0054-vps-moves-after-the-move-test.md)). The control plane and the agents can be updated in either order.
+
+- **Planned moves copy first** to a machine whose agent lists `precopy` in `vps_can`. While it copies, that machine's VPS store holds a folder `<id>.pre` the size of the VPS's disk, counted against its room. Its log says `copy N is here ahead of its move`, and the VPS's page says how far it is. A folder whose move is off goes within 10 minutes (`…, fetched ahead of a move that is off, is deleted`). Moves to machines with older agents work as before.
+- **A restore keeps its progress** beside the disk it makes: `restore.json` and `restore-map.json` in the VPS's folder in the store. A restore that stops (a dropped link, a restart) goes on from them; they go once the disk is whole. To make one start from nothing, delete the two files.
+- **A VPS that can't start moves.** One that has failed for 10 minutes on an online machine, which saved nothing of it, is moved from its copy (at most 3 times in a row). Its activity says `couldn't start it`.
+- **The hub keeps less.** A write-log batch a newer copy holds is deleted 30 minutes later, not 6 hours, so the copies bucket (`VPS_COPIES`) shrinks for VPSs that write a lot. Packs keep their 6 hours.
+- **Disk devices have new names**, `meshly-vps:<id>@<8 hex digits>` in `/sys/block/nbdN/backend`. Disks attached by an older agent keep the old name, `meshly-vps:<id>`, until they are next attached; both are found.
 
 ## Set up from scratch
 
@@ -611,6 +694,10 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 ## Local development
 
 See the README's "Run it locally". `scripts/dev-up.sh` must only ever remove the local machines' containers ([incident](incidents/2026-11-01-dev-script-removed-real-containers.md)). Never commit `dist/`.
+
+## Before ARM Linux servers join
+
+`install.sh` downloads `meshly-linux-arm64` on an ARM server, so release a bundle that holds it (`ccloud-linux-arm64`, from meshly-agent's `scripts/package-provider.sh`) before, or together with, the control plane that serves this `install.sh`. Then `curl -sI https://meshlycloud.com/download/meshly-linux-arm64 | head -1` should show 200. Until it does, an ARM server's install stops at that download with a 404; x86-64 servers are not affected.
 
 ## Renaming the CLI's files
 

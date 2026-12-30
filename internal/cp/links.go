@@ -162,7 +162,7 @@ func (s *Server) setupLinks() error {
 			if t.visitor != "" {
 				pr.Out.Header.Set("X-Forwarded-For", t.visitor)
 			} else {
-				pr.Out.Header.Set("X-Forwarded-For", clientIP(pr.In))
+				pr.Out.Header.Set("X-Forwarded-For", s.clientIP(pr.In))
 			}
 			proto := "http"
 			if overHTTPS(pr.In) {
