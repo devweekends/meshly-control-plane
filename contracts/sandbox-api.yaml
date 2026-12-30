@@ -1,14 +1,16 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.9.0
+  version: 0.10.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
     internet and the browser template (docs/decisions/0049-sandbox-internet.md),
     0053 for the terminal (docs/decisions/0053-sandbox-terminal.md), 0061 for
-    pause and resume (docs/decisions/0061-pause-and-resume-sandboxes.md), and
-    0062 for preview links (docs/decisions/0062-sandbox-preview-links.md);
+    pause and resume (docs/decisions/0061-pause-and-resume-sandboxes.md),
+    0062 for preview links (docs/decisions/0062-sandbox-preview-links.md), and
+    0067 for surviving a dead machine
+    (docs/decisions/0067-surviving-a-dead-machine.md);
     built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a
@@ -159,12 +161,28 @@ info:
     machine of the first sandbox that has it, and stays on that machine: its
     sandboxes run there, so one with a volume waits for that machine (503
     no_capacity while it is offline or full; 410 gone once it was removed,
-    with the volume), and a sandbox's volumes must be on one machine. A
-    volume is not copied off its machine yet. Its folder may not be one the
+    with the volume), and a sandbox's volumes must be on one machine. Its
+    folder may not be one the
     sandbox's system needs (/etc, /usr, /proc...), nor inside another
     volume's. A paused sandbox keeps its volumes. At most 10 volumes of 1 to
     20 GB each (5 by default), 50 GB together; on a community machine one is
     billed as storage for its size. Deleting one deletes what it holds.
+
+    Surviving a dead machine (decision 0067): when the platform keeps copies
+    (a copy store and SECRETS_KEY), each volume is copied off its machine,
+    encrypted, about once a minute while it changes, and once more when its
+    sandbox stops (copied_at says when). If that machine stays offline for 5
+    minutes, or is removed, the volume moves: the next sandbox made with it
+    runs on another machine, with the volume as its newest copy left it, so
+    what was written in the last minute or so may be lost. A sandbox made
+    with on_machine_loss "restart" starts again on another machine when its
+    own stays offline for 2 minutes (at most 3 times; restarts counts them):
+    from its template, with the same id, previews and secrets, its volumes as
+    their newest copy left them (it waits up to 5 more minutes for them to
+    move), and its time starting again once it runs. Its memory and the files
+    outside its volumes are lost; a paused one waits for its machine. Without
+    copies, or with on_machine_loss "fail" (the default), a sandbox whose
+    machine goes offline fails, and a volume waits for its machine.
 
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
@@ -305,7 +323,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503":
-          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet; with volumes, their machine is offline or full, or no machine keeps volumes yet."
+          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet; with volumes, their machine is offline or full, or no machine keeps volumes yet; with on_machine_loss restart, no machine copies volumes yet, or the platform keeps no copies."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -981,6 +999,7 @@ components:
         cpus: { type: integer, enum: [1, 2], description: "Default: its template's (1; browser 2)." }
         timeout_seconds: { type: integer, minimum: 10, maximum: 86400, default: 300, description: "How long it lives once it runs." }
         on_timeout: { type: string, enum: [end, pause], default: end, description: "What its time running out does: end it, or pause it (decision 0061). pause needs a machine that can pause sandboxes (503 otherwise)." }
+        on_machine_loss: { type: string, enum: [fail, restart], default: fail, description: "What its machine going offline for 2 minutes does: fail it, or start it again on another machine, from its template, with its volumes as their newest copy left them (decision 0067). Its memory is lost. restart needs the platform to keep copies (503 otherwise)." }
         metadata:
           type: object
           maxProperties: 16
@@ -1023,6 +1042,8 @@ components:
         timeout_seconds: { type: integer }
         created_at: { type: string, format: date-time }
         on_timeout: { type: string, enum: [end, pause] }
+        on_machine_loss: { type: string, enum: [fail, restart], description: "What its machine going offline does (decision 0067)." }
+        restarts: { type: integer, description: "The times it started again: on another machine when its own went offline, or on its own when that lost the control plane for a while." }
         expires_at: { type: string, format: date-time, description: "While it runs: when its time runs out unless it changes. While it is paused: when it ends unless it is resumed." }
         paused_at: { type: string, format: date-time, description: "While it is pausing or paused: when it was paused." }
         paused_mb: { type: integer, description: "While it is paused: the memory its machine saved, in MB." }
@@ -1049,9 +1070,10 @@ components:
         size_gb: { type: integer }
         state: { type: string, enum: [new, ready, in_use], description: "new: no sandbox has had it yet, so it holds nothing. ready: it holds what sandboxes wrote to it. in_use: the sandbox in sandbox has it now." }
         sandbox: { type: string, description: "in_use: the sandbox that has it." }
-        unavailable: { type: string, description: "Why no sandbox can have it now: its machine is offline, no longer runs sandboxes, or was removed." }
+        unavailable: { type: string, description: "Why no sandbox can have it now: its machine is offline, no longer runs sandboxes, or was removed; with a copy, when it moves to another machine." }
         created_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time, description: "When a sandbox last got it." }
+        copied_at: { type: string, format: date-time, description: "When its newest copy off its machine was made (decision 0067): if its machine dies, it moves to another as it was then." }
     VolumeRequest:
       type: object
       additionalProperties: false

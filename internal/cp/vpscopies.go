@@ -78,11 +78,38 @@ func (s *Server) copyKeyOf(id, sealed string) string {
 	return k
 }
 
-// copyTarget is the VPS a machine's copy request is about.
+// copyTarget is the VPS a machine's copy request is about, or the sandbox
+// volume (decision 0067: a volume's copies are a VPS disk's, kept in the
+// same tables by its id, sv_...).
 type copyTarget struct {
 	id, machineID, state string
 	generation, copySeq  int64
 	diskMB               int
+	volume               bool
+}
+
+// table is where the target's copy columns are (copy_seq, copied_at,
+// copy_bytes, generation).
+func (v copyTarget) table() string {
+	if v.volume {
+		return "sandbox_volumes"
+	}
+	return "vps"
+}
+
+// packKey is where one of its packs is kept in the copies' store.
+func (v copyTarget) packKey(name string) string {
+	if v.volume {
+		return fmt.Sprintf("volumes/%s/%d/%s.pack", v.id, v.generation, name)
+	}
+	return fmt.Sprintf("vps/%s/%d/%s.pack", v.id, v.generation, name)
+}
+
+// isVolumeCopy says whether a copy request is about a sandbox volume: its
+// id is a volume's, on the volumes' paths (a VPS's paths never take one).
+func isVolumeCopy(r *http.Request) (volume, ok bool) {
+	volume = strings.HasPrefix(r.URL.Path, "/agent/v1/volumes/")
+	return volume, volume == strings.HasPrefix(r.PathValue("id"), sandboxVolumeIDPrefix)
 }
 
 type querier interface {
@@ -112,12 +139,22 @@ func copyTargetOf(q querier, machine, id, generation string, lock bool) (copyTar
 	return v, 0, ""
 }
 
-// copyReaderOf is copyTargetOf for reading a VPS's copies (its map and its
+// copyTargetFor is copyTargetOf for a VPS, volumeCopyTargetOf for a sandbox
+// volume: the copy handlers take both (decision 0067); the write log's only
+// a VPS.
+func copyTargetFor(q querier, machine, id, generation string, lock bool) (copyTarget, int, string) {
+	if strings.HasPrefix(id, sandboxVolumeIDPrefix) {
+		return volumeCopyTargetOf(q, machine, id, generation, lock)
+	}
+	return copyTargetOf(q, machine, id, generation, lock)
+}
+
+// copyReaderOf is copyTargetFor for reading a VPS's copies (its map and its
 // packs): its own machine, or, at the same generation, the machine a planned
 // move takes it to while that fetches it ahead (decision 0054).
 func copyReaderOf(q querier, machine, id, generation string) (copyTarget, int, string) {
-	v, code, msg := copyTargetOf(q, machine, id, generation, false)
-	if code != 409 {
+	v, code, msg := copyTargetFor(q, machine, id, generation, false)
+	if code != 409 || v.volume {
 		return v, code, msg
 	}
 	gen, _ := strconv.ParseInt(generation, 10, 64)
@@ -150,7 +187,11 @@ func (s *Server) handleVPSPutPack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v, code, msg := copyTargetOf(s.db, machine, r.PathValue("id"), r.URL.Query().Get("generation"), false)
+	if _, ok := isVolumeCopy(r); !ok {
+		fail(w, 404, "no such VPS or volume")
+		return
+	}
+	v, code, msg := copyTargetFor(s.db, machine, r.PathValue("id"), r.URL.Query().Get("generation"), false)
 	if code != 0 {
 		writeJSON(w, code, proto.VPSCopyAnswer{Error: msg, CopySeq: v.copySeq})
 		return
@@ -160,7 +201,7 @@ func (s *Server) handleVPSPutPack(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "a pack's name is copy-index, e.g. 12-0")
 		return
 	}
-	key := fmt.Sprintf("vps/%s/%d/%s.pack", v.id, v.generation, name)
+	key := v.packKey(name)
 	var committed bool
 	if s.db.QueryRow(`SELECT committed FROM vps_packs WHERE key = ?`, key).Scan(&committed) == nil && committed {
 		fail(w, 409, "that pack is part of a copy already")
@@ -194,8 +235,16 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if _, ok := isVolumeCopy(r); !ok {
+		fail(w, 404, "no such VPS or volume")
+		return
+	}
 	var c proto.VPSCopy
 	if !readJSONUpTo(w, r, &c, 16<<20) {
+		return
+	}
+	if (c.LogSeq != 0 || c.LogReset || c.Now != 0) && strings.HasPrefix(r.PathValue("id"), sandboxVolumeIDPrefix) {
+		fail(w, 400, "a volume's copies have no write log and no snapshots")
 		return
 	}
 	tx, err := s.db.Begin()
@@ -204,7 +253,7 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	v, code, msg := copyTargetOf(tx, machine, r.PathValue("id"), strconv.FormatInt(c.Generation, 10), true)
+	v, code, msg := copyTargetFor(tx, machine, r.PathValue("id"), strconv.FormatInt(c.Generation, 10), true)
 	if code != 0 {
 		writeJSON(w, code, proto.VPSCopyAnswer{Error: msg, CopySeq: v.copySeq})
 		return
@@ -215,7 +264,7 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.Unchanged {
-		tx.Exec(`UPDATE vps SET copied_at = ? WHERE id = ?`, now, v.id)
+		tx.Exec(`UPDATE `+v.table()+` SET copied_at = ? WHERE id = ?`, now, v.id)
 		// Its newest copy still matches its disk: a snapshot waiting for this
 		// copy holds that one (decision 0039).
 		if c.Now > 0 {
@@ -247,7 +296,7 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 		var n int
 		tx.QueryRow(`SELECT COUNT(*) FROM vps_packs WHERE id = ? AND vps_id = ? AND generation = ? AND NOT committed`, p.Pack, v.id, v.generation).Scan(&n)
 		if n != 1 {
-			fail(w, 400, fmt.Sprintf("pack %d isn't one of this VPS's uploaded packs", p.Pack))
+			fail(w, 400, fmt.Sprintf("pack %d isn't one of its uploaded packs", p.Pack))
 			return
 		}
 	}
@@ -266,10 +315,12 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 	// A machine whose log started over takes the hub's log back to the photo:
 	// batches past it are from the old log, and its next one may reuse
 	// their numbers.
-	if c.LogReset {
+	switch {
+	case v.volume:
+	case c.LogReset:
 		tx.Exec(`UPDATE vps SET log_seq = ? WHERE id = ?`, c.LogSeq, v.id)
 		tx.Exec(`UPDATE vps_log SET unused_at = ? WHERE vps_id = ? AND to_seq > ? AND unused_at = 0`, now, v.id, c.LogSeq)
-	} else {
+	default:
 		tx.Exec(`UPDATE vps SET log_seq = GREATEST(log_seq, ?) WHERE id = ?`, c.LogSeq, v.id)
 	}
 	if c.Full {
@@ -285,9 +336,14 @@ func (s *Server) handleVPSCommitCopy(w http.ResponseWriter, r *http.Request) {
 		tx.Exec(`UPDATE vps_packs SET committed = TRUE WHERE id = ?`, p.Pack)
 	}
 	// written_gen: this placement sent the newest copy (decision 0023).
-	tx.Exec(`UPDATE vps SET copy_seq = ?, copied_at = ?, written_gen = ?, copy_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM vps_packs
+	if v.volume {
+		tx.Exec(`UPDATE sandbox_volumes SET copy_seq = ?, copied_at = ?, copy_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM vps_packs
+  WHERE vps_id = ? AND committed AND unused_at = 0) WHERE id = ?`, c.Seq, now, v.id, v.id)
+	} else {
+		tx.Exec(`UPDATE vps SET copy_seq = ?, copied_at = ?, written_gen = ?, copy_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM vps_packs
   WHERE vps_id = ? AND committed AND unused_at = 0) WHERE id = ?`, c.Seq, now, v.generation, v.id, v.id)
-	if v.copySeq == 0 {
+	}
+	if v.copySeq == 0 && !v.volume {
 		var bytes int64
 		tx.QueryRow(`SELECT copy_bytes FROM vps WHERE id = ?`, v.id).Scan(&bytes)
 		vpsEvent(tx, v.id, fmt.Sprintf("first copy kept: %s of its disk, sealed with its own key", mbText(bytes)), now)
@@ -355,6 +411,10 @@ func (s *Server) handleVPSCopyMap(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if _, ok := isVolumeCopy(r); !ok {
+		fail(w, 404, "no such VPS or volume")
+		return
+	}
 	v, code, msg := copyReaderOf(s.db, machine, r.PathValue("id"), r.URL.Query().Get("generation"))
 	if code != 0 {
 		writeJSON(w, code, proto.VPSCopyAnswer{Error: msg, CopySeq: v.copySeq})
@@ -369,9 +429,11 @@ func (s *Server) handleVPSCopyMap(w http.ResponseWriter, r *http.Request) {
 	for _, p := range vpsdisk.FullManifest(m).Packs {
 		out.Packs = append(out.Packs, proto.VPSPackRef{Pack: p.Pack, Blocks: p.Blocks, Pos: p.Pos})
 	}
-	if out.Log, err = logAfter(s.db, v.id, logSeq); err != nil {
-		fail(w, 500, err.Error())
-		return
+	if !v.volume {
+		if out.Log, err = logAfter(s.db, v.id, logSeq); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -380,6 +442,10 @@ func (s *Server) handleVPSCopyMap(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVPSGetPack(w http.ResponseWriter, r *http.Request) {
 	machine, ok := s.copyMachine(w, r)
 	if !ok {
+		return
+	}
+	if _, ok := isVolumeCopy(r); !ok {
+		fail(w, 404, "no such VPS or volume")
 		return
 	}
 	v, code, msg := copyReaderOf(s.db, machine, r.PathValue("id"), r.URL.Query().Get("generation"))
@@ -422,10 +488,22 @@ func (s *Server) copiesOnce() {
 			log.Printf("vps %s: checkpoint: %v", id, err)
 		}
 	}
+	// Sandbox volumes' copies too (decision 0067).
+	for _, id := range s.ids(`SELECT v.id FROM sandbox_volumes v WHERE v.copy_seq > 0 AND v.deleted_at = 0
+  AND (SELECT COUNT(*) FROM vps_photos p WHERE p.vps_id = v.id AND NOT p.full_map
+       AND p.seq > COALESCE((SELECT MAX(f.seq) FROM vps_photos f WHERE f.vps_id = v.id AND f.full_map), 0)) >= ?`, copyCheckpointEvery) {
+		if err := s.checkpoint(id); err != nil {
+			log.Printf("sandbox volume %s: checkpoint: %v", id, err)
+		}
+	}
+	s.keyVolumeCopies()
 	now := nowMS()
-	// A deleted VPS's copies go at once: nothing can restore it any more.
+	// A deleted VPS's copies go at once: nothing can restore it any more. A
+	// deleted volume's too.
 	s.db.Exec(`UPDATE vps_packs SET unused_at = 1 WHERE vps_id IN (SELECT id FROM vps WHERE state = 'deleted') AND unused_at <> 1`)
 	s.db.Exec(`DELETE FROM vps_photos WHERE vps_id IN (SELECT id FROM vps WHERE state = 'deleted')`)
+	s.db.Exec(`UPDATE vps_packs SET unused_at = 1 WHERE vps_id IN (SELECT id FROM sandbox_volumes WHERE deleted_at > 0) AND unused_at <> 1`)
+	s.db.Exec(`DELETE FROM vps_photos WHERE vps_id IN (SELECT id FROM sandbox_volumes WHERE deleted_at > 0)`)
 	rows, err := s.db.Query(`SELECT id, key FROM vps_packs WHERE (unused_at > 0 AND unused_at < ?) OR (NOT committed AND created_at < ?)
 ORDER BY id LIMIT 500`, now-copyPackGrace.Milliseconds(), now-copyPackGrace.Milliseconds())
 	if err != nil {
@@ -472,7 +550,11 @@ func (s *Server) checkpoint(id string) error {
 	}
 	defer tx.Rollback()
 	var gen, copySeq int64
-	if err := tx.QueryRow(`SELECT generation, copy_seq FROM vps WHERE id = ? FOR UPDATE`, id).Scan(&gen, &copySeq); err != nil {
+	table := "vps"
+	if strings.HasPrefix(id, sandboxVolumeIDPrefix) {
+		table = "sandbox_volumes"
+	}
+	if err := tx.QueryRow(`SELECT generation, copy_seq FROM `+table+` WHERE id = ? FOR UPDATE`, id).Scan(&gen, &copySeq); err != nil {
 		return err
 	}
 	seq, logSeq, m, err := copyMap(tx, id)

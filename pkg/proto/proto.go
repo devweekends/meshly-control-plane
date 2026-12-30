@@ -11,6 +11,7 @@ package proto
 import (
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // Mode is still sent to agents: agents built before Meshly became the only
@@ -222,6 +223,13 @@ type HostReport struct {
 	// put in a spare disk of the sandbox's (LabMachineSpec.VolumeSlots) and
 	// mounted by its guest agent (labguest.SandboxVolumes).
 	SandboxVolumes bool `json:"sandbox_volumes,omitempty"`
+	// SandboxCopies: this machine gives sandboxes volumes (SandboxVolumes),
+	// sends copies of the volumes it keeps (SyncResponse.VolumeCopies),
+	// makes a volume that moved here from its copies (LabVolume.Restore),
+	// and stops a sandbox that starts again elsewhere (LabSpec.Restart)
+	// once the control plane hasn't answered for SandboxRestartFence:
+	// decision 0067.
+	SandboxCopies bool `json:"sandbox_copies,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -462,6 +470,13 @@ const (
 	VPSPackPath   = "/agent/v1/vps/%s/packs/%s"
 	VPSCopiesPath = "/agent/v1/vps/%s/copies"
 	VPSCopyPath   = "/agent/v1/vps/%s/copy"
+)
+
+// The same for a sandbox volume's copies (decision 0067).
+const (
+	VolumePackPath   = "/agent/v1/volumes/%s/packs/%s"
+	VolumeCopiesPath = "/agent/v1/volumes/%s/copies"
+	VolumeCopyPath   = "/agent/v1/volumes/%s/copy"
 )
 
 // VPSCopy is a copy the agent records: what changed since copy Base, in packs
@@ -811,6 +826,10 @@ type SyncResponse struct {
 	// were kept on this machine: it removes their files, once no session it
 	// runs has them. It never removes a volume's file that isn't listed.
 	VolumesGone []string `json:"volumes_gone,omitempty"`
+	// VolumeCopies are the sandbox volumes kept on this machine whose
+	// copies it sends (decision 0067). A volume that moved to another
+	// machine is in VolumesGone instead.
+	VolumeCopies []VolumeCopy `json:"volume_copies,omitempty"`
 }
 
 type KeyRequest struct {
@@ -945,6 +964,11 @@ type LabSpec struct {
 	// template of its one machine, as a session's first start would, says
 	// ready (with the build's output in LabReport.Log) and starts nothing.
 	TemplateOnly bool `json:"template_only,omitempty"`
+	// Restart: a sandbox that starts again on another machine when its
+	// machine goes offline (decision 0067). Its machine stops it once the
+	// control plane hasn't answered for a while, before that happens, so it
+	// never runs in two places.
+	Restart bool `json:"restart,omitempty"`
 	// Volumes: a sandbox's volumes (decision 0066), at most as many as its
 	// machine's VolumeSlots: disks of the person's that outlive it, each a
 	// file on this machine, in the spare disk of its Slot, mounted at Path.
@@ -962,11 +986,45 @@ type LabVolume struct {
 	// earlier start that failed may have left. A volume that isn't new and
 	// whose file isn't on the machine fails the sandbox.
 	New bool `json:"new,omitempty"`
+	// Decision 0067: Generation is the volume's placement, which only this
+	// machine has now (it goes up when the volume moves); its copies are
+	// sent and read at it, sealed with CopyKey (32 bytes, base64; "": the
+	// platform keeps no copies). Restore: the volume moved here from a
+	// machine that is gone, so its machine makes its file from its newest
+	// copy (CopySeq), in place of one an earlier placement left.
+	Generation int64  `json:"generation,omitempty"`
+	CopyKey    string `json:"copy_key,omitempty"`
+	CopySeq    int64  `json:"copy_seq,omitempty"`
+	Restore    bool   `json:"restore,omitempty"`
+}
+
+// VolumeCopy is a sandbox volume this machine keeps whose copies it sends
+// (decision 0067): every minute or so that its file changed, the blocks that
+// changed, sealed with CopyKey, as a VPS's disk (decision 0021), at
+// Generation and on the copy CopySeq.
+type VolumeCopy struct {
+	ID         string `json:"id"`
+	Generation int64  `json:"generation"`
+	CopySeq    int64  `json:"copy_seq"`
+	CopyKey    string `json:"copy_key"`
+	SizeMB     int    `json:"size_mb"`
 }
 
 // LabVolumeSlotsMax is how many spare disks a sandbox's machine has for
 // volumes, and so how many volumes a sandbox may have.
 const LabVolumeSlotsMax = 2
+
+// VolumeIDPrefix starts every sandbox volume's id (a VPS's never does): a
+// copy request's id says which of the two it is about.
+const VolumeIDPrefix = "sv_"
+
+// SandboxRestartFence: a machine that hasn't heard from the control plane
+// for this long stops its sandboxes that start again elsewhere
+// (LabSpec.Restart, decision 0067). The control plane starts them again
+// elsewhere only once it hasn't heard from the machine for longer (two
+// minutes); a sync it holds open (10 s) makes the gap no smaller than
+// half a minute: the old one has stopped before the new one starts.
+const SandboxRestartFence = 75 * time.Second
 
 // LabEgress is how a sandbox's filter reaches the internet through a gateway
 // (decision 0064): over TLS to Gateway, whose certificate's key is Pin, it

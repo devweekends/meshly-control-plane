@@ -9,7 +9,8 @@ package cp
 //     nothing until a sandbox has it: it is then a file on the machine that
 //     sandbox runs on (machine_id), and stays there. A later sandbox with it
 //     goes only to that machine; while the machine is offline, none starts.
-//     Copies off the machine are decision 0067's.
+//     Its copies off the machine let it move once the machine is gone
+//     (decision 0067, sandboxsurvival.go).
 //   - One sandbox at a time has a volume (session_id, while that sandbox
 //     lives: starting, running or paused): another made with it meanwhile is
 //     refused (409). A sandbox has at most proto.LabVolumeSlotsMax volumes,
@@ -48,7 +49,7 @@ const (
 	// its file for this long; its row goes after sandboxVolumeRowKeep.
 	sandboxVolumeGoneKeep = 7 * 24 * time.Hour
 	sandboxVolumeRowKeep  = 30 * 24 * time.Hour
-	sandboxVolumeIDPrefix = "sv_"
+	sandboxVolumeIDPrefix = proto.VolumeIDPrefix
 )
 
 // sandboxVolumeNameRe is a volume's name: as a template's.
@@ -74,6 +75,9 @@ type sandboxVolumeView struct {
 	Unavailable string `json:"unavailable,omitempty"`
 	CreatedAt   string `json:"created_at"`
 	LastUsedAt  string `json:"last_used_at,omitempty"`
+	// CopiedAt: when its newest copy off its machine was made (decision
+	// 0067): if the machine dies, it moves to another as it was then.
+	CopiedAt string `json:"copied_at,omitempty"`
 }
 
 // sandboxVolumeRef is one of a sandbox's volumes: in a create, by name, and
@@ -157,32 +161,62 @@ type sandboxVolumeRow struct {
 	live      bool
 	machineOK bool
 	why       string
+	// Decision 0067: its newest copy (copySeq 0: none yet) and when it was
+	// made; move: its machine can't give it to a sandbox, and it moves to
+	// another (moveSandboxVolume), made there from its newest copy (or
+	// afresh, when it holds nothing yet). machineOK is then true.
+	copySeq, copiedAt int64
+	move              bool
 }
 
 const sandboxVolumeCols = `v.id, v.name, v.machine_id, v.session_id, v.size_mb, v.formatted, v.created_at, v.used_at,
   COALESCE((SELECT l.state IN ('starting','ready','stopped') FROM lab_sessions l WHERE l.id = v.session_id), false),
-  COALESCE(m.status, ''), COALESCE(m.labs AND m.sandboxes AND m.sandbox_trusted, false), COALESCE(m.sandbox_volumes, false)`
+  COALESCE(m.status, ''), COALESCE(m.role = 'labs' AND m.labs AND m.sandboxes AND m.sandbox_trusted, false), COALESCE(m.sandbox_volumes, false),
+  v.copy_seq, v.copied_at, COALESCE(m.last_seen, 0), COALESCE((SELECT l.ended_at FROM lab_sessions l WHERE l.id = v.session_id), 0)`
 
-func scanSandboxVolume(row interface{ Scan(...any) error }) (sandboxVolumeRow, error) {
+// scanSandboxVolume reads a volume's row (sandboxVolumeCols); copies: the
+// platform keeps volumes' copies (volumeCopiesOn), so one whose machine is
+// gone can move (decision 0067).
+func scanSandboxVolume(row interface{ Scan(...any) error }, copies bool) (sandboxVolumeRow, error) {
 	var v sandboxVolumeRow
 	var status string
 	var sandboxes, volumes bool
-	err := row.Scan(&v.id, &v.name, &v.machine, &v.session, &v.sizeMB, &v.formatted, &v.created, &v.used, &v.live, &status, &sandboxes, &volumes)
+	var lastSeen, ended int64
+	err := row.Scan(&v.id, &v.name, &v.machine, &v.session, &v.sizeMB, &v.formatted, &v.created, &v.used, &v.live, &status, &sandboxes, &volumes,
+		&v.copySeq, &v.copiedAt, &lastSeen, &ended)
+	if err != nil {
+		return v, err
+	}
+	// It may move when it holds nothing yet, or has a copy to be made from.
+	movable := !v.formatted || (copies && v.copySeq > 0)
+	now := nowMS()
+	gone := status == "" || (status != "online" && lastSeen < now-sandboxVolumeMoveAfter.Milliseconds())
 	switch {
 	case v.machine == "":
 		v.machineOK = true
+	case status == "online" && sandboxes && volumes:
+		v.machineOK = true
+	case movable && gone:
+		// Its machine is gone (offline a while, or removed): another makes it.
+		v.move, v.machineOK = true, true
+	case movable && status == "online" && !v.live && (!v.formatted || v.copiedAt > ended):
+		// Its machine is there but can't give it to sandboxes now, and its
+		// newest copy holds what the last sandbox with it wrote: it was made
+		// after that sandbox ended.
+		v.move, v.machineOK = true, true
 	case status == "":
 		v.why = "the machine that kept it was removed, and the volume with it"
+	case status != "online" && movable:
+		v.why = fmt.Sprintf("the machine that keeps it is offline: sandboxes with it start once it is back, or on another machine from %s on (as its newest copy left it)",
+			time.UnixMilli(lastSeen+sandboxVolumeMoveAfter.Milliseconds()).UTC().Format(time.RFC3339))
 	case status != "online":
 		v.why = "the machine that keeps it is offline: sandboxes with it start once it is back"
 	case !sandboxes:
 		v.why = "the machine that keeps it no longer runs sandboxes"
-	case !volumes:
-		v.why = "the machine that keeps it can't give sandboxes volumes now (its agent changed)"
 	default:
-		v.machineOK = true
+		v.why = "the machine that keeps it can't give sandboxes volumes now (its agent changed)"
 	}
-	return v, err
+	return v, nil
 }
 
 func (v sandboxVolumeRow) view() sandboxVolumeView {
@@ -195,6 +229,9 @@ func (v sandboxVolumeRow) view() sandboxVolumeView {
 	}
 	if v.used > 0 {
 		out.LastUsedAt = rfc3339(v.used)
+	}
+	if v.copiedAt > 0 {
+		out.CopiedAt = rfc3339(v.copiedAt)
 	}
 	return out
 }
@@ -210,7 +247,7 @@ func (s *Server) sandboxVolumes(owner string) ([]sandboxVolumeView, error) {
 	defer rows.Close()
 	out := []sandboxVolumeView{}
 	for rows.Next() {
-		v, err := scanSandboxVolume(rows)
+		v, err := scanSandboxVolume(rows, s.volumeCopiesOn())
 		if err != nil {
 			return nil, err
 		}
@@ -221,7 +258,7 @@ func (s *Server) sandboxVolumes(owner string) ([]sandboxVolumeView, error) {
 
 // sandboxVolume is one of a person's volumes.
 func (s *Server) sandboxVolume(owner, name string) (sandboxVolumeRow, bool) {
-	v, err := scanSandboxVolume(s.db.QueryRow(`SELECT `+sandboxVolumeCols+sandboxVolumeFrom+` AND v.owner_id = ? AND v.name = ?`, owner, name))
+	v, err := scanSandboxVolume(s.db.QueryRow(`SELECT `+sandboxVolumeCols+sandboxVolumeFrom+` AND v.owner_id = ? AND v.name = ?`, owner, name), s.volumeCopiesOn())
 	return v, err == nil
 }
 
@@ -256,8 +293,11 @@ func (s *Server) createSandboxVolume(owner string, req sandboxVolumeReq) (sandbo
 		return sandboxVolumeView{}, &previewFail{http.StatusConflict, "conflict", fmt.Sprintf("your volumes may hold %d GB together, and yours hold %d GB", sandboxVolumesMaxGB, gb)}
 	}
 	now := nowMS()
-	if _, err := tx.Exec(`INSERT INTO sandbox_volumes(id, owner_id, name, size_mb, created_at) VALUES (?,?,?,?,?)`,
-		newSandboxVolumeID(), owner, req.Name, req.SizeGB<<10, now); err != nil {
+	// Its copies' key (decision 0067), made now: one made before SECRETS_KEY
+	// gets its key later (keyVolumeCopies).
+	id := newSandboxVolumeID()
+	if _, err := tx.Exec(`INSERT INTO sandbox_volumes(id, owner_id, name, size_mb, copy_key, created_at) VALUES (?,?,?,?,?,?)`,
+		id, owner, req.Name, req.SizeGB<<10, s.newCopyKey(id), now); err != nil {
 		return sandboxVolumeView{}, &previewFail{500, "internal", err.Error()}
 	}
 	if err := tx.Commit(); err != nil {
@@ -320,7 +360,7 @@ type volumePick struct {
 }
 
 // pickSandboxVolumes finds a create's volumes among owner's, and the machine
-// that keeps them (”: none yet, any machine may make them).
+// that keeps them (”: none yet, or they move, so any machine may make them).
 func (s *Server) pickSandboxVolumes(owner string, refs []sandboxVolumeRef) (picks []volumePick, machine string, f *previewFail) {
 	for i, ref := range refs {
 		v, ok := s.sandboxVolume(owner, ref.Name)
@@ -336,7 +376,7 @@ func (s *Server) pickSandboxVolumes(owner string, refs []sandboxVolumeRef) (pick
 			}
 			return nil, "", &previewFail{status, map[bool]string{true: "gone", false: "no_capacity"}[status == http.StatusGone], "the volume " + ref.Name + ": " + v.why}
 		}
-		if v.machine != "" {
+		if v.machine != "" && !v.move {
 			if machine != "" && machine != v.machine {
 				return nil, "", &previewFail{http.StatusConflict, "conflict", "the volumes " + picks[0].name + " and " + ref.Name +
 					" are kept on different machines, and a sandbox's volumes must be on one"}
@@ -351,7 +391,8 @@ func (s *Server) pickSandboxVolumes(owner string, refs []sandboxVolumeRef) (pick
 // takeSandboxVolumes gives a new sandbox its volumes, inside its create's
 // transaction: each still the person's, on the machine it was, and no
 // other sandbox's now (rows locked: a create at the same time waits, and
-// then finds them taken). Its lab_sessions.volumes is what it returns.
+// then finds them taken); one that moves leaves its machine now (decision
+// 0067). Its lab_sessions.volumes is what it returns.
 func takeSandboxVolumes(tx *sql.Tx, session string, picks []volumePick, now int64) (string, *previewFail) {
 	if len(picks) == 0 {
 		return "", nil
@@ -368,6 +409,11 @@ func takeSandboxVolumes(tx *sql.Tx, session string, picks []volumePick, now int6
 		}
 		if machine != p.machine {
 			return "", &previewFail{http.StatusConflict, "conflict", "the volume " + p.name + " moved meanwhile: try again"}
+		}
+		if p.move {
+			if err := moveSandboxVolume(tx, p.id, p.machine, now); err != nil {
+				return "", &previewFail{500, "internal", err.Error()}
+			}
 		}
 		if _, err := tx.Exec(`UPDATE sandbox_volumes SET session_id = ?, used_at = ? WHERE id = ?`, session, now, p.id); err != nil {
 			return "", &previewFail{500, "internal", err.Error()}
@@ -396,11 +442,20 @@ func (s *Server) specVolumes(l labRow) []proto.LabVolume {
 	var out []proto.LabVolume
 	for _, r := range refs {
 		var size int
-		var formatted bool
-		if s.db.QueryRow(`SELECT size_mb, formatted FROM sandbox_volumes WHERE id = ?`, r.ID).Scan(&size, &formatted) != nil {
+		var formatted, restore bool
+		var gen, seq int64
+		var key string
+		if s.db.QueryRow(`SELECT size_mb, formatted, generation, copy_seq, copy_key, restore FROM sandbox_volumes WHERE id = ?`, r.ID).
+			Scan(&size, &formatted, &gen, &seq, &key, &restore) != nil {
 			continue
 		}
-		out = append(out, proto.LabVolume{ID: r.ID, Slot: r.Slot, Path: r.Path, SizeMB: size, New: !formatted})
+		// Its placement, and its copies' key: what its machine needs to make
+		// it from its newest copy, after a move (decision 0067).
+		lv := proto.LabVolume{ID: r.ID, Slot: r.Slot, Path: r.Path, SizeMB: size, New: !formatted, Generation: gen, CopySeq: seq, Restore: restore && formatted}
+		if lv.Restore {
+			lv.CopyKey = s.copyKeyOf(r.ID, key)
+		}
+		out = append(out, lv)
 	}
 	return out
 }
@@ -419,15 +474,19 @@ func placeSandboxVolumes(tx *sql.Tx, session, machine string) bool {
 
 // formatSandboxVolumes marks a sandbox's volumes as holding what it writes,
 // once it is ready (applyLabs' transaction): its machine never makes them
-// afresh again.
+// afresh again, nor again from their copies (decision 0067).
 func formatSandboxVolumes(tx *sql.Tx, session string) {
-	tx.Exec(`UPDATE sandbox_volumes SET formatted = true WHERE session_id = ? AND NOT formatted`, session)
+	tx.Exec(`UPDATE sandbox_volumes SET formatted = true, restore = false WHERE session_id = ? AND (NOT formatted OR restore)`, session)
 }
 
-// volumesGone are the volumes deleted lately whose files machineID keeps.
+// volumesGone are the volumes whose files machineID keeps and is to remove:
+// deleted lately, or moved off it lately to another machine (decision 0067).
 func (s *Server) volumesGone(machineID string) []string {
-	rows, err := s.db.Query(`SELECT id FROM sandbox_volumes WHERE machine_id = ? AND deleted_at > ? ORDER BY id`,
-		machineID, nowMS()-sandboxVolumeGoneKeep.Milliseconds())
+	since := nowMS() - sandboxVolumeGoneKeep.Milliseconds()
+	rows, err := s.db.Query(`SELECT id FROM sandbox_volumes WHERE machine_id = ? AND deleted_at > ?
+UNION SELECT v.id FROM sandbox_volume_moves g JOIN sandbox_volumes v ON v.id = g.volume_id
+  WHERE g.from_machine = ? AND g.at > ? AND v.machine_id <> ? ORDER BY 1`,
+		machineID, since, machineID, since, machineID)
 	if err != nil {
 		return nil
 	}
@@ -445,6 +504,7 @@ func (s *Server) volumesGone(machineID string) []string {
 // forgetSandboxVolumes removes the rows of volumes deleted long ago.
 func (s *Server) forgetSandboxVolumes() {
 	s.db.Exec(`DELETE FROM sandbox_volumes WHERE deleted_at > 0 AND deleted_at < ?`, nowMS()-sandboxVolumeRowKeep.Milliseconds())
+	s.db.Exec(`DELETE FROM sandbox_volume_moves WHERE at < ?`, nowMS()-sandboxVolumeRowKeep.Milliseconds())
 }
 
 // volumeMachines counts the online machines that may run org's sandboxes

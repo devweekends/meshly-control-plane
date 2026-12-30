@@ -724,6 +724,32 @@ CREATE INDEX IF NOT EXISTS sandbox_volumes_session ON sandbox_volumes(session_id
 CREATE INDEX IF NOT EXISTS sandbox_volumes_machine ON sandbox_volumes(machine_id);
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS volumes TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_volumes BOOLEAN NOT NULL DEFAULT FALSE;
+-- Surviving a machine that dies (decision 0067). A volume's copies are a VPS
+-- disk's (vps_packs, vps_photos, by its id): generation is its placement
+-- (it goes up when it moves, and the copies of an older one are refused);
+-- copy_key: the key its copies are sealed with (sealed with SECRETS_KEY);
+-- copy_seq, copied_at, copy_bytes: its newest copy; restore: its next
+-- machine makes it from its newest copy. sandbox_volume_moves: each machine
+-- a volume moved off, told to remove what it kept of it for a week.
+-- lab_sessions.on_machine_loss: a sandbox whose machine goes offline fails
+-- ('fail') or starts again elsewhere ('restart'); restarts, restarted_at:
+-- how often it did, the last time when. sandbox_copies (machines): the
+-- machine copies volumes, makes them from copies, and stops restarting
+-- sandboxes when it can't reach the control plane.
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copy_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copy_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copied_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copy_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS restore BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS sandbox_volume_moves(
+  volume_id TEXT NOT NULL, from_machine TEXT NOT NULL, generation BIGINT NOT NULL, at BIGINT NOT NULL,
+  PRIMARY KEY (volume_id, generation));
+CREATE INDEX IF NOT EXISTS sandbox_volume_moves_from ON sandbox_volume_moves(from_machine);
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_machine_loss TEXT NOT NULL DEFAULT 'fail';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarted_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_copies BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

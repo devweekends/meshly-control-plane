@@ -118,6 +118,7 @@ Date · Status: Fixed | Open
 | [0064](decisions/0064-sandbox-fixed-outgoing-address.md) | A fixed outgoing address for sandboxes: the machine's filter asks the owner's gateway to make each connection | Accepted |
 | [0065](decisions/0065-sandbox-templates-from-a-dockerfile.md) | Sandbox templates from a Dockerfile: versions a machine builds once, with a program left running, started in a second | Accepted |
 | [0066](decisions/0066-sandbox-volumes.md) | Sandbox volumes: disks that outlive sandboxes, kept on one machine, swapped in for spare disks after a restore | Accepted |
+| [0067](decisions/0067-surviving-a-dead-machine.md) | Surviving a dead machine: volumes copied off their machines each minute, and sandboxes that start again elsewhere, fenced so they never run twice | Accepted |
 
 ## Incidents
 

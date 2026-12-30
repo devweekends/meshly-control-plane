@@ -365,6 +365,11 @@ type sandboxView struct {
 	OutgoingAddress string `json:"outgoing_address,omitempty"`
 	// Volumes: the person's volumes it has, and where (decision 0066).
 	Volumes []sandboxVolumeRef `json:"volumes,omitempty"`
+	// OnMachineLoss: what losing its machine does to it, fail or restart
+	// (start again on another machine); Restarts: how often it did
+	// (decision 0067).
+	OnMachineLoss string `json:"on_machine_loss"`
+	Restarts      int    `json:"restarts,omitempty"`
 }
 
 // sandboxNetView is a sandbox's internet (decision 0049): the websites it may
@@ -395,12 +400,13 @@ func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
 		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress, &l.volumes,
-		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB, &b.outgoing)
+		&l.onLoss, &l.restarts, &b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB, &b.outgoing)
 	return b, err
 }
 
 func (b sandboxRow) view() sandboxView {
-	v := sandboxView{ID: b.id, Template: b.slug, TimeoutSeconds: b.timeout, OnTimeout: b.onTimeout, CreatedAt: rfc3339(b.created), Error: b.errMsg}
+	v := sandboxView{ID: b.id, Template: b.slug, TimeoutSeconds: b.timeout, OnTimeout: b.onTimeout, CreatedAt: rfc3339(b.created), Error: b.errMsg,
+		OnMachineLoss: orElse(b.onLoss, "fail"), Restarts: b.restarts}
 	if ms := b.machines(); len(ms) == 1 {
 		v.Image, v.MemoryMB, v.CPUs = ms[0].Image, ms[0].MemMB, ms[0].CPUs
 	}
@@ -518,6 +524,9 @@ type sandboxCreateReq struct {
 	// Volumes: the person's volumes it has, each by name, mounted at its
 	// path (decision 0066).
 	Volumes []sandboxVolumeRef `json:"volumes"`
+	// OnMachineLoss: fail (the default) or restart, to start again on
+	// another machine when its machine goes offline (decision 0067).
+	OnMachineLoss string `json:"on_machine_loss"`
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
@@ -542,6 +551,7 @@ type sandboxPlan struct {
 	// the machines that have it (comma-separated), tried first.
 	templateID, prefer string
 	volumes            []sandboxVolumeRef // its volumes (decision 0066)
+	restart            bool               // it starts again elsewhere when its machine dies (decision 0067)
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
@@ -600,6 +610,13 @@ func (req *sandboxCreateReq) validate(own *sandboxTemplate) (p sandboxPlan, fiel
 		p.onTimeout = "pause"
 	default:
 		return p, "on_timeout", `on_timeout is "end" (the sandbox ends when its time runs out) or "pause" (it pauses, and a resume carries on)`
+	}
+	switch req.OnMachineLoss {
+	case "", "fail":
+	case "restart":
+		p.restart = true
+	default:
+		return p, "on_machine_loss", `on_machine_loss is "fail" (the sandbox fails when its machine goes offline) or "restart" (it starts again on another machine, with its volumes as their newest copies left them)`
 	}
 	if len(req.Metadata) > 16 {
 		return p, "metadata", "at most 16 metadata labels"
@@ -759,11 +776,18 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	internet = internet || egress
 	dockerfile := machine.Dockerfile != ""
+	// One that starts again elsewhere, or with a volume that moves and is
+	// made from its copies, needs a machine that can (decision 0067).
+	copies := plan.restart || slices.ContainsFunc(vols, func(p volumePick) bool { return p.move && p.formatted })
 	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys, egress: egress,
-		dockerfile: dockerfile, prefer: plan.prefer, volumes: len(vols) > 0, machine: keeper})
+		dockerfile: dockerfile, prefer: plan.prefer, volumes: len(vols) > 0, machine: keeper, copies: copies})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
+		case copies && s.copyMachines(c.org) == 0 && plan.restart:
+			msg = `no machine can start sandboxes again elsewhere yet (it gives sandboxes volumes, and its agent is up to date): start this sandbox with on_machine_loss "fail"`
+		case copies && s.copyMachines(c.org) == 0:
+			msg = "a volume of this sandbox's moves to another machine, made from its copies, and no machine can do that yet (its agent needs an update): try again later"
 		case keeper != "":
 			msg = "the machine that keeps the volume " + vols[0].name + " can't take this sandbox right now (no room, or it can't give it what it asks for): try again in a minute, or start it without that volume"
 		case s.sandboxMachines(c.org, false, false) == 0:
@@ -824,11 +848,15 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, f.status, f.code, f.msg, "volumes")
 		return
 	}
+	onLoss := "fail"
+	if plan.restart {
+		onLoss = "restart"
+	}
 	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
-  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, template_id, volumes, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?,?,?)`,
+  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, template_id, volumes, on_machine_loss, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?,?,?,?)`,
 		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
-		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), plan.templateID, volsJSON, now, now+allowance.Milliseconds(), now); err != nil {
+		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), plan.templateID, volsJSON, onLoss, now, now+allowance.Milliseconds(), now); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -1657,6 +1685,9 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"max_volume_gb":           sandboxVolumeMaxGB,
 		"max_volumes_gb":          sandboxVolumesMaxGB,
 		"max_sandbox_volumes":     proto.LabVolumeSlotsMax,
+		"volume_copies":           s.volumeCopiesOn(), // decision 0067
+		"copy_machines":           s.copyMachines(u.OrgID),
+		"max_restarts":            sandboxMaxRestarts,
 	})
 }
 
