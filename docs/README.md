@@ -119,6 +119,7 @@ Date · Status: Fixed | Open
 | [0065](decisions/0065-sandbox-templates-from-a-dockerfile.md) | Sandbox templates from a Dockerfile: versions a machine builds once, with a program left running, started in a second | Accepted |
 | [0066](decisions/0066-sandbox-volumes.md) | Sandbox volumes: disks that outlive sandboxes, kept on one machine, swapped in for spare disks after a restore | Accepted |
 | [0067](decisions/0067-surviving-a-dead-machine.md) | Surviving a dead machine: volumes copied off their machines each minute, and sandboxes that start again elsewhere, fenced so they never run twice | Accepted |
+| [0068](decisions/0068-template-builds-behind-the-filter.md) | Template builds behind the filter: a network namespace of their own and a proxy for Podman's pulls, never the machine's network | Accepted |
 
 ## Incidents
 

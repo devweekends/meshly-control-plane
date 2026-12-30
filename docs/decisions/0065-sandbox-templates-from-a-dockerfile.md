@@ -61,7 +61,7 @@ Every seller of agent sandboxes we looked at takes a Dockerfile (E2B, Daytona, M
 
 ## What it doesn't do
 
-- **The build uses the machine's network.** `podman build --network host` runs the `RUN` lines on the machine itself, as a custom template's build script does (0046). The web filter (0049) doesn't check it, so a `RUN` line could reach the machine's home or office network. Only machines the admin trusts run sandboxes, so the risk is small today. It must be fixed before strangers can make templates: build in a network namespace behind the filter, or in a throwaway VM.
+- **The build uses the machine's network.** `podman build --network host` runs the `RUN` lines on the machine itself, as a custom template's build script does (0046). The web filter (0049) doesn't check it, so a `RUN` line could reach the machine's home or office network. Only machines the admin trusts run sandboxes, so the risk is small today. It must be fixed before strangers can make templates: build in a network namespace behind the filter, or in a throwaway VM. (Fixed by [0068](0068-template-builds-behind-the-filter.md): builds and their image pulls now go through the filter.)
 - **The image needs bash.** The guest runs commands with `bash -c`. An Alpine or distroless image fails at its setup.
 - **`CMD`, `ENTRYPOINT`, `USER`, `WORKDIR`, `EXPOSE` and `VOLUME` are ignored.** The guest agent is the VM's first program, and commands run as root in `/work`. `start` is how to have a program running.
 - **Text files only, and no build arguments.** A binary file goes in through a `RUN` line that downloads it.

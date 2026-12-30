@@ -38,7 +38,9 @@ info:
     unless told otherwise, /tmp is a tmpfs of half its memory (at least 64 MB).
     No network unless asked for: no internet, no other sandbox. What a sandbox
     needs comes with its template; a custom template's packages and build
-    script run with internet once, when the template is made. Before a sandbox
+    script run with internet once, when the template is made: public
+    websites only, by name, on ports 80 and 443, through the same filter as
+    sandboxes (decision 0068), as do the pulls of its image. Before a sandbox
     is handed out, its guest agent sets the clock, gets fresh randomness from
     the host, and a new machine id; its hostname is sandbox.
 
