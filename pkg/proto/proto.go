@@ -193,6 +193,11 @@ type HostReport struct {
 	// in a folder of its own that survives the agent's restarts, and switched
 	// on again it carries on where it was.
 	SandboxPause bool `json:"sandbox_pause,omitempty"`
+	// SandboxPreview: this machine can run sandboxes and carry their preview
+	// links (decision 0062): its guest agent answers the dial op
+	// (labguest.SandboxDial), which joins a visit to a port inside the
+	// sandbox.
+	SandboxPreview bool `json:"sandbox_preview,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and

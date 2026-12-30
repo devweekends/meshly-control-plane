@@ -50,6 +50,9 @@ func Serve(conn io.ReadWriteCloser) {
 		writeJSON(conn, initCopy(req))
 	case OpNet:
 		writeJSON(conn, setNet(req.Net))
+	case OpDial:
+		// The connection's bytes follow the line, past the request's limit.
+		serveDial(conn, io.MultiReader(in, conn), req)
 	default:
 		writeJSON(conn, PTYReply{Error: "unknown op " + strconv.Quote(req.Op)})
 	}
@@ -65,7 +68,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func pong() Pong {
-	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet}
+	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet, Dial: SandboxDial}
 	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		p.BootID = strings.TrimSpace(string(b))
 	}

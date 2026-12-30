@@ -213,6 +213,9 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/sandboxes/{id}/pause", s.signedIn(s.handlePauseMySandbox))        // decision 0061
 	api("POST /api/v1/sandboxes/{id}/resume", s.signedIn(s.handleResumeMySandbox))      // decision 0061
 	api("POST /api/v1/sandboxes/{id}/terminals", s.signedIn(s.handleMySandboxTerminal)) // decision 0053
+	// Preview links (decision 0062, sandboxpreview.go).
+	api("POST /api/v1/sandboxes/{id}/previews", s.signedIn(s.handleShareMySandboxPort))
+	api("DELETE /api/v1/sandboxes/{id}/previews/{port}", s.signedIn(s.handleCloseMySandboxPort))
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
 	api("DELETE /api/v1/ssh-keys/{id}", s.signedIn(s.handleDeleteSSHKey))

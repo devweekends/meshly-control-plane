@@ -457,6 +457,11 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 2. **The owner says yes:** `sudo meshly labs internet on` on the machine (`off` to stop: running sandboxes lose it within seconds). `meshly status` then shows `internet  on`, and **Sandboxes > Machines** shows which machines give the internet. Websites see the machine's address, so only on machines whose owner accepts that.
 3. **Try it:** in the Sandboxes quick start choose **These websites** with `example.com`, then run `curl -sI https://example.com` in the sandbox; `curl https://github.com` fails with "Could not resolve host". The agent's log says `labs: sandbox … has the internet: example.com`.
 
+**Before sandbox preview links** (2026-12-30, [0062](decisions/0062-sandbox-preview-links.md)). Preview links ride on VPS links: they need `VPS_LINK_URL` and its nginx rule (above), which already matches their names (`5173-sbx….meshlycloud.com`). Without it, sharing a sandbox's port answers 409 and the dashboard shows no globe button. Then:
+
+1. **New lab tools:** the `labguest` built with this deploy has the dial call (`labguest/sandbox-dial/v1`). A machine reports `sandbox_preview` only then; its templates are made again once, in the background.
+2. **Try it:** in a sandbox run `nohup python3 -m http.server 8000 > /tmp/web.log 2>&1 &`, then the globe button on its row, port 8000. The link opens the folder listing; with the server stopped it says "Nothing answers on port 8000 of this sandbox". Every visit goes through this server, as for VPS links.
+
 **Roll back by hand:**
 
 ```bash

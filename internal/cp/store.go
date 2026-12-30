@@ -666,6 +666,14 @@ ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_timeout TEXT NOT NULL DEFAU
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS paused_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS paused_mb INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_pause BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandboxes' preview links (sandboxpreview.go, decision 0062): a shared port
+-- of a sandbox, and the preview's name in its link (random: the link is not
+-- to be guessed). allow: only these addresses may open it (as vps_ports').
+-- sandbox_preview: the machine's guest agent can carry them (its dial op).
+CREATE TABLE IF NOT EXISTS sandbox_previews(
+  name TEXT PRIMARY KEY, session_id TEXT NOT NULL, port INTEGER NOT NULL, dev BOOLEAN NOT NULL DEFAULT FALSE,
+  allow TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, UNIQUE (session_id, port));
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_preview BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

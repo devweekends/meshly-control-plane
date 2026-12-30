@@ -14,6 +14,8 @@ package labguest
 //	       and its network card's settings when it has the internet
 //	net    the network card's settings, for a running sandbox given the
 //	       internet (sandbox_net.go)
+//	dial   a connection to a port on the sandbox's own loopback, for a
+//	       preview link's visitor (sandbox_dial.go)
 //
 // Every one of them answers first with one line of JSON (Reply).
 

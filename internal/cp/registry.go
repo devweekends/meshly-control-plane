@@ -188,8 +188,8 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 			h.VPSStore, h.VPSRoomMB, h.VPSStoreError, h.VPSSetAside, h.VPSSystemd, strings.Join(h.VPSCan, ","), machineID)
 	}
 	if err == nil { // whether it can run lab sessions (labs.go)
-		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ?, sandbox_pause = ?, agent_version = ? WHERE id = ?`,
-			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, h.Sandboxes && h.SandboxPause, cleanVersion(h.AgentVersion), machineID)
+		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ?, sandbox_pause = ?, sandbox_preview = ?, agent_version = ? WHERE id = ?`,
+			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, h.Sandboxes && h.SandboxPause, h.Sandboxes && h.SandboxPreview, cleanVersion(h.AgentVersion), machineID)
 	}
 	if err == nil && h.Device != nil {
 		_, err = tx.Exec(`UPDATE machines SET dev_busy_pct = ?, dev_mem_total = ?, dev_mem_avail = ? WHERE id = ?`,

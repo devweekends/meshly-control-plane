@@ -348,6 +348,7 @@ type sandboxView struct {
 	Error          string            `json:"error,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	Internet       *sandboxNetView   `json:"internet,omitempty"` // none: it has no network
+	Previews       []sandboxPreview  `json:"previews,omitempty"` // its shared ports' links (decision 0062)
 	Key            string            `json:"key,omitempty"`      // the dashboard's list: the prefix of the key that made it
 	Credits        float64           `json:"credits,omitempty"`  // the dashboard's list: what it has cost so far
 }
@@ -430,6 +431,13 @@ func (b sandboxRow) view() sandboxView {
 			json.Unmarshal([]byte(b.netBlocked), &v.Internet.Blocked)
 		}
 	}
+	return v
+}
+
+// sandboxViewOf is b's view with its previews' links (decision 0062).
+func (s *Server) sandboxViewOf(b sandboxRow) sandboxView {
+	v := b.view()
+	v.Previews = s.previewsOf(b.id)[b.id]
 	return v
 }
 
@@ -794,7 +802,7 @@ func (s *Server) handleSandboxGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b, ok := s.sandboxOf(w, c.user, r.PathValue("id")); ok {
-		writeJSON(w, 200, b.view())
+		writeJSON(w, 200, s.sandboxViewOf(b))
 	}
 }
 
@@ -824,12 +832,16 @@ func (s *Server) sandboxesOf(owner string, ended, dashboard bool) ([]sandboxView
 	}
 	defer rows.Close()
 	out := []sandboxView{}
+	var live []string // the ones whose previews show (decision 0062)
 	for rows.Next() {
 		b, err := scanSandbox(rows)
 		if err != nil {
 			return nil, err
 		}
 		v := b.view()
+		if v.State != "ended" && v.State != "failed" {
+			live = append(live, b.id)
+		}
 		if dashboard {
 			v.Key = b.keyPrefix
 			var mc int64
@@ -839,7 +851,14 @@ WHERE l.instance_id = ? AND x.user_id = ? AND x.delta_mc < 0`, b.id, owner).Scan
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	previews := s.previewsOf(live...)
+	for i := range out {
+		out[i].Previews = previews[out[i].ID]
+	}
+	return out, nil
 }
 
 // endSandbox ends a sandbox now: its machine throws it away at its next
@@ -919,7 +938,7 @@ FROM lab_sessions s LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = ?`,
 		return
 	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
-	writeJSON(w, 200, b.view())
+	writeJSON(w, 200, s.sandboxViewOf(b))
 }
 
 // handleSandboxInternet changes the websites a sandbox may reach (decision
@@ -966,7 +985,7 @@ func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
-	writeJSON(w, 200, b.view())
+	writeJSON(w, 200, s.sandboxViewOf(b))
 }
 
 func (s *Server) handleSandboxTemplates(w http.ResponseWriter, r *http.Request) {
@@ -1459,6 +1478,9 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"machines":                s.sandboxMachines(u.OrgID, false, false),
 		"internet_machines":       s.sandboxMachines(u.OrgID, true, false), // decision 0049
 		"pause_machines":          s.sandboxMachines(u.OrgID, false, true), // decision 0061
+		"previews":                s.links != nil,                          // decision 0062
+		"preview_machines":        s.previewMachines(u.OrgID),
+		"max_previews":            sandboxMaxPreviews,
 		"paused_keep_days":        int(sandboxPausedKeep / (24 * time.Hour)),
 		"max_paused":              sandboxMaxPaused,
 		"max_internet_allow":      proto.InternetMaxAllow,

@@ -181,7 +181,7 @@ func (s *Server) answerPause(w http.ResponseWriter, b sandboxRow, f *sandboxPaus
 		return
 	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
-	writeJSON(w, 200, b.view())
+	writeJSON(w, 200, s.sandboxViewOf(b))
 }
 
 // handleSandboxPause: POST /sandbox/v1/sandboxes/{id}/pause.

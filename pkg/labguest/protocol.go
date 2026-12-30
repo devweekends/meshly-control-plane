@@ -114,6 +114,9 @@ type Request struct {
 	Wake bool `json:"wake,omitempty"`
 	// Net: an init's or a net op's network card settings (sandbox_net.go).
 	Net *NetConfig `json:"net,omitempty"`
+	// Port is the port a dial joins, on the sandbox's own loopback
+	// (sandbox_dial.go).
+	Port int `json:"port,omitempty"`
 }
 
 // ExecResult answers an exec, with the Labs API's field names.
@@ -136,6 +139,8 @@ type Pong struct {
 	Ops string `json:"ops,omitempty"`
 	// Net is SandboxNet when it answers the net op too.
 	Net string `json:"net,omitempty"`
+	// Dial is SandboxDial when it answers the dial op too.
+	Dial string `json:"dial,omitempty"`
 }
 
 // PTYReply answers a pty request before the frames start.

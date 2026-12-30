@@ -397,6 +397,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/internet", s.handleSandboxInternet) // decision 0049
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/pause", s.handleSandboxPause)       // decision 0061
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/resume", s.handleSandboxResume)     // decision 0061
+	// Preview links (decision 0062, sandboxpreview.go).
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/previews", s.handleSandboxPreviewShare)
+	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/previews", s.handleSandboxPreviewList)
+	mux.HandleFunc("DELETE /sandbox/v1/sandboxes/{id}/previews/{port}", s.handleSandboxPreviewClose)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/exec", s.handleSandboxExec)
 	mux.HandleFunc("PUT /sandbox/v1/sandboxes/{id}/files", s.handleSandboxPutFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files", s.handleSandboxGetFile)
@@ -411,7 +415,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/users/admin", s.admin(s.handleMakeAdmin))
 	s.webRoutes(mux)
 	if s.links != nil {
-		return s.linkRouter(mux) // VPS links by their host (links.go)
+		return s.linkRouter(mux) // VPS links and sandbox previews by their host (links.go)
 	}
 	return mux
 }

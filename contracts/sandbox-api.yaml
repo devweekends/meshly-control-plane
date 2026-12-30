@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.4.0
+  version: 0.5.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
     internet and the browser template (docs/decisions/0049-sandbox-internet.md),
-    0053 for the terminal (docs/decisions/0053-sandbox-terminal.md), and 0061
-    for pause and resume (docs/decisions/0061-pause-and-resume-sandboxes.md);
+    0053 for the terminal (docs/decisions/0053-sandbox-terminal.md), 0061 for
+    pause and resume (docs/decisions/0061-pause-and-resume-sandboxes.md), and
+    0062 for preview links (docs/decisions/0062-sandbox-preview-links.md);
     built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a
@@ -85,6 +86,19 @@ info:
     its machine can't bring back its memory, it starts again from its disk:
     its files are there, its programs are not. A machine whose agent is too
     old to pause answers 409 not_supported.
+
+    Preview links: a port of a running or paused sandbox can be shared (POST
+    /sandboxes/{id}/previews). It gets a link, such as
+    https://5173-sbx....meshlycloud.com/, that anyone with it can open in a
+    browser while the sandbox runs: what a program in the sandbox serves on
+    that port, on 0.0.0.0 or localhost. HTTP, WebSockets and server-sent
+    events go through; the sandbox needs no internet. The link is not to be
+    guessed, and each port has its own. While the sandbox is paused or
+    starting, its visitors see a page that says so; when it ends, or the
+    port is closed (DELETE /sandboxes/{id}/previews/{port}), the link stops
+    working at once. Shared again, a closed port gets a new link. At most 10
+    ports per sandbox. A platform without links, or a machine whose lab
+    tools are too old, answers 409 not_supported.
 
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
@@ -267,6 +281,73 @@ paths:
         "410": { $ref: "#/components/responses/Error" }
         "429": { description: "rate_limited: the person has the most sandboxes running already.", $ref: "#/components/responses/Error" }
         "503": { description: "unavailable: its machine is offline. no_capacity: its machine is full. Retry-After says when to try again.", $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/previews:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: sharePort
+      summary: Share a port as a link
+      description: |
+        Gives a port of a running or paused sandbox a preview link, or, for a
+        port already shared, keeps its link and changes dev, and allow when
+        given. Start the program first: until something listens on the port,
+        its visitors see a page that says nothing answers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [port]
+              properties:
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                dev: { type: boolean, default: false, description: "A dev server (Vite, webpack) that answers only localhost: it is asked for with localhost:PORT as the host, and the link's host in X-Forwarded-Host." }
+                allow: { type: array, maxItems: 20, items: { type: string }, description: "Only these addresses or ranges (CIDR) may open it; [] for anyone with the link. Left out: as it was. Only where the platform knows its visitors' addresses (409 not_supported otherwise)." }
+      responses:
+        "200":
+          description: The shared port.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Preview" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready: it is still starting. not_supported: this platform gives no preview links, or its machine can't carry them, or allow where visitors' addresses aren't known. conflict: it shares 10 ports already.", $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [sandboxes]
+      operationId: listPreviews
+      summary: Its shared ports
+      responses:
+        "200":
+          description: Its shared ports, by port.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [previews]
+                properties:
+                  previews: { type: array, items: { $ref: "#/components/schemas/Preview" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/previews/{port}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: port
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1, maximum: 65535 }
+    delete:
+      tags: [sandboxes]
+      operationId: closePreview
+      summary: Stop sharing a port
+      description: Its link stops working at once.
+      responses:
+        "204": { description: Closed. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { description: "not_found: no such sandbox, or it shares no such port.", $ref: "#/components/responses/Error" }
   /sandboxes/{id}/timeout:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -626,6 +707,16 @@ components:
           properties:
             allow: { type: array, items: { type: string } }
             blocked: { type: array, items: { type: string } }
+        previews: { type: array, items: { $ref: "#/components/schemas/Preview" }, description: "While it is starting, running or paused: its shared ports (decision 0062)." }
+    Preview:
+      type: object
+      description: A shared port and its link (decision 0062).
+      required: [port, url]
+      properties:
+        port: { type: integer }
+        url: { type: string, format: uri, description: "Anyone with it can open what listens on the port while the sandbox runs." }
+        dev: { type: boolean }
+        allow: { type: array, items: { type: string }, description: "Only these addresses or ranges may open it; none: anyone with the link." }
     ExecRequest:
       type: object
       additionalProperties: false

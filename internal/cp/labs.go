@@ -1313,6 +1313,10 @@ FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AN
 	}
 	s.db.Exec(`DELETE FROM lab_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds())
 	s.db.Exec(`DELETE FROM sandbox_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds()) // sandboxterminal.go
+	// An ended sandbox's previews (sandboxpreview.go): its links stopped
+	// working when it ended; their names go too.
+	s.db.Exec(`DELETE FROM sandbox_previews WHERE NOT EXISTS (SELECT 1 FROM lab_sessions l
+  WHERE l.id = sandbox_previews.session_id AND l.state IN ('starting','ready','stopped'))`)
 	s.db.Exec(`DELETE FROM lab_idempotency WHERE created_at < ?`, now-labIdemKeep.Milliseconds())
 	s.db.Exec(`DELETE FROM lab_events WHERE at < ?`, now-labEventsKeep.Milliseconds())
 	seen := map[string]bool{}
