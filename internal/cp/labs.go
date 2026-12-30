@@ -1142,7 +1142,14 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // labNeeds is what a session needs of its machine beyond room: a sandbox's
 // trust, and the internet, pausing, adding its API keys or sending its
 // internet through a gateway when it asks for them.
-type labNeeds struct{ sandbox, internet, pause, secrets, egress bool }
+type labNeeds struct {
+	sandbox, internet, pause, secrets, egress bool
+	// dockerfile: a sandbox from a person's template, or its build (decision
+	// 0065), needs a machine that makes templates from a Dockerfile; prefer
+	// are machines that have it already (comma-separated), tried first.
+	dockerfile bool
+	prefer     string
+}
 
 // labMachineWithRoom is an online lab machine with memory for mem MB more
 // that may run org's sessions, of a CPU type in arches (comma-separated; an
@@ -1175,15 +1182,18 @@ func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds)
 		if needs.egress {
 			only += " AND m.sandbox_internet AND m.sandbox_egress"
 		}
+		if needs.dockerfile {
+			only += " AND m.sandbox_dockerfile"
+		}
 	}
 	rows, err := s.db.Query(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
-ORDER BY m.org_id IS NULL, m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
+ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 20`, proto.RoleLabs, org, arches, mem)
+LIMIT 20`, proto.RoleLabs, org, arches, mem, needs.prefer)
 	if err != nil {
 		return "", false
 	}
@@ -1213,31 +1223,38 @@ LIMIT 20`, proto.RoleLabs, org, arches, mem)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', on_timeout = 'pause', secrets != '', egress_token != '' FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', on_timeout = 'pause', secrets != '', egress_token != '',
+  template_id != '', COALESCE((SELECT t.machines FROM sandbox_templates t WHERE t.id = lab_sessions.template_id), '') FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org, arches, kind         string
-		mem                           int
-		created                       int64
-		internet, pause, keys, egress bool
+		id, org, arches, kind, prefer             string
+		mem                                       int
+		created                                   int64
+		internet, pause, keys, egress, dockerfile bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause, &w.keys, &w.egress)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.pause, &w.keys, &w.egress, &w.dockerfile, &w.prefer)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox", internet: w.internet, pause: w.pause, secrets: w.keys, egress: w.egress})
+		// A template's build (decision 0065) goes where its sandboxes would.
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox" || w.kind == "build", internet: w.internet, pause: w.pause,
+			secrets: w.keys, egress: w.egress, dockerfile: w.dockerfile, prefer: w.prefer})
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
 				switch {
+				case w.kind == "build":
+					why = "no machine that builds templates from a Dockerfile (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox" && w.dockerfile:
+					why = "no machine that makes templates from a Dockerfile (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox" && w.keys:
 					why = "no machine that can add sandboxes' API keys (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox" && w.egress:
@@ -1303,6 +1320,10 @@ func (s *Server) reapLabs() {
 	tooLong := fmt.Sprintf("it did not start within %d minutes: its template took too long to make", int(sandboxStartAllowance/time.Minute))
 	collect("error", "Failed: "+tooLong, `UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
 WHERE kind = 'sandbox' AND state = 'starting' AND expires_at < ? RETURNING id, machine_id`, now, tooLong, now)
+	// A template's build that ran past sandboxTemplateBuildMax failed (decision 0065).
+	buildTooLong := fmt.Sprintf("its build took longer than %d minutes", int(sandboxTemplateBuildMax/time.Minute))
+	collect("error", "Failed: "+buildTooLong, `UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
+WHERE kind = 'build' AND state = 'starting' AND expires_at < ? RETURNING id, machine_id`, now, buildTooLong, now)
 	// A running sandbox that asked to pause when its time runs out pauses,
 	// if its machine can pause it; a paused one kept past sandboxPausedKeep
 	// ends (sandboxpause.go, decision 0061).
@@ -1491,7 +1512,7 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 			power = proto.VPSOff
 		}
 		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox",
-			Paused: l.kind == "sandbox" && l.pausedAt > 0}
+			Paused: l.kind == "sandbox" && l.pausedAt > 0, TemplateOnly: l.kind == "build"}
 		allow := l.internetAllow()
 		if spec.Sandbox {
 			// Its API keys (decision 0063), whose websites it may reach too.
@@ -1534,6 +1555,11 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 			}
 			tx.Exec(`UPDATE lab_sessions SET net_blocked = ? WHERE id = ? AND net_blocked <> ?`, blocked, rep.ID, blocked)
 		}
+		// A template's build (decision 0065, sandboxtemplates.go): ready, it
+		// ends; failed, it fails as any session does, below.
+		if kind == "build" && applyTemplateBuild(tx, machineID, rep) {
+			continue
+		}
 		switch rep.State {
 		case proto.LabPreparing:
 			if state == "starting" {
@@ -1547,6 +1573,9 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 				now := nowMS()
 				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?, paused_mb = 0,
   expires_at = CASE WHEN kind = 'sandbox' THEN CAST(? AS BIGINT) + timeout_seconds * 1000 ELSE expires_at END WHERE id = ?`, now, now, rep.ID)
+				if kind == "sandbox" {
+					noteTemplateMachine(tx, machineID, rep.ID) // it has the sandbox's template now (decision 0065)
+				}
 				switch rep.Woke { // a paused sandbox, resumed (decision 0061)
 				case "memory":
 					labSessionEvent(tx, rep.ID, "session", "info", "Resumed after "+labDuration(now-since)+": it carried on from its saved memory")

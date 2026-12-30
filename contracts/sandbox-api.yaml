@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.7.0
+  version: 0.8.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
     Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
@@ -133,6 +133,23 @@ info:
     platform may send every sandbox's internet through a gateway
     (SANDBOX_EGRESS); then its view shows outgoing_address unasked.
 
+    Templates from a Dockerfile (decision 0065): a person keeps templates of
+    their own by name (PUT /templates/{name}), each made from a Dockerfile
+    and up to 100 text files beside it, and starts sandboxes from one as
+    from a built-in template ("template": "my-app"). Each PUT makes a new
+    version. A machine trusted with sandboxes builds it once: podman build
+    (its RUN lines have the internet), then it boots the image, runs start
+    (a program left running) and waits for ready, and saves the booted VM,
+    which takes minutes. Sandboxes get the newest version that built, or the
+    one they name ("my-app:3"), and start from it in about a second, with
+    start's program already running; a version that fails leaves the one
+    before in use. The image needs bash; its ENV is kept, its CMD,
+    ENTRYPOINT, USER and WORKDIR are not. Each FROM is pinned by tag or
+    digest. At most 20 templates, 30 builds a day, one build at a time per
+    template; the 10 newest versions are kept, and the one in use. Builds
+    cost nothing. A machine that never built a version builds it on its
+    first sandbox there, so that first start may take minutes.
+
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
 servers:
@@ -145,12 +162,14 @@ tags:
   - name: files
   - name: terminal
   - name: secrets
+  - name: templates
 paths:
   /templates:
     get:
-      tags: [sandboxes]
+      tags: [templates]
       operationId: listTemplates
-      summary: The built-in templates
+      summary: The built-in templates, then yours
+      description: Yours (kind yours) come without their Dockerfile, files and build output; GET /templates/{name} has them.
       responses:
         "200":
           description: The templates.
@@ -162,8 +181,67 @@ paths:
                 properties:
                   templates:
                     type: array
-                    items: { $ref: "#/components/schemas/Template" }
+                    items:
+                      oneOf:
+                        - { $ref: "#/components/schemas/Template" }
+                        - { $ref: "#/components/schemas/YourTemplate" }
         "401": { $ref: "#/components/responses/Error" }
+  /templates/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: "Your template's name: lower-case letters, digits and -, starting with a letter. A built-in one's for GET only."
+        schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,39}$" }
+    get:
+      tags: [templates]
+      operationId: getTemplate
+      summary: A template
+      description: One of yours with what its newest version was made from, the end of its build's output and its versions; or a built-in one.
+      responses:
+        "200":
+          description: The template.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/YourTemplate" }
+                  - { $ref: "#/components/schemas/Template" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [templates]
+      operationId: buildTemplate
+      summary: Make a template from a Dockerfile, or a new version of one
+      description: |
+        Answers at once (202) with the new version building; poll GET
+        /templates/{name} until its latest state is ready or failed. Not to
+        be sent again on a lost answer: each PUT is a new version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TemplateRequest" }
+      responses:
+        "202":
+          description: Its new version is building.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/YourTemplate" }
+        "400": { description: "invalid_request: the name, a FROM not pinned or naming scratch last, a COPY with no files, a file's path, too much text (field: dockerfile, files, start, ready, memory_mb or cpus).", $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { description: "conflict: a version of it is building already, or you keep 20 templates.", $ref: "#/components/responses/Error" }
+        "429": { description: "rate_limited: you started 30 builds in the last day.", $ref: "#/components/responses/Error" }
+        "503": { description: "no_capacity: no machine of yours or trusted with sandboxes can build from a Dockerfile yet.", $ref: "#/components/responses/Error" }
+    delete:
+      tags: [templates]
+      operationId: deleteTemplate
+      summary: Delete a template of yours
+      description: All its versions, and a build that runs; sandboxes made from it keep running.
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /sandboxes:
     post:
       tags: [sandboxes]
@@ -172,8 +250,9 @@ paths:
       description: |
         Answers at once (201) with the sandbox in state starting; poll GET
         /sandboxes/{id} until it is running (or failed). From a ready
-        template that takes about a second. Give template, or image (with
-        packages and build) for a custom template, not both; neither is base.
+        template that takes about a second. Give template (a built-in one,
+        or one of yours), or image (with packages and build) for a custom
+        template, not both; neither is base.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -201,7 +280,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "409": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready (field template): no version of your template has built, or the one named hasn't. conflict: the Idempotency-Key was used with another body. not_supported: see the field.", $ref: "#/components/responses/Error" }
         "429":
           description: "rate_limited: the person has 20 sandboxes running or starting."
           content:
@@ -734,15 +813,71 @@ components:
         add_credits_url: { type: string, description: "no_credits: where a person adds credits" }
     Template:
       type: object
+      description: A built-in template.
       required: [name, description, image, memory_mb, cpus]
       properties:
         name: { type: string, enum: [base, python, node, browser] }
+        kind: { type: string, enum: [built-in], description: "In the list of all (GET /templates)." }
         description: { type: string }
         image: { type: string }
         packages: { type: array, items: { type: string } }
         memory_mb: { type: integer, description: "What a sandbox of it gets unless it asks for other." }
         min_memory_mb: { type: integer, description: "The least it may ask for, when more than 512." }
         cpus: { type: number }
+    TemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [dockerfile]
+      properties:
+        dockerfile: { type: string, maxLength: 65536, description: "Each FROM an image pinned by tag or digest (not latest), or an earlier stage; the last not scratch. No build arguments in a FROM." }
+        files:
+          type: object
+          maxProperties: 100
+          additionalProperties: { type: string }
+          description: "Text files beside the Dockerfile, for its COPY and ADD lines: a relative path (app/main.py) to its text. 1 MiB in all."
+        description: { type: string, maxLength: 200 }
+        memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], default: 512, description: "Its sandboxes' memory unless they ask for other." }
+        cpus: { type: integer, enum: [1, 2], default: 1 }
+        start: { type: string, maxLength: 4096, description: "A shell command started in the background in /work before the snapshot (its output in /var/log/meshly-start.log): its sandboxes start with it running." }
+        ready: { type: string, maxLength: 4096, description: "A shell command tried each second, up to 2 minutes, until it succeeds, before the snapshot; the build fails if it never does." }
+    TemplateVersion:
+      type: object
+      required: [version, state, created_at]
+      properties:
+        version: { type: integer, minimum: 1 }
+        state: { type: string, enum: [building, ready, failed] }
+        error: { type: string, description: "Why it failed." }
+        progress:
+          type: object
+          description: "While it builds: its step (queued, image, boot, setup, snapshot), as a starting sandbox's."
+          properties:
+            step: { type: string }
+            percent: { type: integer }
+            detail: { type: string }
+        created_at: { type: string, format: date-time }
+        built_at: { type: string, format: date-time }
+    YourTemplate:
+      type: object
+      description: A template of yours, made from a Dockerfile (decision 0065).
+      required: [name, kind, description, image, memory_mb, cpus, state, version, latest, created_at, updated_at]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [yours] }
+        description: { type: string }
+        image: { type: string, description: "Its Dockerfile's last stage's base image." }
+        memory_mb: { type: integer }
+        cpus: { type: number }
+        state: { type: string, enum: [building, ready, failed], description: "ready when a version is (version); else its newest version's state." }
+        version: { type: integer, description: "The version sandboxes get: the newest that built. 0: none yet." }
+        latest: { $ref: "#/components/schemas/TemplateVersion" }
+        dockerfile: { type: string, description: "GET /templates/{name} only, as are files, start, ready, log and versions: what its newest version was made from." }
+        files: { type: object, additionalProperties: { type: string } }
+        start: { type: string }
+        ready: { type: string }
+        log: { type: string, description: "The end of its newest build's output (16 KiB)." }
+        versions: { type: array, items: { $ref: "#/components/schemas/TemplateVersion" }, description: "Newest first." }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Internet:
       type: object
       additionalProperties: false
@@ -757,7 +892,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        template: { type: string, enum: [base, python, node, browser], description: "Default base." }
+        template: { type: string, maxLength: 64, description: "A built-in template (base, python, node, browser), or one of yours: my-app (its newest version that built) or my-app:3. Default base." }
         image: { type: string, description: "A custom template's image, pinned by tag or digest (not latest).", maxLength: 512 }
         packages: { type: array, maxItems: 100, items: { type: string }, description: "A custom template's system packages, installed with internet when it is made." }
         build: { type: string, maxLength: 65536, description: "A custom template's shell script, run once with internet when it is made." }
@@ -786,7 +921,7 @@ components:
       required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
       properties:
         id: { type: string }
-        template: { type: string, description: "A built-in template's name, or custom." }
+        template: { type: string, description: "A built-in template's name, one of yours as name:version, or custom." }
         image: { type: string }
         state: { type: string, enum: [starting, running, pausing, paused, ended, failed], description: "pausing: its machine saves it; paused: saved and switched off (decision 0061)." }
         progress:

@@ -151,14 +151,16 @@ func asUser(cmd *exec.Cmd, name string) error {
 	if syscall.Access(cmd.Dir, 1) != nil { // no home, or not ours to enter (tests as a plain user)
 		cmd.Dir = "/"
 	}
-	cmd.Env = []string{
+	cmd.Env = mergeEnv([]string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=" + u.HomeDir,
 		"USER=" + name,
 		"LOGNAME=" + name,
 		"LANG=C.UTF-8",
-	}
-	cmd.Env = append(cmd.Env, sandboxEnv()...) // a sandbox's keys' placeholders (sandbox_env.go)
+	},
+		imageEnv(),   // its image's ENV (sandbox_env.go, decision 0065)
+		sandboxEnv(), // a sandbox's keys' placeholders (sandbox_env.go)
+	)
 	return nil
 }
 

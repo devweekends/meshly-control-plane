@@ -692,6 +692,21 @@ ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS egress_token TEXT NOT NULL DEF
 ALTER TABLE gateways ADD COLUMN IF NOT EXISTS proxy_port INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE gateways ADD COLUMN IF NOT EXISTS proxy_pin TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_egress BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandbox templates from a Dockerfile (sandboxtemplates.go, decision 0065):
+-- each version of a person's template, what it was made from, and its build
+-- (a lab_sessions row of kind 'build'); built_at > 0 once built; machines,
+-- those that have it (comma-separated, newest first). lab_sessions.template_id:
+-- the version a sandbox or a build is of ('': none). sandbox_dockerfile: the
+-- machine makes templates from a Dockerfile.
+CREATE TABLE IF NOT EXISTS sandbox_templates(
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, org_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, version INTEGER NOT NULL,
+  description TEXT NOT NULL DEFAULT '', dockerfile TEXT NOT NULL, files TEXT NOT NULL DEFAULT '{}', image TEXT NOT NULL,
+  mem_mb INTEGER NOT NULL, cpu_milli INTEGER NOT NULL, start_cmd TEXT NOT NULL DEFAULT '', ready_cmd TEXT NOT NULL DEFAULT '',
+  build_id TEXT NOT NULL DEFAULT '', log TEXT NOT NULL DEFAULT '', machines TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, built_at BIGINT NOT NULL DEFAULT 0, UNIQUE (owner_id, name, version));
+CREATE INDEX IF NOT EXISTS sandbox_templates_build ON sandbox_templates(build_id);
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS template_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_dockerfile BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

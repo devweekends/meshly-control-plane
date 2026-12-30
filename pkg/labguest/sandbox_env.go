@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,13 +110,55 @@ func writeSandboxEnv(env map[string]string, ca string) error {
 // sandboxEnv is the variables writeSandboxEnv wrote down, as KEY=value;
 // none outside a sandbox with keys.
 func sandboxEnv() []string {
-	b, err := os.ReadFile(filepath.Join(envRoot, envFile))
+	return readEnvFile(envFile, nil)
+}
+
+// imageEnvFile is the variables the machine's image set (its Dockerfile's
+// ENV, decision 0065), written into its disk by the host's agent when it
+// made the template: runs get them as a container of the image would, before
+// a sandbox's own (sandboxEnv) and a run's.
+const imageEnvFile = "etc/meshly/image.env"
+
+// imageEnv is the image's variables, but those that name the user a run is
+// for: asUser sets them.
+func imageEnv() []string {
+	return readEnvFile(imageEnvFile, []string{"HOME", "USER", "LOGNAME"})
+}
+
+// mergeEnv is base with each of more's variables set in turn: one of each
+// name, where it first was, with the last value given (so a run's own,
+// setEnv, replaces the one that counts).
+func mergeEnv(base []string, more ...[]string) []string {
+	out := slices.Clone(base)
+	at := map[string]int{}
+	for i, kv := range out {
+		k, _, _ := strings.Cut(kv, "=")
+		at[k] = i
+	}
+	for _, list := range more {
+		for _, kv := range list {
+			k, _, _ := strings.Cut(kv, "=")
+			if i, ok := at[k]; ok {
+				out[i] = kv
+				continue
+			}
+			at[k] = len(out)
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// readEnvFile is a file's KEY=value lines, those whose name is a variable's
+// and not in skip.
+func readEnvFile(name string, skip []string) []string {
+	b, err := os.ReadFile(filepath.Join(envRoot, name))
 	if err != nil {
 		return nil
 	}
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
-		if k, _, ok := strings.Cut(line, "="); ok && envName(k) {
+		if k, _, ok := strings.Cut(line, "="); ok && envName(k) && !slices.Contains(skip, k) {
 			out = append(out, line)
 		}
 	}

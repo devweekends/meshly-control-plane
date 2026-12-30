@@ -394,6 +394,9 @@ func (s *Server) Handler() http.Handler {
 	// The Sandbox API (sandboxes.go, contracts/sandbox-api.yaml, decision
 	// 0046): agent sandboxes, with a sandbox key a person makes on the dashboard.
 	mux.HandleFunc("GET /sandbox/v1/templates", s.handleSandboxTemplates)
+	mux.HandleFunc("GET /sandbox/v1/templates/{name}", s.handleSandboxTemplateGet) // sandboxtemplates.go, decision 0065
+	mux.HandleFunc("PUT /sandbox/v1/templates/{name}", s.handleSandboxTemplatePut) // a new version, built
+	mux.HandleFunc("DELETE /sandbox/v1/templates/{name}", s.handleSandboxTemplateDelete)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes", s.handleSandboxCreate)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes", s.handleSandboxList)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}", s.handleSandboxGet)

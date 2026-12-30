@@ -89,6 +89,7 @@ var (
 // asks for others, and never less memory than its least.
 type sandboxTemplate struct {
 	Name        string   `json:"name"`
+	Kind        string   `json:"kind,omitempty"` // built-in (in the list of all, GET /templates)
 	Description string   `json:"description"`
 	Image       string   `json:"image"`
 	Packages    []string `json:"packages,omitempty"`
@@ -97,6 +98,11 @@ type sandboxTemplate struct {
 	CPUs        float64  `json:"cpus"`
 	Build       string   `json:"-"`
 	Setup       string   `json:"-"`
+	// One of a person's, from a Dockerfile (sandboxtemplates.go, decision
+	// 0065): its version's id, Dockerfile and files, and the machines that
+	// built it.
+	id, dockerfile, machines string
+	files                    map[string]string
 }
 
 // sandboxSetup runs in every template before its snapshot is taken.
@@ -331,7 +337,7 @@ func (s *Server) handleRevokeSandboxKey(w http.ResponseWriter, r *http.Request, 
 
 type sandboxView struct {
 	ID             string            `json:"id"`
-	Template       string            `json:"template"` // a built-in template's name, or custom
+	Template       string            `json:"template"` // a built-in template's name, one of the person's as name:version (decision 0065), or custom
 	Image          string            `json:"image"`
 	State          string            `json:"state"` // starting, running, pausing, paused, ended or failed
 	Progress       *labProgress      `json:"progress,omitempty"`
@@ -523,11 +529,14 @@ type sandboxPlan struct {
 	allow     []string
 	secrets   []string // its API keys' names (decision 0063)
 	fixed     bool     // a fixed outgoing address (decision 0064)
+	// One of the person's templates (decision 0065): its version's id, and
+	// the machines that have it (comma-separated), tried first.
+	templateID, prefer string
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
 // the field that is wrong.
-func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
+func (req *sandboxCreateReq) validate(own *sandboxTemplate) (p sandboxPlan, field, msg string) {
 	var t sandboxTemplate
 	if req.Image == "" {
 		if len(req.Packages) > 0 || req.Build != "" {
@@ -538,7 +547,9 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 			name = "base"
 		}
 		var ok bool
-		if t, ok = sandboxTemplateNamed(name); !ok {
+		if own != nil {
+			t = *own // one of the person's (ownTemplate)
+		} else if t, ok = sandboxTemplateNamed(name); !ok {
 			names := []string{}
 			for _, t := range sandboxTemplates {
 				names = append(names, t.Name)
@@ -609,6 +620,7 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 	}
 	if req.Image == "" {
 		p.machine, p.template, p.secs = sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, mem, cpus), t.Name, secs
+		p.machine.Dockerfile, p.machine.Files, p.templateID, p.prefer = t.dockerfile, t.files, t.id, t.machines
 		return p, "", ""
 	}
 	last := req.Image[strings.LastIndex(req.Image, "/")+1:]
@@ -680,7 +692,18 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plan, field, msg := req.validate()
+	// One of the person's templates (decision 0065), by name or name:version.
+	var own *sandboxTemplate
+	if _, builtIn := sandboxTemplateNamed(req.Template); req.Image == "" && req.Template != "" && !builtIn && req.Template != "custom" {
+		t, f := s.ownTemplate(c.user, req.Template)
+		if f != nil {
+			labFailField(w, f.status, f.code, f.msg, "template")
+			return
+		}
+		tt := t.asTemplate()
+		own = &tt
+	}
+	plan, field, msg := req.validate(own)
 	if field != "" {
 		labFailField(w, 400, "invalid_request", msg, field)
 		return
@@ -716,12 +739,16 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	internet = internet || egress
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys, egress: egress})
+	dockerfile := machine.Dockerfile != ""
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys, egress: egress,
+		dockerfile: dockerfile, prefer: plan.prefer})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
 		case s.sandboxMachines(c.org, false, false) == 0:
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
+		case dockerfile && s.dockerfileMachines(c.org) == 0:
+			msg = "no machine can make templates from a Dockerfile yet (it runs sandboxes, and its agent is up to date): start this sandbox from a built-in template"
 		case keys && s.secretMachines(c.org) == 0:
 			msg = "no machine can add sandboxes' API keys yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without secrets"
 		case egress && s.egressMachines(c.org) == 0 && plan.fixed:
@@ -763,11 +790,17 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	if machineOrg == "" && !s.sandboxHold(w, tx, c.user, "", machine.MemMB, int(machine.CPUs*1000), secs, now) {
 		return
 	}
+	// A machine that lacks a person's template builds it on the sandbox's
+	// first start there: that may take as long as the template's build.
+	allowance := sandboxStartAllowance
+	if dockerfile {
+		allowance = max(allowance, sandboxTemplateBuildMax)
+	}
 	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
-  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?)`,
+  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, template_id, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?,?)`,
 		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
-		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
+		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), plan.templateID, now, now+allowance.Milliseconds(), now); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
@@ -1067,10 +1100,27 @@ func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.sandboxViewOf(b))
 }
 
+// handleSandboxTemplates: GET /sandbox/v1/templates: the built-in ones, then
+// the person's own (decision 0065).
 func (s *Server) handleSandboxTemplates(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.sandboxAuth(w, r); ok {
-		writeJSON(w, 200, map[string]any{"templates": sandboxTemplates})
+	c, ok := s.sandboxAuth(w, r)
+	if !ok {
+		return
 	}
+	all := []any{}
+	for _, t := range sandboxTemplates {
+		t.Kind = "built-in"
+		all = append(all, t)
+	}
+	yours, err := s.sandboxTemplates(c.user)
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	for _, t := range yours {
+		all = append(all, t)
+	}
+	writeJSON(w, 200, map[string]any{"templates": all})
 }
 
 // sandboxStream opens a stream to a running sandbox's guest agent.
@@ -1572,6 +1622,8 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"outgoing_address":        address,
 		"egress_machines":         s.egressMachines(u.OrgID),
 		"egress_always":           s.sandboxForcedEgress(u.OrgID),
+		"dockerfile_machines":     s.dockerfileMachines(u.OrgID), // decision 0065
+		"max_templates":           sandboxMaxTemplates,
 	})
 }
 

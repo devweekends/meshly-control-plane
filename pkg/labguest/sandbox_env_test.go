@@ -146,6 +146,44 @@ func TestRunsGetTheSandboxEnv(t *testing.T) {
 	}
 }
 
+// The image's ENV (decision 0065): runs get it, the defaults give way to it,
+// a sandbox's own variables win over it, and it never names the user.
+func TestRunsGetTheImageEnv(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("runs are Linux's")
+	}
+	root := inRoot(t)
+	os.MkdirAll(filepath.Join(root, "etc/meshly"), 0o755)
+	os.WriteFile(filepath.Join(root, imageEnvFile), []byte("PATH=/opt/venv/bin:/usr/bin:/bin\nAPP_MODE=image\nHOME=/nowhere\nnot a line\n1BAD=x\n"), 0o644)
+	if err := writeSandboxEnv(map[string]string{"APP_MODE": "sandbox"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("env")
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	if err := asUser(cmd, me.Username); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cmd.Env, "PATH=/opt/venv/bin:/usr/bin:/bin") || !slices.Contains(cmd.Env, "APP_MODE=sandbox") ||
+		slices.Contains(cmd.Env, "HOME=/nowhere") || slices.ContainsFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "1BAD=") }) {
+		t.Errorf("a run's variables: %q", cmd.Env)
+	}
+	// One of each name, so a run's own PATH replaces the one that counts.
+	if got := setEnv(cmd.Env, "PATH", "/mine"); !slices.Contains(got, "PATH=/mine") || slices.Contains(got, "PATH=/opt/venv/bin:/usr/bin:/bin") {
+		t.Errorf("a run's own PATH: %q", got)
+	}
+}
+
+func TestMergeEnvKeepsOneOfEach(t *testing.T) {
+	got := mergeEnv([]string{"PATH=/bin", "LANG=C"}, []string{"PATH=/opt/bin", "A=1"}, []string{"A=2"})
+	if want := []string{"PATH=/opt/bin", "LANG=C", "A=2"}; !slices.Equal(got, want) {
+		t.Errorf("merged: %q, want %q", got, want)
+	}
+}
+
 func TestPongSaysItTakesKeys(t *testing.T) {
 	if p := pong(); p.Env != SandboxEnv || !HasSandboxEnv([]byte("x"+SandboxEnv+"y")) {
 		t.Errorf("pong %+v", p)

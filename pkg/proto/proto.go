@@ -213,6 +213,10 @@ type HostReport struct {
 	// its filter asks the gateway in LabSpec.Egress to make each connection,
 	// so websites see the gateway's fixed address, never the machine's.
 	SandboxEgress bool `json:"sandbox_egress,omitempty"`
+	// SandboxDockerfile: this machine runs sandboxes and makes templates from
+	// a Dockerfile (LabMachineSpec.Dockerfile), and makes a template alone
+	// when asked (LabSpec.TemplateOnly): decision 0065.
+	SandboxDockerfile bool `json:"sandbox_dockerfile,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -928,6 +932,10 @@ type LabSpec struct {
 	// each goes through the gateway, and none at all while the gateway can't
 	// be reached (or Gateway is empty: it has no way out yet).
 	Egress *LabEgress `json:"egress,omitempty"`
+	// TemplateOnly: a template's build (decision 0065). Its machine makes the
+	// template of its one machine, as a session's first start would, says
+	// ready (with the build's output in LabReport.Log) and starts nothing.
+	TemplateOnly bool `json:"template_only,omitempty"`
 }
 
 // LabEgress is how a sandbox's filter reaches the internet through a gateway
@@ -985,6 +993,12 @@ type LabMachineSpec struct {
 	MemMB    int      `json:"mem_mb"`
 	CPUs     float64  `json:"cpus"`
 	VM       bool     `json:"vm,omitempty"`
+	// Dockerfile: its disk is built from this Dockerfile (decision 0065), with
+	// Files (path: content) beside it as the build's context, in place of
+	// Image, Packages and Build. Image then names its last stage's base, for
+	// the CPU types it can run on.
+	Dockerfile string            `json:"dockerfile,omitempty"`
+	Files      map[string]string `json:"files,omitempty"`
 	// NIC: the machine has a network card, from its template's first boot
 	// on, so a snapshot restored from it can be given the internet (agent
 	// sandboxes, decision 0049). Unconnected, it reaches nothing.
@@ -1011,4 +1025,10 @@ type LabReport struct {
 	// from its saved memory, "disk" when that could not be used and it booted
 	// from its disk (its files are there; the programs it ran are not).
 	Woke string `json:"woke,omitempty"`
+	// Log: a template's build (LabSpec.TemplateOnly): the end of what its
+	// Dockerfile's build wrote (at most LabBuildLogMax bytes), ready or failed.
+	Log string `json:"log,omitempty"`
 }
+
+// LabBuildLogMax is how much of a template build's output its report keeps.
+const LabBuildLogMax = 16 << 10

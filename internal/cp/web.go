@@ -220,6 +220,10 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/sandbox-secrets", s.signedIn(s.handleListMySandboxSecrets))
 	api("PUT /api/v1/sandbox-secrets/{name}", s.signedIn(s.handlePutMySandboxSecret))
 	api("DELETE /api/v1/sandbox-secrets/{name}", s.signedIn(s.handleDeleteMySandboxSecret))
+	api("GET /api/v1/sandbox-templates", s.signedIn(s.handleListMySandboxTemplates)) // sandboxtemplates.go
+	api("GET /api/v1/sandbox-templates/{name}", s.signedIn(s.handleGetMySandboxTemplate))
+	api("PUT /api/v1/sandbox-templates/{name}", s.signedIn(s.handlePutMySandboxTemplate))
+	api("DELETE /api/v1/sandbox-templates/{name}", s.signedIn(s.handleDeleteMySandboxTemplate))
 	api("GET /api/v1/ssh-keys", s.signedIn(s.handleListSSHKeys))
 	api("POST /api/v1/ssh-keys", s.signedIn(s.handleAddSSHKey))
 	api("DELETE /api/v1/ssh-keys/{id}", s.signedIn(s.handleDeleteSSHKey))

@@ -116,6 +116,7 @@ Date · Status: Fixed | Open
 | [0062](decisions/0062-sandbox-preview-links.md) | Preview links: a sandbox's port gets a link anyone can open | Accepted |
 | [0063](decisions/0063-sandbox-api-keys.md) | API keys for sandboxes: the machine adds them on the way out, the sandbox holds a placeholder | Accepted |
 | [0064](decisions/0064-sandbox-fixed-outgoing-address.md) | A fixed outgoing address for sandboxes: the machine's filter asks the owner's gateway to make each connection | Accepted |
+| [0065](decisions/0065-sandbox-templates-from-a-dockerfile.md) | Sandbox templates from a Dockerfile: versions a machine builds once, with a program left running, started in a second | Accepted |
 
 ## Incidents
 
