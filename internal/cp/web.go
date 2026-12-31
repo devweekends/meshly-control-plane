@@ -199,6 +199,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSTakeIP))
 	api("DELETE /api/v1/vps/{name}/public-ip", s.signedIn(s.handleVPSReleaseIP))
 	api("POST /api/v1/vps/{name}/public-ip/move", s.signedIn(s.handleVPSMoveIP)) // decision 0045 (vpsfirewall.go)
+	api("POST /api/v1/vps/{name}/forwards", s.signedIn(s.handleVPSOpenPort))     // decision 0071 (vpsforwards.go)
+	api("DELETE /api/v1/vps/{name}/forwards/{proto}/{port}", s.signedIn(s.handleVPSClosePort))
 	api("PUT /api/v1/vps/{name}/firewall", s.signedIn(s.handleVPSFirewall))
 	api("PUT /api/v1/vps/{name}/protection", s.signedIn(s.handleVPSProtection))
 	api("DELETE /api/v1/vps/{name}", s.signedIn(s.handleDeleteVPS))

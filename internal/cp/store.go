@@ -447,6 +447,16 @@ CREATE TABLE IF NOT EXISTS vps_address_history(
   ip TEXT NOT NULL, kind TEXT NOT NULL, vps_id TEXT NOT NULL, vps_name TEXT NOT NULL, owner_id TEXT NOT NULL,
   start_at BIGINT NOT NULL, end_at BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS vps_address_history_ip ON vps_address_history(ip, start_at);
+-- Ports of a gateway's own shared address that lead to a VPS's port
+-- (decision 0071): one address for many VPSs instead of one each. A row
+-- stays once closed (vps_id ''), so a port is given again only after
+-- closed_at plus forwardCoolDown: whoever used it before is forgotten by then.
+CREATE TABLE IF NOT EXISTS vps_forwards(
+  gateway_id TEXT NOT NULL, proto TEXT NOT NULL, port INTEGER NOT NULL,
+  vps_id TEXT NOT NULL DEFAULT '', to_port INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+  opened_by TEXT NOT NULL DEFAULT '', opened_at BIGINT NOT NULL DEFAULT 0, closed_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (gateway_id, proto, port));
+CREATE INDEX IF NOT EXISTS vps_forwards_vps ON vps_forwards(vps_id);
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,

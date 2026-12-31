@@ -76,6 +76,9 @@ func ValidPeers(peers []proto.GatewayPeer, valid func(string) bool) (ok []proto.
 //     address's answers come from it), from the internet or another VPS:
 //     everything, or, when it has a firewall (decision 0045), only what its
 //     rules let in. Its owner's other VPSs reach it whatever its rules say;
+//   - what comes to a forwarded port of the gateway's own address
+//     (decision 0071) goes to its VPS's port, through that VPS's firewall
+//     like its public address; its answers leave from the gateway's address;
 //   - VPSs can't reach the gateway itself (but ping it), and nothing on it
 //     answers at the public addresses it holds for VPSs.
 //
@@ -86,18 +89,22 @@ func Rules(iface, wan string, st proto.GatewayState) string {
 	nets := map[string]bool{}
 	in, out := map[string]string{}, map[string]string{}
 	walls := map[string]*proto.Firewall{}
+	fwd := forwardsOf(st)
 	for _, p := range st.Peers {
 		nets[p.Network] = true
-		if p.Egress || p.PublicIP != "" {
+		forwarded := fwd.to[p.Address]
+		if p.Egress || p.PublicIP != "" || forwarded {
 			egress = append(egress, p.Address)
 		}
-		if p.PublicIP != "" {
+		if p.PublicIP != "" || forwarded {
 			if p.Firewall != nil {
 				walls[p.Address] = p.Firewall
 				inbound = append(inbound, p.Address+" : jump "+wallChain(p.Address))
 			} else {
 				inbound = append(inbound, p.Address+" : accept")
 			}
+		}
+		if p.PublicIP != "" {
 			in[p.PublicIP], out[p.Address] = p.Address, p.PublicIP
 			// Its address as the internet knows it too (a translated one):
 			// another VPS sending there reaches it here.
@@ -133,8 +140,17 @@ func Rules(iface, wan string, st proto.GatewayState) string {
 	w("\tset held {\n\t\ttype ipv4_addr%s\n\t}", elements(held))
 	w("\tmap pub_in {\n\t\ttype ipv4_addr : ipv4_addr%s\n\t}", elements(pairs(in)))
 	w("\tmap pub_out {\n\t\ttype ipv4_addr : ipv4_addr%s\n\t}", elements(pairs(out)))
+	for _, pr := range []string{"tcp", "udp"} {
+		w("\tset door_%s_ports {\n\t\ttype inet_service%s\n\t}", pr, elements(fwd.ports[pr]))
+		w("\tmap door_%s {\n\t\ttype inet_service : ipv4_addr . inet_service%s\n\t}", pr, elements(fwd.maps[pr]))
+	}
 	w("\tchain pre {\n\t\ttype nat hook prerouting priority dstnat; policy accept;")
 	w("\t\tip daddr @held dnat ip to ip daddr map @pub_in")
+	// A forwarded port of the gateway's own address (never one it holds
+	// for a VPS) goes to its VPS.
+	for _, pr := range []string{"tcp", "udp"} {
+		w("\t\tiifname %q fib daddr type local ip daddr != @held %s dport @door_%s_ports dnat ip to %s dport map @door_%s", wan, pr, pr, pr, pr)
+	}
 	w("\t}")
 	w("\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;")
 	w("\t\toifname %q snat ip to ip saddr map @pub_out", wan)
@@ -177,6 +193,37 @@ func Rules(iface, wan string, st proto.GatewayState) string {
 	w("\t}")
 	w("}")
 	return b.String()
+}
+
+// forwards are the forwarded ports a gateway writes: those of its peers only,
+// each port once (the first wins), checked.
+type forwards struct {
+	to    map[string]bool     // private addresses with a forward
+	ports map[string][]string // by protocol: the gateway's ports
+	maps  map[string][]string // by protocol: "port : address . port"
+}
+
+func forwardsOf(st proto.GatewayState) forwards {
+	f := forwards{to: map[string]bool{}, ports: map[string][]string{}, maps: map[string][]string{}}
+	peers := map[string]bool{}
+	for _, p := range st.Peers {
+		peers[p.Address] = true
+	}
+	seen := map[string]bool{}
+	for _, x := range st.Forwards {
+		key := x.Proto + "/" + strconv.Itoa(x.Port)
+		if !x.Valid() || !peers[x.Address] || seen[key] {
+			continue
+		}
+		seen[key], f.to[x.Address] = true, true
+		f.ports[x.Proto] = append(f.ports[x.Proto], strconv.Itoa(x.Port))
+		f.maps[x.Proto] = append(f.maps[x.Proto], strconv.Itoa(x.Port)+" : "+x.Address+" . "+strconv.Itoa(x.ToPort))
+	}
+	for _, pr := range []string{"tcp", "udp"} {
+		sort.Strings(f.ports[pr])
+		sort.Strings(f.maps[pr])
+	}
+	return f
 }
 
 // wallChain is the chain of the firewall of the VPS at private address a.

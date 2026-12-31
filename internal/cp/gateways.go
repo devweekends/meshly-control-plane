@@ -349,6 +349,15 @@ func (s *Server) gatewayState(id string) (proto.GatewayState, error) {
 	if err := s.db.QueryRow(`SELECT version FROM gateways WHERE id = ?`, id).Scan(&st.Version); err != nil {
 		return st, err
 	}
+	fw, err := s.gatewayForwards(id) // decision 0071
+	if err != nil {
+		return st, err
+	}
+	st.Forwards = fw
+	forwarded := map[string]bool{}
+	for _, f := range st.Forwards {
+		forwarded[f.VPS] = true
+	}
 	rows, err := s.db.Query(`SELECT v.id, v.wg_key, v.net_ip, n.idx, v.net_mode, COALESCE(v.org_id, ''), COALESCE(i.ip, ''), COALESCE(i.local_ip, ''),
   v.firewall_on, v.firewall
 FROM vps v JOIN vps_networks n ON n.owner = v.net_owner LEFT JOIN gateway_ips i ON i.vps_id = v.id AND i.gateway_id = n.gateway_id
@@ -374,6 +383,8 @@ ORDER BY v.net_ip`, id)
 		p.Network, p.Egress = netPrefix(idx).String(), mode == netEgress
 		if ip != "" {
 			p.PublicIP = orElse(local, ip)
+		}
+		if ip != "" || forwarded[p.VPS] {
 			p.Firewall = gatewayFirewall(wallOn, wall) // decision 0045
 		}
 		st.Peers = append(st.Peers, p)
@@ -445,6 +456,8 @@ ORDER BY idx FOR UPDATE`)
 		}
 		tx.Exec(`UPDATE vps_networks SET gateway_id = ? WHERE owner = ?`, gw, o)
 		tx.Exec(`UPDATE gateways SET version = version + 1 WHERE id = ?`, gw)
+		// Ports of the old gateway's address don't come along (decision 0071).
+		closeForwards(tx, `vps_id IN (SELECT id FROM vps WHERE net_owner = ?) AND gateway_id <> ?`, nowMS(), o, gw)
 		gateways = append(gateways, gw)
 		mr, err := tx.Query(`SELECT DISTINCT machine_id FROM vps WHERE net_owner = ? AND machine_id <> '' AND state NOT IN ('deleted','lost','waiting')`, o)
 		if err == nil {
@@ -728,6 +741,8 @@ func (s *Server) handleRemoveGateway(w http.ResponseWriter, r *http.Request, u a
 		}
 	}
 	machines = append(machines, machinesOnGateway(tx, id)...)
+	closeForwards(tx, `gateway_id = ?`, now, id) // its address goes with it (decision 0071)
+	tx.Exec(`DELETE FROM vps_forwards WHERE gateway_id = ?`, id)
 	tx.Exec(`DELETE FROM gateway_ips WHERE gateway_id = ?`, id)
 	tx.Exec(`DELETE FROM gateways WHERE id = ?`, id)
 	for _, m := range machines {

@@ -49,7 +49,7 @@ func newTestServerWith(t *testing.T, edit func(*Config)) (*Server, string) {
 	cfg := Config{DatabaseURL: testDatabaseURL(t), MetricsPath: t.TempDir() + "/metrics.db", PikoSecret: "test",
 		AdminToken: "admin", Hold: time.Millisecond, OfflineAfter: time.Minute, LostAfter: time.Hour,
 		FastDownAfter: 15 * time.Second, TokenTTL: time.Hour, AppURL: "http://{name}.apps.test/", PublicURL: "https://cc.test",
-		SecretsKey: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}
+		SecretsKey: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", VPSPublicIPs: 2}
 	if edit != nil {
 		edit(&cfg)
 	}
