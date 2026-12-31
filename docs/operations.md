@@ -770,9 +770,12 @@ Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encr
    bash scripts/ops/restore.sh keygen ~/meshly-backup-key
    ```
 
-2. **A bucket,** private, outside the main server's AWS account if you can (another account, or Cloudflare R2), with:
-   - a login that can only upload: on AWS, an IAM user allowed `s3:PutObject` on `arn:aws:s3:::BUCKET/live/*` and nothing else;
-   - versioning, where the provider has it, and a lifecycle rule that deletes files, and old versions, after 30 days.
+2. **A bucket,** private and used for nothing else, outside the main server's AWS account. **Cloudflare R2** is free up to 10 GB for the whole Cloudflare account, and bills what is over rather than stopping. Set, on the bucket:
+   - **a lock rule** of 14 days on the prefix `live/`: until then nobody holding the server's login can delete or overwrite a backup. R2 has no login that can only upload, so without this rule someone who takes the server can delete them all;
+   - **a lifecycle rule** that deletes objects under `live/` after 15 days;
+   - a token with **Object Read & Write** on this bucket only.
+
+   On AWS S3 instead: an IAM user allowed only `s3:PutObject` on `arn:aws:s3:::BUCKET/live/*`, versioning, and the same lifecycle rule for files and old versions.
 3. **On the main server,** with `meshly-backup.sh`, `backup-setup.sh` and `backup-cert.pem` in one folder:
 
    ```bash
@@ -781,6 +784,8 @@ Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encr
 
    It asks for the bucket and the login, makes a first backup, and turns the timer on only if that worked. The monitor's address is optional: a service that alerts when it isn't asked for 7 hours, such as healthchecks.io.
 4. **Test that first backup** (below). Until one has restored, there are no backups.
+
+**It stays under 9 GB** (`BACKUP_MAX_MB=9000` in `/etc/meshly/backup.env`; 0 = no limit). At 6 hours apart that is room for about 140 MB a backup. Bigger ones are uploaded less often, and the log says so. Once they are more than 13 hours apart, `status` fails: then raise the limit and pay for the rest, or accept fewer.
 
 `sudo meshly-backup status` says when the last one worked, and fails if that is over 13 hours ago. `journalctl -u meshly-backup` has each run.
 

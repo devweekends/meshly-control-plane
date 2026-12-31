@@ -24,11 +24,11 @@ if [ ! -s $ENV ]; then
   read -rp "Bucket and prefix (s3://bucket/prefix): " s3
   read -rp "Endpoint (empty for AWS): " endpoint
   read -rp "Region: " region
-  read -rp "Access key that can only upload: " access
+  read -rp "Access key: " access
   read -rsp "Secret key: " secret
   echo
   read -rp "Monitor address to ask after each backup (empty for none): " ping
-  (umask 077 && printf 'BACKUP_S3=%s\nBACKUP_ENDPOINT=%s\nBACKUP_REGION=%s\nBACKUP_ACCESS_KEY=%s\nBACKUP_SECRET_KEY=%s\nBACKUP_DB=cc\nBACKUP_PING_URL=%s\n' \
+  (umask 077 && printf 'BACKUP_S3=%s\nBACKUP_ENDPOINT=%s\nBACKUP_REGION=%s\nBACKUP_ACCESS_KEY=%s\nBACKUP_SECRET_KEY=%s\nBACKUP_DB=cc\nBACKUP_MAX_MB=9000\nBACKUP_PING_URL=%s\n' \
     "$s3" "$endpoint" "$region" "$access" "$secret" "$ping" >$ENV)
 fi
 chmod 600 $ENV
