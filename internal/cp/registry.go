@@ -194,6 +194,9 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 			h.Sandboxes && h.SandboxInternet && h.SandboxSecrets, h.Sandboxes && h.SandboxInternet && h.SandboxEgress, h.Sandboxes && h.SandboxDockerfile,
 			h.Sandboxes && h.SandboxVolumes, h.Sandboxes && h.SandboxVolumes && h.SandboxCopies, cleanVersion(h.AgentVersion), machineID)
 	}
+	if err == nil { // how far it is with the labs' downloads (labprefetch.go)
+		err = recordLabsPrefetch(tx, machineID, req.LabsPrefetch)
+	}
 	if err == nil && h.Device != nil {
 		_, err = tx.Exec(`UPDATE machines SET dev_busy_pct = ?, dev_mem_total = ?, dev_mem_avail = ? WHERE id = ?`,
 			h.Device.CPUBusyPct, h.Device.MemTotalMB, h.Device.MemAvailMB, machineID)

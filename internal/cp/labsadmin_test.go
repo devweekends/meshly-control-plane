@@ -234,6 +234,8 @@ func TestLabChecks(t *testing.T) {
 		{"none online", "machines", "bad", func(in *labCheckInput) { in.counts.Online, in.counts.Connected = 0, 0 }},
 		{"one broken", "machines", "warn", func(in *labCheckInput) { in.broken = 1 }},
 		{"no room", "machines", "warn", func(in *labCheckInput) { in.counts.MemFreeMB = 100 }},
+		{"all still downloading the labs", "machines", "warn", func(in *labCheckInput) { in.counts.Downloading = 2 }},
+		{"one still downloading the labs", "machines", "ok", func(in *labCheckInput) { in.counts.Downloading = 1 }},
 		{"one tunnel down", "connections", "warn", func(in *labCheckInput) { in.counts.Connected = 1 }},
 		{"all tunnels down", "connections", "bad", func(in *labCheckInput) { in.counts.Connected = 0 }},
 		{"nothing online", "connections", "idle", func(in *labCheckInput) { in.counts.Online, in.counts.Connected = 0, 0 }},
