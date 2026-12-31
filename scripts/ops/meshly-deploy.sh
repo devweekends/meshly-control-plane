@@ -31,8 +31,8 @@ KEEP=5                        # database dumps kept
 ARTIFACT=meshly-release       # the CI job's artifact name (.github/workflows/ci.yml)
 
 DEPLOY_TOKEN=""
-DEPLOY_REPO=Taimoo-r/meshly-atrium-mvp
-DEPLOY_BRANCH=dev
+DEPLOY_REPO=devweekends/meshly-control-plane
+DEPLOY_BRANCH=main
 DEPLOY_WORKFLOW=ci.yml
 DEPLOY_DB=cc                  # empty = no database dump before a deploy
 DEPLOY_API=https://api.github.com
@@ -110,8 +110,9 @@ PY
 
 # unbundle ZIP DIR SHA: take the bundle's files out of GitHub's zip, and check
 # them against the commit and their checksums. A bundle holds the control
-# plane, COMMIT, SHA256SUMS, and what providers download: Meshly.zip, the
-# agent, the lab tools (labs-linux-*.tar.gz), and the CLI for each system,
+# plane, COMMIT, SHA256SUMS, VERSION (the agent release's name, which the
+# control plane reads from the downloads folder, decision 0057), and what
+# providers download: Meshly.zip, the agent, the lab tools (labs-linux-*.tar.gz), and the CLI for each system,
 # named meshly-* (or ccloud-*, its name before 2026-11-23, decision 0033), as
 # is Meshly's gateway (meshly-gateway-amd64 and -arm64, decision 0044). Any
 # other name is refused.
@@ -120,7 +121,7 @@ unbundle() {
   python3 - "$zip" "$dir" <<'PY' || return 1
 import re, shutil, sys, zipfile
 zpath, out = sys.argv[1], sys.argv[2]
-allowed = re.compile(r"controlplane|COMMIT|SHA256SUMS|Meshly\.zip|agent-linux-(amd64|arm64)|labs-linux-(amd64|arm64)\.tar\.gz|(meshly|ccloud)-[a-z0-9]+-[a-z0-9]+(\.exe)?")
+allowed = re.compile(r"controlplane|COMMIT|SHA256SUMS|VERSION|Meshly\.zip|agent-linux-(amd64|arm64)|labs-linux-(amd64|arm64)\.tar\.gz|(meshly|ccloud)-[a-z0-9]+-[a-z0-9]+(\.exe)?")
 needed = {"controlplane", "COMMIT", "SHA256SUMS", "Meshly.zip", "agent-linux-amd64"}
 with zipfile.ZipFile(zpath) as z:
     names = z.namelist()

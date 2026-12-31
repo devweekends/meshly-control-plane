@@ -3,11 +3,12 @@
 # with meshly-deploy.sh next to it): installs /opt/meshly/bin/meshly-deploy and
 # a timer that runs it every minute, and asks for the GitHub token without
 # showing it. Safe to run again: it updates meshly-deploy and keeps the token,
-# the settings and what is live.
+# the settings and what is live. A server that still follows another repository
+# is moved to this one: it asks for a new token and pauses.
 #
-# The first time, automatic deploys start paused. Check that a bundle can be
-# fetched with "sudo meshly-deploy check --dry-run", then turn them on with
-# "sudo meshly-deploy resume".
+# The first time, and after such a move, automatic deploys start paused. Check
+# that a bundle can be fetched with "sudo meshly-deploy check --dry-run", then
+# turn them on with "sudo meshly-deploy resume".
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run it with sudo"; exit 1; }
@@ -32,13 +33,22 @@ fi
 install -d -m 700 /var/lib/meshly-deploy /var/backups/meshly
 
 ENV=/etc/meshly/deploy.env
-if [ ! -s $ENV ]; then
-  echo "A fine-grained GitHub token for Taimoo-r/meshly-atrium-mvp only, with read-only Actions and Contents."
+REPO=devweekends/meshly-control-plane
+db=cc
+if [ -s $ENV ] && ! grep -qx "DEPLOY_REPO=$REPO" $ENV; then
+  echo "this server follows $(sed -n 's/^DEPLOY_REPO=//p' $ENV): moving it to $REPO"
+  # An empty DEPLOY_DB is a choice (no dump before a deploy), so keep it.
+  if grep -q '^DEPLOY_DB=' $ENV; then db=$(sed -n 's/^DEPLOY_DB=//p' $ENV); fi
+  move=1
+fi
+if [ ! -s $ENV ] || [ -n "${move:-}" ]; then
+  echo "A fine-grained GitHub token for $REPO only, with read-only Actions and Contents."
   read -rsp "GitHub token: " token
   echo
   [ -n "$token" ] || { echo "no token given"; exit 1; }
-  (umask 077 && printf 'DEPLOY_TOKEN=%s\nDEPLOY_REPO=Taimoo-r/meshly-atrium-mvp\nDEPLOY_BRANCH=dev\nDEPLOY_WORKFLOW=ci.yml\nDEPLOY_DB=cc\n' "$token" > $ENV)
+  # Paused first, so the timer can't deploy between the two.
   touch /var/lib/meshly-deploy/paused
+  (umask 077 && printf 'DEPLOY_TOKEN=%s\nDEPLOY_REPO=%s\nDEPLOY_BRANCH=main\nDEPLOY_WORKFLOW=ci.yml\nDEPLOY_DB=%s\n' "$token" "$REPO" "$db" > $ENV)
   echo "wrote $ENV; automatic deploys start paused"
 fi
 chmod 600 $ENV

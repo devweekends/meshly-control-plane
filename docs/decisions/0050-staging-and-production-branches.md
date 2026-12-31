@@ -43,6 +43,6 @@ A release becomes a pull request that someone chooses to merge, and what it hold
 
 The branches are only names until these exist:
 
-- **A release from these repositories.** CI here builds and tests but releases nothing, and the live server is still deployed from the earlier repository.
+- **A release from these repositories.** Built since [0070](0070-the-live-site-deploys-from-devweekends.md); the main server still has to be moved to it.
 - **A staging server,** with its own database and secrets, and its own domain: apps are at `{name}.DOMAIN`, and Cloudflare's free certificate covers one level under a domain, so not `{name}.staging.meshlycloud.com`.
 - **A staging dashboard that talks to staging.** `vercel.json` in meshly-frontend sends `/api/` to meshlycloud.com from every branch.
