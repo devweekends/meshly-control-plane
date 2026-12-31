@@ -188,8 +188,12 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 			h.VPSStore, h.VPSRoomMB, h.VPSStoreError, h.VPSSetAside, h.VPSSystemd, strings.Join(h.VPSCan, ","), machineID)
 	}
 	if err == nil { // whether it can run lab sessions (labs.go)
-		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ?, agent_version = ? WHERE id = ?`,
-			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, cleanVersion(h.AgentVersion), machineID)
+		labsVM := "" // the CPU's own, also for agents from before PVM
+		if h.LabsVM == proto.LabsVMPVM {
+			labsVM = proto.LabsVMPVM
+		}
+		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, labs_vm = ?, sandboxes = ?, sandbox_internet = ?, agent_version = ? WHERE id = ?`,
+			h.Labs, h.LabsError, h.Arch, labsVM, h.Sandboxes, h.Sandboxes && h.SandboxInternet, cleanVersion(h.AgentVersion), machineID)
 	}
 	if err == nil { // how far it is with the labs' downloads (labprefetch.go)
 		err = recordLabsPrefetch(tx, machineID, req.LabsPrefetch)

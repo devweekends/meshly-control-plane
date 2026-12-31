@@ -60,6 +60,8 @@ var downloads = map[string]string{
 	// app's VM downloads the ARM ones.
 	"labs-linux-amd64.tar.gz": "the lab tools for x86-64 machines",
 	"labs-linux-arm64.tar.gz": "the lab tools for ARM machines",
+	// x86-64 servers without hardware virtualization (meshly labs pvm).
+	"labs-pvm-linux-amd64.tar.gz": "the lab tools for x86-64 servers with PVM",
 }
 
 // unameNames are the Linux CLI under the CPU names uname -m gives, so one
