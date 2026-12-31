@@ -95,18 +95,18 @@ func TestLabPrefetchPlacement(t *testing.T) {
 	addLabMachine(t, s, "m-busy", "amd64", 16384, "labs_prefetch = true, labs_ready = false")
 	addLabMachine(t, s, "m-old", "amd64", 8192, "")
 	addLabMachine(t, s, "m-ready", "amd64", 4096, "labs_prefetch = true, labs_ready = true, labs_have = 'aaaaaaaaaaaaaaaa,"+k+"'")
-	if id, ok := s.labMachineWithRoom(1024, "", "amd64", k, false, false); !ok || id != "m-ready" {
+	if id, ok := s.labMachineWithRoom(1024, "", "amd64", labNeeds{downloads: k}); !ok || id != "m-ready" {
 		t.Fatalf("the machine holding the downloads: %q %v", id, ok)
 	}
-	if id, ok := s.labMachineWithRoom(1024, "", "amd64", "bbbbbbbbbbbbbbbb", false, false); !ok || id != "m-old" {
+	if id, ok := s.labMachineWithRoom(1024, "", "amd64", labNeeds{downloads: "bbbbbbbbbbbbbbbb"}); !ok || id != "m-old" {
 		t.Fatalf("nobody holds it: the roomiest that takes sessions: %q %v", id, ok)
 	}
-	if id, ok := s.labMachineWithRoom(12288, "", "amd64", k, false, false); ok {
+	if id, ok := s.labMachineWithRoom(12288, "", "amd64", labNeeds{downloads: k}); ok {
 		t.Fatalf("only the machine still downloading has room: %q", id)
 	}
 	// Sandboxes don't wait on the labs' downloads.
 	s.db.Exec(`UPDATE machines SET sandboxes = true, sandbox_trusted = true WHERE id = 'm-busy'`)
-	if id, ok := s.labMachineWithRoom(12288, "", "amd64", "", true, false); !ok || id != "m-busy" {
+	if id, ok := s.labMachineWithRoom(12288, "", "amd64", labNeeds{sandbox: true}); !ok || id != "m-busy" {
 		t.Fatalf("sandbox: %q %v", id, ok)
 	}
 }

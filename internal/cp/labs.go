@@ -352,15 +352,25 @@ type labRow struct {
 	idle                                                                           int
 	kind                                                                           string // lab, or sandbox (sandboxes.go)
 	internet                                                                       string // a sandbox's websites, JSON ('': none)
+	pausedAt                                                                       int64  // a sandbox: when it last paused (0: never; sandboxpause.go)
+	secrets                                                                        string // a sandbox's keys' names, JSON ('': none; sandboxsecrets.go)
+	egress                                                                         string // a sandbox's token for its gateway ('': none; sandboxegress.go)
+	volumes                                                                        string // a sandbox's volumes, JSON ('': none; sandboxvolumes.go)
+	// A sandbox (decision 0067, sandboxsurvival.go): fail or restart when
+	// its machine goes offline, and how often it started again elsewhere.
+	onLoss   string
+	restarts int
 }
 
 const labCols = `id, COALESCE(org_id, ''), learner, lab_slug, lab_version, spec, state, power, progress, error, machine_id,
-  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet`
+  generation, created_at, expires_at, last_active_at, idle_seconds, kind, internet, paused_at, secrets, egress_token, volumes,
+  on_machine_loss, restarts`
 
 func scanLab(row interface{ Scan(...any) error }) (labRow, error) {
 	var l labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress, &l.volumes,
+		&l.onLoss, &l.restarts)
 	return l, err
 }
 
@@ -520,9 +530,18 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 		mem += m.MemMB
 	}
 	downloads := labDownloads(machines)
-	if _, ok := s.labMachineWithRoom(mem, key.org, arches, downloads, false, false); !ok {
+	where, ok := s.labMachineWithRoom(mem, key.org, arches, labNeeds{downloads: downloads})
+	if !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
+	}
+	if key.payer != "" { // on a community machine the key's payer pays: none left, no session (billing.go)
+		var machineOrg string
+		s.db.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
+		if machineOrg == "" && s.outOfCredits(key.payer) {
+			labFail(w, http.StatusPaymentRequired, "no_credits", "the account that pays for this key's lab sessions on community machines has no credits left")
+			return
+		}
 	}
 	limit, idle := 3600, 1200
 	if req.TimeLimit != nil {
@@ -942,13 +961,15 @@ RETURNING session_id, machine, term_cols, term_rows, origins`, now, hash, now).S
 	opened := nowMS()
 	s.labTerms.Add(1)
 	defer s.labTerms.Add(-1)
-	s.bridgeLabTerminal(ws, st, l.id)
+	s.bridgeLabTerminal(ws, st, l.id, nil)
 	labSessionEvent(s.db, l.id, "terminal", "info", "Terminal closed after "+labDuration(nowMS()-opened))
 }
 
 // bridgeLabTerminal carries terminal frames between a browser and a lab's
 // pty, as handleVPSTerminal does for a VPS, and records typing as activity.
-func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id string) {
+// When the pty's stream ends without the shell's exit, lost (if not nil) may
+// say why, and the browser gets that as the exit's reason.
+func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id string, lost func() string) {
 	done := make(chan struct{})
 	var once sync.Once
 	end := func() { once.Do(func() { close(done) }) }
@@ -964,6 +985,12 @@ func (s *Server) bridgeLabTerminal(ws *websocket.Conn, st io.ReadWriter, id stri
 		for {
 			typ, payload, err := tunnel.ReadFrame(st)
 			if err != nil {
+				if lost != nil {
+					if why := lost(); why != "" {
+						b, _ := json.Marshal(map[string]any{"code": -1, "reason": why})
+						send(proto.TermExit, b)
+					}
+				}
 				return
 			}
 			if send(typ, payload) != nil || typ == proto.TermExit {
@@ -1120,6 +1147,30 @@ func (s *Server) labArchesOf(ctx context.Context, machines []proto.LabMachineSpe
 // (an image whose builds can't be read may run on either).
 func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or ") }
 
+// labNeeds is what a session needs of its machine beyond room: a sandbox's
+// trust, and the internet, pausing, adding its API keys or sending its
+// internet through a gateway when it asks for them.
+type labNeeds struct {
+	sandbox, internet, pause, secrets, egress bool
+	// dockerfile: a sandbox from a person's template, or its build (decision
+	// 0065), needs a machine that makes templates from a Dockerfile; prefer
+	// are machines that have it already (comma-separated), tried first.
+	dockerfile bool
+	prefer     string
+	// volumes: a sandbox with volumes (decision 0066) needs a machine that
+	// gives them; machine, when set, is the one machine that keeps them.
+	volumes bool
+	machine string
+	// copies: a sandbox that starts again elsewhere when its machine dies,
+	// or one with a volume to make from its copies, needs a machine that
+	// does both (decision 0067).
+	copies bool
+	// downloads: a lab session's downloads (comma-separated
+	// proto.LabDownloadKey, labprefetch.go). Machines that hold them are
+	// tried first: the session's first start there needs no network.
+	downloads string
+}
+
 // labMachineWithRoom is an online lab machine with memory for mem MB more
 // that may run org's sessions, of a CPU type in arches (comma-separated; an
 // agent too old to say is amd64): one of the organization's own servers
@@ -1130,18 +1181,48 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // An agent sandbox (sandboxes.go) goes only to a machine whose guest agent
 // answers the sandbox ops and that the platform's admin trusts with them;
 // one with the internet only to a machine that can give it and whose owner
-// allows it (decision 0049).
+// allows it (decision 0049); one that pauses when its time runs out only to
+// a machine that can pause it (decision 0061); one with API keys only to a
+// machine whose filter can add them (decision 0063); one with a fixed
+// outgoing address only to a machine whose filter sends it through a
+// gateway (decision 0064); one with volumes only to a machine that gives
+// them, and the one that keeps them once they are kept (decision 0066); one
+// that starts again elsewhere, or whose volume is made from its copies,
+// only to a machine that can (decision 0067).
 //
 // A lab session goes only to a machine that has downloaded the labs, when its
 // agent downloads them ahead (labprefetch.go), and first to one that holds
 // downloads, the session's (comma-separated proto.LabDownloadKey): the
 // session's first start there needs no network.
-func (s *Server) labMachineWithRoom(mem int, org, arches, downloads string, sandbox, internet bool) (string, bool) {
+func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds) (string, bool) {
 	only := " AND (NOT m.labs_prefetch OR m.labs_ready)"
-	if sandbox {
+	args := []any{proto.RoleLabs, org}
+	if needs.sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
-		if internet {
+		if needs.internet {
 			only += " AND m.sandbox_internet"
+		}
+		if needs.pause {
+			only += " AND m.sandbox_pause"
+		}
+		if needs.secrets {
+			only += " AND m.sandbox_internet AND m.sandbox_secrets"
+		}
+		if needs.egress {
+			only += " AND m.sandbox_internet AND m.sandbox_egress"
+		}
+		if needs.dockerfile {
+			only += " AND m.sandbox_dockerfile"
+		}
+		if needs.volumes {
+			only += " AND m.sandbox_volumes"
+		}
+		if needs.copies {
+			only += " AND m.sandbox_volumes AND m.sandbox_copies"
+		}
+		if needs.machine != "" {
+			only += " AND m.id = ?"
+			args = append(args, needs.machine)
 		}
 	}
 	rows, err := s.db.Query(`SELECT m.id FROM machines m
@@ -1149,10 +1230,10 @@ WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.o
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
-ORDER BY m.org_id IS NULL, NOT (string_to_array(m.labs_have, ',') @> string_to_array(?, ',')), m.os = 'mac',
+ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), NOT (string_to_array(m.labs_have, ',') @> string_to_array(?, ',')), m.os = 'mac',
   m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 20`, proto.RoleLabs, org, arches, mem, downloads)
+LIMIT 20`, append(args, arches, mem, needs.prefer, needs.downloads)...)
 	if err != nil {
 		return "", false
 	}
@@ -1182,31 +1263,67 @@ LIMIT 20`, proto.RoleLabs, org, arches, mem, downloads)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', downloads FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, GREATEST(created_at, restarted_at), restarted_at > 0, kind, internet != '',
+  on_timeout = 'pause', secrets != '', egress_token != '',
+  template_id != '', COALESCE((SELECT t.machines FROM sandbox_templates t WHERE t.id = lab_sessions.template_id), ''), volumes != '',
+  COALESCE((SELECT MIN(v.machine_id) FROM sandbox_volumes v WHERE v.session_id = lab_sessions.id AND v.machine_id <> ''), ''),
+  on_machine_loss = 'restart' OR EXISTS(SELECT 1 FROM sandbox_volumes v WHERE v.session_id = lab_sessions.id AND v.restore AND v.formatted), downloads FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org, arches, kind, downloads string
-		mem                              int
-		created                          int64
-		internet                         bool
+		id, org, arches, kind, prefer, keeper, downloads   string // keeper: the machine that keeps its volumes
+		mem                                                int
+		created                                            int64 // or when it last started again (decision 0067)
+		restarted                                          bool
+		internet, pause, keys, egress, dockerfile, volumes bool
+		copies                                             bool // it restarts, or a volume is made from its copies (decision 0067)
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.downloads)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.restarted, &w.kind, &w.internet, &w.pause, &w.keys, &w.egress, &w.dockerfile, &w.prefer,
+			&w.volumes, &w.keeper, &w.copies, &w.downloads)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.downloads, w.kind == "sandbox", w.internet)
+		// Its volumes' machine can't run it, and they can move: they do,
+		// and are made from their copies where it goes (decision 0067).
+		if w.kind == "sandbox" && w.keeper != "" {
+			if moved, restore := s.moveSessionVolumes(w.id); moved {
+				w.keeper, w.copies = "", w.copies || restore
+			}
+		}
+		// A template's build (decision 0065) goes where its sandboxes would.
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox" || w.kind == "build", internet: w.internet, pause: w.pause,
+			secrets: w.keys, egress: w.egress, dockerfile: w.dockerfile, prefer: w.prefer, volumes: w.volumes, machine: w.keeper, copies: w.kind == "sandbox" && w.copies,
+			downloads: w.downloads})
 		if !ok {
-			if nowMS()-w.created > labPlaceWait.Milliseconds() {
+			// One that started again waits for its volumes to move as well.
+			wait := labPlaceWait
+			if w.restarted && w.keeper != "" {
+				wait += sandboxVolumeMoveAfter
+			}
+			if nowMS()-w.created > wait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"
 				switch {
+				case w.kind == "sandbox" && w.keeper != "":
+					why = "the machine that keeps its volumes had no room for it (or went offline)"
+				case w.kind == "sandbox" && w.copies:
+					why = "no machine that can start sandboxes again elsewhere and make volumes from their copies (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox" && w.volumes:
+					why = "no machine that gives sandboxes volumes (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "build":
+					why = "no machine that builds templates from a Dockerfile (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox" && w.dockerfile:
+					why = "no machine that makes templates from a Dockerfile (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox" && w.keys:
+					why = "no machine that can add sandboxes' API keys (" + labCPUs(w.arches) + ") had room for it"
+				case w.kind == "sandbox" && w.egress:
+					why = "no machine that sends sandboxes' internet through a gateway (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox" && w.internet:
 					why = "no machine that gives sandboxes the internet (" + labCPUs(w.arches) + ") had room for it"
 				case w.kind == "sandbox":
@@ -1225,7 +1342,8 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 			continue
 		}
 		res, err := tx.Exec(`UPDATE lab_sessions SET machine_id = ?, progress = '{"step":"place","percent":2}' WHERE id = ? AND machine_id = ''`, machine, w.id)
-		if n, _ := res.RowsAffected(); err == nil && n == 1 && bumpVersion(tx, machine) == nil {
+		// Its volumes are kept where it runs (decision 0066).
+		if n, _ := res.RowsAffected(); err == nil && n == 1 && (!w.volumes || placeSandboxVolumes(tx, w.id, machine)) && bumpVersion(tx, machine) == nil {
 			labSessionEvent(tx, w.id, "session", "info", "Placed on a lab machine")
 			if tx.Commit() == nil {
 				s.waits.wake(machine)
@@ -1268,12 +1386,32 @@ func (s *Server) reapLabs() {
 	tooLong := fmt.Sprintf("it did not start within %d minutes: its template took too long to make", int(sandboxStartAllowance/time.Minute))
 	collect("error", "Failed: "+tooLong, `UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
 WHERE kind = 'sandbox' AND state = 'starting' AND expires_at < ? RETURNING id, machine_id`, now, tooLong, now)
+	// A template's build that ran past sandboxTemplateBuildMax failed (decision 0065).
+	buildTooLong := fmt.Sprintf("its build took longer than %d minutes", int(sandboxTemplateBuildMax/time.Minute))
+	collect("error", "Failed: "+buildTooLong, `UPDATE lab_sessions SET state = 'failed', ended_at = ?, error = ?
+WHERE kind = 'build' AND state = 'starting' AND expires_at < ? RETURNING id, machine_id`, now, buildTooLong, now)
+	// A running sandbox that asked to pause when its time runs out pauses,
+	// if its machine can pause it; a paused one kept past sandboxPausedKeep
+	// ends (sandboxpause.go, decision 0061).
+	collect("info", "Paused: its time limit ran out", `UPDATE lab_sessions l SET state = 'stopped', power = 'off', stopping = true,
+  paused_at = ?, paused_mb = 0, last_active_at = ?, expires_at = ?
+FROM machines m WHERE m.id = l.machine_id AND l.kind = 'sandbox' AND l.state = 'ready' AND l.on_timeout = 'pause'
+  AND m.sandbox_pause AND l.expires_at < ? RETURNING l.id, l.machine_id`, now, now, now+sandboxPausedKeep.Milliseconds(), now)
+	collect("info", "Ended: "+pausedTooLongNote, `UPDATE lab_sessions SET state = 'expired', ended_at = ?, error = ?
+WHERE kind = 'sandbox' AND state = 'stopped' AND expires_at < ? RETURNING id, machine_id`, now, pausedTooLongNote, now)
 	collect("info", "Ended: its time limit ran out", `UPDATE lab_sessions SET state = 'expired', ended_at = ?
 WHERE state IN ('starting','ready','stopped') AND expires_at < ? RETURNING id, machine_id`, now, now)
 	collect("info", "Stopped: the learner was idle", `UPDATE lab_sessions SET state = 'stopped', power = 'off', stopping = true
 WHERE state = 'ready' AND kind = 'lab' AND last_active_at + idle_seconds * 1000 < ? RETURNING id, machine_id`, now)
 	collect("info", "Ended: stopped for a day", `UPDATE lab_sessions SET state = 'ended', ended_at = ?
-WHERE state = 'stopped' AND last_active_at < ? RETURNING id, machine_id`, now, now-labStoppedKeep.Milliseconds())
+WHERE state = 'stopped' AND kind = 'lab' AND last_active_at < ? RETURNING id, machine_id`, now, now-labStoppedKeep.Milliseconds())
+	// A sandbox that asks to start again elsewhere when its machine goes
+	// offline does, a few times at most (decision 0067): its machine has
+	// stopped it by now (proto.SandboxRestartFence). A paused one waits for
+	// its machine, which keeps its memory.
+	collect("warn", "Starting again on another machine: its machine went offline", `UPDATE lab_sessions l SET `+sandboxRestartSet+`
+FROM machines m WHERE m.id = l.machine_id AND`+sandboxRestartWhich+` AND m.status <> 'online' AND m.last_seen < ? RETURNING l.id, m.id`,
+		append(sandboxRestartArgs(now), sandboxMaxRestarts, now-labOfflineGrace.Milliseconds())...)
 	collect("error", "Failed: its lab machine went offline", `UPDATE lab_sessions l SET state = 'failed', error = 'its lab machine went offline'
 FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AND m.status <> 'online'
   AND m.last_seen < ? RETURNING l.id, l.machine_id`, now-labOfflineGrace.Milliseconds())
@@ -1284,6 +1422,11 @@ FROM machines m WHERE m.id = l.machine_id AND l.state IN ('starting','ready') AN
 		log.Printf("labs: leases: %v", err)
 	}
 	s.db.Exec(`DELETE FROM lab_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds())
+	s.db.Exec(`DELETE FROM sandbox_tickets WHERE expires_at < ?`, now-time.Hour.Milliseconds()) // sandboxterminal.go
+	// An ended sandbox's previews (sandboxpreview.go): its links stopped
+	// working when it ended; their names go too.
+	s.db.Exec(`DELETE FROM sandbox_previews WHERE NOT EXISTS (SELECT 1 FROM lab_sessions l
+  WHERE l.id = sandbox_previews.session_id AND l.state IN ('starting','ready','stopped'))`)
 	s.db.Exec(`DELETE FROM lab_idempotency WHERE created_at < ?`, now-labIdemKeep.Milliseconds())
 	s.db.Exec(`DELETE FROM lab_events WHERE at < ?`, now-labEventsKeep.Milliseconds())
 	seen := map[string]bool{}
@@ -1335,15 +1478,26 @@ func followLabsShare(tx *sql.Tx, machineID string, share bool, now int64) (bool,
 	}
 	log.Printf("labs: %s's owner stopped sharing it with labs: its sessions end", machineID)
 	labEvent(tx, org, "", machineID, "machine", "warn", "Its owner stopped sharing it with labs: its sessions end")
-	return true, endMachineLabs(tx, machineID, "its machine's owner stopped sharing it with labs", now)
+	return true, endMachineLabs(tx, machineID, "its machine's owner stopped sharing it with labs", now, false)
 }
 
 // endMachineLabs fails every live session a machine keeps (its owner stopped
 // sharing it, paused, or the agent is stopping: sessions don't survive that),
-// so the learner can start the lab again on another machine.
-func endMachineLabs(tx *sql.Tx, machineID, why string, now int64) error {
+// so the learner can start the lab again on another machine. With
+// keepPaused, paused sandboxes stay (decision 0061): their memory and disk
+// are saved in a folder the agent keeps, and they resume when it is back.
+// Sandboxes that ask to start again elsewhere do (decision 0067).
+func endMachineLabs(tx *sql.Tx, machineID, why string, now int64, keepPaused bool) error {
+	restarted, err := restartLeavingSandboxes(tx, machineID, now)
+	if err != nil {
+		return err
+	}
+	for _, id := range restarted {
+		labSessionEvent(tx, id, "session", "warn", "Starting again on another machine: "+why)
+	}
 	rows, err := tx.Query(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ?
-WHERE machine_id = ? AND state IN ('starting','ready','stopped') RETURNING id`, why, now, machineID)
+WHERE machine_id = ? AND state IN ('starting','ready','stopped') AND NOT (? AND kind = 'sandbox' AND state = 'stopped') RETURNING id`,
+		why, now, machineID, keepPaused)
 	if err != nil {
 		return err
 	}
@@ -1369,7 +1523,9 @@ type labRunner interface {
 // session holds a lease, role "lab", while it is ready and switched on, from
 // the moment its agent reports it ready, so the minutes its template takes to
 // make are free. The meter bills the lease per minute at the app rate for
-// the memory the session holds (a unit per 256 MB): the owner of the machine
+// the memory the session holds (a unit per 256 MB), or, for a sandbox, for
+// its memory or its CPUs, whichever is more (a unit per 256 MB or quarter
+// core, as an app; decision 0052): the owner of the machine
 // earns, and the key's payer pays, if it has one. On an organization's own
 // server the lease carries the organization, and nobody pays, as for apps.
 // It runs after every change of a session's state and on every meter round;
@@ -1388,7 +1544,7 @@ WHERE s.id = l.instance_id AND l.role = 'lab' AND l.end_at = 0
 	if machine != "" {
 		cond, args = " AND s.machine_id = ?", []any{machine}
 	}
-	rows, err := q.Query(`SELECT s.id, s.machine_id, s.payer_id, m.owner_id, COALESCE(m.org_id, ''), s.mem_mb
+	rows, err := q.Query(`SELECT s.id, s.machine_id, s.payer_id, m.owner_id, COALESCE(m.org_id, ''), s.mem_mb, s.cpu_milli
 FROM lab_sessions s JOIN machines m ON m.id = s.machine_id
 WHERE s.state = 'ready' AND s.power = 'on'`+cond+`
   AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.instance_id = s.id AND l.end_at = 0)`, args...)
@@ -1397,17 +1553,17 @@ WHERE s.state = 'ready' AND s.power = 'on'`+cond+`
 	}
 	type open struct {
 		id, machine, payer, owner, org string
-		mem                            int
+		mem, cpu                       int
 	}
 	var opens []open
 	for rows.Next() {
 		var o open
-		rows.Scan(&o.id, &o.machine, &o.payer, &o.owner, &o.org, &o.mem)
+		rows.Scan(&o.id, &o.machine, &o.payer, &o.owner, &o.org, &o.mem, &o.cpu)
 		opens = append(opens, o)
 	}
 	rows.Close()
 	for _, o := range opens {
-		units := max(1, (o.mem+unitMem-1)/unitMem)
+		units := max(1, (o.mem+unitMem-1)/unitMem, (o.cpu+unitCPU-1)/unitCPU) // cpu is 0 for a lab's session
 		// leases_lab_open: a second open lease for a session (two rounds at
 		// once) is not made.
 		if _, err := q.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
@@ -1436,9 +1592,23 @@ WHERE machine_id = ? AND state IN ('starting','ready','stopped') ORDER BY create
 		if l.power == "off" {
 			power = proto.VPSOff
 		}
-		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox"}
-		if allow := l.internetAllow(); spec.Sandbox && allow != nil {
+		spec := proto.LabSpec{ID: l.id, Generation: l.generation, Power: power, Machines: l.machines(), Sandbox: l.kind == "sandbox",
+			Paused: l.kind == "sandbox" && l.pausedAt > 0, TemplateOnly: l.kind == "build", Restart: l.kind == "sandbox" && l.onLoss == "restart"}
+		allow := l.internetAllow()
+		if spec.Sandbox {
+			// Its API keys (decision 0063), whose websites it may reach too.
+			if spec.Secrets = s.specSecrets(l.id, l.secretNames()); len(spec.Secrets) > 0 {
+				allow = withSecretHosts(allow, spec.Secrets)
+			}
+		}
+		if spec.Sandbox && len(allow) > 0 {
 			spec.Internet = &proto.LabInternet{Allow: allow}
+		}
+		if spec.Sandbox && l.egress != "" {
+			spec.Egress = s.specEgress(l.id, l.egress) // decision 0064
+		}
+		if spec.Sandbox {
+			spec.Volumes = s.specVolumes(l) // decision 0066
 		}
 		out = append(out, spec)
 	}
@@ -1452,8 +1622,10 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 	for _, rep := range reps {
 		var state, power, kind string
 		var gen, since int64 // since: when it was asked for, started again or reset
-		if tx.QueryRow(`SELECT state, power, generation, kind, last_active_at FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
-			Scan(&state, &power, &gen, &kind, &since) != nil || gen != rep.Generation || !labLive(state) {
+		var stopping, restarts bool
+		var pausedMB int
+		if tx.QueryRow(`SELECT state, power, generation, kind, last_active_at, stopping, paused_mb, on_machine_loss = 'restart' FROM lab_sessions WHERE id = ? AND machine_id = ?`, rep.ID, machineID).
+			Scan(&state, &power, &gen, &kind, &since, &stopping, &pausedMB, &restarts) != nil || gen != rep.Generation || !labLive(state) {
 			continue
 		}
 		// What a sandbox's filter turned away lately (decision 0049), for the
@@ -1467,24 +1639,54 @@ func applyLabs(tx *sql.Tx, machineID string, reps []proto.LabReport) {
 			}
 			tx.Exec(`UPDATE lab_sessions SET net_blocked = ? WHERE id = ? AND net_blocked <> ?`, blocked, rep.ID, blocked)
 		}
+		// A template's build (decision 0065, sandboxtemplates.go): ready, it
+		// ends; failed, it fails as any session does, below.
+		if kind == "build" && applyTemplateBuild(tx, machineID, rep) {
+			continue
+		}
 		switch rep.State {
 		case proto.LabPreparing:
-			if state == "starting" {
-				p, _ := json.Marshal(labProgress{Step: rep.Step, Percent: rep.Percent, Detail: rep.Detail})
+			p, _ := json.Marshal(labProgress{Step: rep.Step, Percent: rep.Percent, Detail: rep.Detail})
+			switch {
+			case state == "starting":
 				tx.Exec(`UPDATE lab_sessions SET progress = ? WHERE id = ?`, string(p), rep.ID)
+			case state == "ready" && kind == "sandbox" && restarts:
+				// One that starts again elsewhere, stopped by its machine
+				// while that lost the control plane (proto.SandboxRestartFence)
+				// and started there again now it is back (decision 0067):
+				// it is starting again, as after a move.
+				now := nowMS()
+				tx.Exec(`UPDATE lab_sessions l SET state = 'starting', progress = ?, restarts = l.restarts + 1, restarted_at = ?,
+  expires_at = CAST(? AS BIGINT) + CASE WHEN l.template_id <> '' THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END WHERE l.id = ?`,
+					string(p), now, now, sandboxTemplateBuildMax.Milliseconds(), sandboxStartAllowance.Milliseconds(), rep.ID)
+				labSessionEvent(tx, rep.ID, "session", "warn", "Starting again: its machine lost the control plane for a while, and stopped it")
 			}
 		case proto.LabReady:
 			if state == "starting" && power == "on" {
 				// A sandbox's time starts when it is ready: the minutes its
 				// template took to make are not its own.
 				now := nowMS()
-				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?,
+				tx.Exec(`UPDATE lab_sessions SET state = 'ready', progress = '', last_active_at = ?, paused_mb = 0,
   expires_at = CASE WHEN kind = 'sandbox' THEN CAST(? AS BIGINT) + timeout_seconds * 1000 ELSE expires_at END WHERE id = ?`, now, now, rep.ID)
-				labSessionEvent(tx, rep.ID, "session", "info", "Ready after "+labDuration(now-since))
+				if kind == "sandbox" {
+					noteTemplateMachine(tx, machineID, rep.ID) // it has the sandbox's template now (decision 0065)
+					formatSandboxVolumes(tx, rep.ID)           // its volumes hold what it writes (decision 0066)
+				}
+				switch rep.Woke { // a paused sandbox, resumed (decision 0061)
+				case "memory":
+					labSessionEvent(tx, rep.ID, "session", "info", "Resumed after "+labDuration(now-since)+": it carried on from its saved memory")
+				case "disk":
+					labSessionEvent(tx, rep.ID, "session", "warn", "Resumed after "+labDuration(now-since)+" from its disk: its saved memory could not be used, so the programs it ran had stopped; its files are kept")
+				default:
+					labSessionEvent(tx, rep.ID, "session", "info", "Ready after "+labDuration(now-since))
+				}
 			}
 		case proto.LabStopped:
-			if power == "off" {
-				tx.Exec(`UPDATE lab_sessions SET state = 'stopped', stopping = false WHERE id = ?`, rep.ID)
+			if power == "off" && (state != "stopped" || stopping || pausedMB != rep.PausedMB) {
+				tx.Exec(`UPDATE lab_sessions SET state = 'stopped', stopping = false, paused_mb = ? WHERE id = ?`, rep.PausedMB, rep.ID)
+				if kind == "sandbox" && stopping {
+					labSessionEvent(tx, rep.ID, "session", "info", fmt.Sprintf("Paused: its machine saved its memory (%d MB) and its disk", rep.PausedMB))
+				}
 			}
 		case proto.LabFailed:
 			tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = ?, ended_at = ? WHERE id = ?`, rep.Error, nowMS(), rep.ID)

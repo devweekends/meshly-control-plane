@@ -190,6 +190,8 @@ func (s *Server) launch(tx *sql.Tx, j jobRow, trigger string, due int64, digest 
 	var wake []string
 	name := newID(j.name)
 	switch {
+	case j.orgID == "" && s.outOfCredits(j.createdBy):
+		out.state, out.note = runSkipped, noCreditsNote // the stop at zero (billing.go)
 	case len(going) > 0 && j.overlap == overlapSkip:
 		out.state, out.note = runSkipped, going[len(going)-1].name+" was still going"
 	case len(going) > 0 && j.overlap == overlapReplace:
@@ -727,6 +729,9 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request, u account)
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
+	}
+	if j.orgID == "" && s.refuseNoCredits(w, j.createdBy, "this job can't run") {
+		return // in the community cloud its creator pays (billing.go)
 	}
 	digest := s.pin(j.image)
 	tx, err := s.db.Begin()

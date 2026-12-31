@@ -503,6 +503,12 @@ CREATE TABLE IF NOT EXISTS lab_idempotency(
 CREATE TABLE IF NOT EXISTS lab_tickets(
   ticket_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, machine TEXT NOT NULL, term_cols INTEGER NOT NULL,
   term_rows INTEGER NOT NULL, origins TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
+-- A single-use pass for a sandbox's terminal (sandboxterminal.go, decision
+-- 0053): a minute, one sandbox. who asked for it (a key's prefix, or a
+-- person's email) goes with the terminal to the sandbox's machine.
+CREATE TABLE IF NOT EXISTS sandbox_tickets(
+  ticket_hash TEXT PRIMARY KEY, sandbox_id TEXT NOT NULL, who TEXT NOT NULL, term_cols INTEGER NOT NULL,
+  term_rows INTEGER NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0);
 -- The labs log (labslog.go, the admin's Labs page): what happened to a lab
 -- session or a lab machine, kept two weeks. topic is session, machine,
 -- terminal or api; level info, warn or error; org_id the session's or the
@@ -591,6 +597,159 @@ ALTER TABLE machines ADD COLUMN IF NOT EXISTS agent_version TEXT NOT NULL DEFAUL
 CREATE TABLE IF NOT EXISTS alerts(
   name TEXT PRIMARY KEY, state TEXT NOT NULL, since BIGINT NOT NULL,
   told_state TEXT NOT NULL DEFAULT '', told_at BIGINT NOT NULL DEFAULT 0);
+-- Real billing (billing.go, decision 0052). A ledger row's kind: usage (a
+-- lease's consumer paid), earning (its machine's owner earned), storage (a
+-- disk, snapshot or address the person keeps), welcome, purchase (a payment,
+-- payment_id), refund, grant (an admin gave or took credits, by_user); rows
+-- from before kinds are named from their lease and reason, once.
+ALTER TABLE credit_ledger ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE credit_ledger ADD COLUMN IF NOT EXISTS payment_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE credit_ledger ADD COLUMN IF NOT EXISTS by_user TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS credit_ledger_unnamed ON credit_ledger(id) WHERE kind = '';
+UPDATE credit_ledger SET kind = CASE WHEN lease_id != '' AND delta_mc < 0 THEN 'usage' WHEN lease_id != '' THEN 'earning'
+  WHEN reason = 'welcome credits' THEN 'welcome' ELSE 'other' END WHERE kind = '';
+-- A payment is credited once, and refunded at most once.
+CREATE UNIQUE INDEX IF NOT EXISTS credit_ledger_payment ON credit_ledger(payment_id, kind) WHERE payment_id != '';
+-- A person's balance, kept by the database as ledger rows are added (the
+-- trigger below), so the stop at zero never sums a whole ledger. The first
+-- time, with no trigger yet, it is summed once from the ledger; the ledger is
+-- locked meanwhile so that no row is counted twice or missed.
+CREATE TABLE IF NOT EXISTS credit_balances(user_id TEXT PRIMARY KEY, balance_mc BIGINT NOT NULL);
+LOCK TABLE credit_ledger IN SHARE ROW EXCLUSIVE MODE;
+INSERT INTO credit_balances(user_id, balance_mc) SELECT user_id, SUM(delta_mc) FROM credit_ledger
+WHERE NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'credit_ledger_balance' AND tgrelid = 'credit_ledger'::regclass)
+GROUP BY user_id ON CONFLICT (user_id) DO NOTHING;
+CREATE OR REPLACE FUNCTION credit_ledger_balance() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO credit_balances(user_id, balance_mc) VALUES (NEW.user_id, NEW.delta_mc)
+  ON CONFLICT (user_id) DO UPDATE SET balance_mc = credit_balances.balance_mc + EXCLUDED.balance_mc;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER credit_ledger_balance AFTER INSERT ON credit_ledger FOR EACH ROW EXECUTE FUNCTION credit_ledger_balance();
+-- The stop at zero (billing.go): when a person's balance last reached zero
+-- (out_since; 0 while it is above), when their apps and VPSs were stopped for
+-- it (held_at), and when they were last told by email.
+CREATE TABLE IF NOT EXISTS billing_status(
+  user_id TEXT PRIMARY KEY, out_since BIGINT NOT NULL DEFAULT 0, held_at BIGINT NOT NULL DEFAULT 0,
+  low_mailed_at BIGINT NOT NULL DEFAULT 0, out_mailed_at BIGINT NOT NULL DEFAULT 0);
+-- When a meter that charges in rounds last did (storagebill.go: storage, once
+-- an hour), so that a restart neither skips a round nor charges one twice.
+CREATE TABLE IF NOT EXISTS billing_meters(name TEXT PRIMARY KEY, at BIGINT NOT NULL);
+-- What the stop at zero stopped, so that credits bring back only that:
+-- 'credits' on an app it paused (state 'paused') or a VPS it powered off.
+ALTER TABLE workloads ADD COLUMN IF NOT EXISTS held TEXT NOT NULL DEFAULT '';
+ALTER TABLE vps ADD COLUMN IF NOT EXISTS held TEXT NOT NULL DEFAULT '';
+-- A sandbox's CPUs (millicores): it pays for them as an app does, a unit per
+-- quarter core or 256 MB, whichever is more. Labs' sessions keep 0 and pay by
+-- memory, as before.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS cpu_milli INTEGER NOT NULL DEFAULT 0;
+-- Buying credits (payments.go, decision 0052): a pack asked for and how it is
+-- paid; receipts are numbered in order as payments are made. payment_events
+-- keeps which provider webhooks were acted on, so each counts once.
+CREATE TABLE IF NOT EXISTS payments(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, method TEXT NOT NULL, state TEXT NOT NULL,
+  credits BIGINT NOT NULL, amount_minor BIGINT NOT NULL, currency TEXT NOT NULL,
+  reference TEXT NOT NULL CONSTRAINT payments_reference_key UNIQUE, their_ref TEXT NOT NULL DEFAULT '',
+  provider_ref TEXT NOT NULL DEFAULT '', receipt_no BIGINT, note TEXT NOT NULL DEFAULT '', by_user TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, claimed_at BIGINT NOT NULL DEFAULT 0, paid_at BIGINT NOT NULL DEFAULT 0, ended_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
+CREATE INDEX IF NOT EXISTS payments_waiting ON payments(created_at) WHERE state = 'waiting';
+CREATE UNIQUE INDEX IF NOT EXISTS payments_provider_ref ON payments(method, provider_ref) WHERE provider_ref != '';
+CREATE SEQUENCE IF NOT EXISTS payment_receipts;
+CREATE TABLE IF NOT EXISTS payment_events(provider TEXT NOT NULL, event_id TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY (provider, event_id));
+-- Pausing a sandbox (sandboxpause.go, decision 0061). on_timeout is what its
+-- time running out does: 'end', or 'pause'. paused_at is when it last paused;
+-- paused_mb is what its saved memory takes on its machine while it is paused
+-- (its agent says), which its payer pays for as for a snapshot.
+-- sandbox_pause: the machine's agent can pause sandboxes.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_timeout TEXT NOT NULL DEFAULT 'end';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS paused_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS paused_mb INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_pause BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandboxes' preview links (sandboxpreview.go, decision 0062): a shared port
+-- of a sandbox, and the preview's name in its link (random: the link is not
+-- to be guessed). allow: only these addresses may open it (as vps_ports').
+-- sandbox_preview: the machine's guest agent can carry them (its dial op).
+CREATE TABLE IF NOT EXISTS sandbox_previews(
+  name TEXT PRIMARY KEY, session_id TEXT NOT NULL, port INTEGER NOT NULL, dev BOOLEAN NOT NULL DEFAULT FALSE,
+  allow TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, UNIQUE (session_id, port));
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_preview BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandboxes' API keys (sandboxsecrets.go, decision 0063): a person's keys,
+-- each sealed under SECRETS_KEY with its id, and the websites it is for
+-- (JSON). lab_sessions.secrets: a sandbox's keys' names (JSON; '': none).
+-- sandbox_secrets: the machine's filter can add them.
+CREATE TABLE IF NOT EXISTS sandbox_secrets(
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, hosts TEXT NOT NULL,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (owner_id, name));
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS secrets TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_secrets BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandboxes' fixed outgoing address (sandboxegress.go, decision 0064):
+-- lab_sessions.egress_token: the token its filter shows its gateway ('':
+-- this machine's internet); gateways.proxy_port and proxy_pin: where the
+-- gateway takes sandboxes' connections and its certificate's key's hash;
+-- sandbox_egress: the machine's filter can send them through a gateway.
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS egress_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE gateways ADD COLUMN IF NOT EXISTS proxy_port INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE gateways ADD COLUMN IF NOT EXISTS proxy_pin TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_egress BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandbox templates from a Dockerfile (sandboxtemplates.go, decision 0065):
+-- each version of a person's template, what it was made from, and its build
+-- (a lab_sessions row of kind 'build'); built_at > 0 once built; machines,
+-- those that have it (comma-separated, newest first). lab_sessions.template_id:
+-- the version a sandbox or a build is of ('': none). sandbox_dockerfile: the
+-- machine makes templates from a Dockerfile.
+CREATE TABLE IF NOT EXISTS sandbox_templates(
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, org_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, version INTEGER NOT NULL,
+  description TEXT NOT NULL DEFAULT '', dockerfile TEXT NOT NULL, files TEXT NOT NULL DEFAULT '{}', image TEXT NOT NULL,
+  mem_mb INTEGER NOT NULL, cpu_milli INTEGER NOT NULL, start_cmd TEXT NOT NULL DEFAULT '', ready_cmd TEXT NOT NULL DEFAULT '',
+  build_id TEXT NOT NULL DEFAULT '', log TEXT NOT NULL DEFAULT '', machines TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, built_at BIGINT NOT NULL DEFAULT 0, UNIQUE (owner_id, name, version));
+CREATE INDEX IF NOT EXISTS sandbox_templates_build ON sandbox_templates(build_id);
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS template_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_dockerfile BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sandbox volumes (sandboxvolumes.go, decision 0066): a person's disks that
+-- outlive their sandboxes. machine_id: the machine that keeps it ('' until a
+-- sandbox with it is placed); formatted: a sandbox had it ready, so it holds
+-- what was written to it; session_id: the last sandbox given it, which has it
+-- while that sandbox lives; deleted_at > 0: deleted (its machine is told to
+-- remove its file for a week). lab_sessions.volumes: a sandbox's volumes
+-- (JSON [{id, name, path, slot}]; '': none). sandbox_volumes (machines): the
+-- machine gives sandboxes volumes.
+CREATE TABLE IF NOT EXISTS sandbox_volumes(
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, size_mb INTEGER NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '', formatted BOOLEAN NOT NULL DEFAULT FALSE, session_id TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0, deleted_at BIGINT NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS sandbox_volumes_name ON sandbox_volumes(owner_id, name) WHERE deleted_at = 0;
+CREATE INDEX IF NOT EXISTS sandbox_volumes_session ON sandbox_volumes(session_id);
+CREATE INDEX IF NOT EXISTS sandbox_volumes_machine ON sandbox_volumes(machine_id);
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS volumes TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_volumes BOOLEAN NOT NULL DEFAULT FALSE;
+-- Surviving a machine that dies (decision 0067). A volume's copies are a VPS
+-- disk's (vps_packs, vps_photos, by its id): generation is its placement
+-- (it goes up when it moves, and the copies of an older one are refused);
+-- copy_key: the key its copies are sealed with (sealed with SECRETS_KEY);
+-- copy_seq, copied_at, copy_bytes: its newest copy; restore: its next
+-- machine makes it from its newest copy. sandbox_volume_moves: each machine
+-- a volume moved off, told to remove what it kept of it for a week.
+-- lab_sessions.on_machine_loss: a sandbox whose machine goes offline fails
+-- ('fail') or starts again elsewhere ('restart'); restarts, restarted_at:
+-- how often it did, the last time when. sandbox_copies (machines): the
+-- machine copies volumes, makes them from copies, and stops restarting
+-- sandboxes when it can't reach the control plane.
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copy_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copy_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copied_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS copy_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sandbox_volumes ADD COLUMN IF NOT EXISTS restore BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS sandbox_volume_moves(
+  volume_id TEXT NOT NULL, from_machine TEXT NOT NULL, generation BIGINT NOT NULL, at BIGINT NOT NULL,
+  PRIMARY KEY (volume_id, generation));
+CREATE INDEX IF NOT EXISTS sandbox_volume_moves_from ON sandbox_volume_moves(from_machine);
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_machine_loss TEXT NOT NULL DEFAULT 'fail';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarted_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_copies BOOLEAN NOT NULL DEFAULT FALSE;
 -- Labs downloaded ahead (labprefetch.go): labs_prefetch, the machine's agent
 -- downloads the labs before it takes lab sessions; labs_ready, it has tried
 -- each listed download once; labs_have, the downloads it holds

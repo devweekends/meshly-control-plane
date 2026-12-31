@@ -22,7 +22,7 @@ VALUES (?, ?, 'x-'||?, 4000, ?, 'online', ?, ?, ?, 'labs', TRUE, 'linux', 'amd64
 			t.Fatal(err)
 		}
 	}
-	if id, ok := s.labMachineWithRoom(1024, "", "amd64", "", false, false); !ok || id != "m-big" {
+	if id, ok := s.labMachineWithRoom(1024, "", "amd64", labNeeds{}); !ok || id != "m-big" {
 		t.Fatalf("no tunnel up anywhere: %q %v", id, ok)
 	}
 
@@ -35,14 +35,14 @@ VALUES (?, ?, 'x-'||?, 4000, ?, 'online', ?, ?, ?, 'labs', TRUE, 'linux', 'amd64
 	}
 	go yamux.Server(b, tunnel.Yamux())
 	s.agentTunnels().set("m-small", sess)
-	if id, ok := s.labMachineWithRoom(1024, "", "amd64", "", false, false); !ok || id != "m-small" {
+	if id, ok := s.labMachineWithRoom(1024, "", "amd64", labNeeds{}); !ok || id != "m-small" {
 		t.Fatalf("m-small's tunnel is up: %q %v", id, ok)
 	}
 	// Too big for the connected one: the other still takes it.
-	if id, ok := s.labMachineWithRoom(4096, "", "amd64", "", false, false); !ok || id != "m-big" {
+	if id, ok := s.labMachineWithRoom(4096, "", "amd64", labNeeds{}); !ok || id != "m-big" {
 		t.Fatalf("only m-big has room: %q %v", id, ok)
 	}
-	if _, ok := s.labMachineWithRoom(16384, "", "amd64", "", false, false); ok {
+	if _, ok := s.labMachineWithRoom(16384, "", "amd64", labNeeds{}); ok {
 		t.Fatal("nobody has 16 GB")
 	}
 }

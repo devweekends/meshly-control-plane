@@ -1,11 +1,16 @@
 openapi: 3.1.0
 info:
   title: Meshly Sandbox API
-  version: 0.2.0
+  version: 0.10.0
   summary: Throw-away Linux microVMs for AI agents and scripts.
   description: |
-    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), and 0049 for the
-    internet and the browser template (docs/decisions/0049-sandbox-internet.md);
+    Decision 0046 (docs/decisions/0046-agent-sandboxes.md), 0049 for the
+    internet and the browser template (docs/decisions/0049-sandbox-internet.md),
+    0053 for the terminal (docs/decisions/0053-sandbox-terminal.md), 0061 for
+    pause and resume (docs/decisions/0061-pause-and-resume-sandboxes.md),
+    0062 for preview links (docs/decisions/0062-sandbox-preview-links.md), and
+    0067 for surviving a dead machine
+    (docs/decisions/0067-surviving-a-dead-machine.md);
     built in internal/cp/sandboxes.go on top of labs (internal/agent/labs.go,
     internal/labguest). A sandbox is one Firecracker microVM restored from its
     template's snapshot, usually in under a second. Code (an AI agent, a
@@ -22,14 +27,20 @@ info:
     agent has the sandbox calls. A person in an organization runs on its own
     trusted servers first (free), then on community ones; never on another
     organization's. On a community machine a sandbox costs 1 credit a minute
-    per 256 MB of its memory, from the report that it runs until it ends, as
-    labs do; with no credits left, creating one answers 402.
+    per 256 MB of its memory or quarter core of its CPUs, whichever is more,
+    from the report that it runs until it ends. Creating one holds credits
+    for its whole time limit, on top of the time left on the caller's other
+    sandboxes, so it needs that much to start (402 otherwise); so does giving
+    one more time. If the credits still run out, running ones end
+    (end_reason no_credits).
 
     Inside: Linux with the template's tools, commands run as root in /work
     unless told otherwise, /tmp is a tmpfs of half its memory (at least 64 MB).
     No network unless asked for: no internet, no other sandbox. What a sandbox
     needs comes with its template; a custom template's packages and build
-    script run with internet once, when the template is made. Before a sandbox
+    script run with internet once, when the template is made: public
+    websites only, by name, on ports 80 and 443, through the same filter as
+    sandboxes (decision 0068), as do the pulls of its image. Before a sandbox
     is handed out, its guest agent sets the clock, gets fresh randomness from
     the host, and a new machine id; its hostname is sandbox.
 
@@ -57,6 +68,124 @@ info:
     can take minutes; later sandboxes of it restore in about a second. A
     sandbox that has not started 20 minutes after it was made fails.
 
+    Terminal: a person can open a root shell in a running sandbox, to watch
+    what its code does or to help: on the dashboard's Sandboxes page, or at
+    an address the code asks for (POST /sandboxes/{id}/terminals) and hands
+    to a browser, which opens it as a WebSocket (GET /terminal).
+
+    Pause and resume: a running sandbox can be paused (POST
+    /sandboxes/{id}/pause). Its machine saves its memory and its disk and
+    switches it off; resuming it (POST /sandboxes/{id}/resume) carries on
+    where it was, with the programs it ran and their open files, usually in a
+    second or two. It is pausing while its machine saves it, then paused.
+    Calls to it while it is paused answer 409 paused, except its internet
+    list, which may change. A paused sandbox costs no CPU or memory credits;
+    on a community machine the memory it saved is billed as a snapshot. It
+    stays on the machine that ran it, since that is where its memory is: it
+    resumes only there, when that machine is online and has room (503
+    unavailable or no_capacity otherwise). It ends after 7 days paused
+    (end_reason paused_too_long). One person may keep 20 paused. A sandbox
+    made with on_timeout "pause" pauses when its time runs out instead of
+    ending. Its clock jumps forward when it resumes; its machine id stays. If
+    its machine can't bring back its memory, it starts again from its disk:
+    its files are there, its programs are not. A machine whose agent is too
+    old to pause answers 409 not_supported.
+
+    Preview links: a port of a running or paused sandbox can be shared (POST
+    /sandboxes/{id}/previews). It gets a link, such as
+    https://5173-sbx....meshlycloud.com/, that anyone with it can open in a
+    browser while the sandbox runs: what a program in the sandbox serves on
+    that port, on 0.0.0.0 or localhost. HTTP, WebSockets and server-sent
+    events go through; the sandbox needs no internet. The link is not to be
+    guessed, and each port has its own. While the sandbox is paused or
+    starting, its visitors see a page that says so; when it ends, or the
+    port is closed (DELETE /sandboxes/{id}/previews/{port}), the link stops
+    working at once. Shared again, a closed port gets a new link. At most 10
+    ports per sandbox. A platform without links, or a machine whose lab
+    tools are too old, answers 409 not_supported.
+
+    API keys: a person keeps keys here (PUT /secrets/{name}), each with the
+    websites it is for, and a sandbox made with secrets: ["OPENAI_API_KEY"]
+    can call those websites with it without ever holding it. Its programs
+    see a placeholder in that variable, made for that sandbox alone, and its
+    machine's filter puts the key in place of the placeholder in their HTTPS
+    calls to the key's websites: in headers (a Basic login's password too),
+    paths and queries. To read those calls the filter answers them with a
+    certificate from its machine's own authority, which the sandbox trusts
+    (its trust store, and SSL_CERT_FILE, REQUESTS_CA_BUNDLE and
+    NODE_EXTRA_CA_CERTS for programs with lists of their own). Its other
+    websites stay end to end. A key's websites are on the sandbox's
+    internet list while it has the key. A key never goes over plain HTTP,
+    nor to any other website; the request goes to the website its TLS named,
+    whatever its Host says. Answers come back as they are: a website that
+    writes the key back in a body shows it to the sandbox (the filter hides
+    it in headers only). A key's value is never shown again; a new one
+    counts in running sandboxes within seconds, and a key deleted is no
+    longer added. At most 50 keys, 20 a sandbox, 10 websites a key. A
+    platform without SECRETS_KEY answers 409 not_supported; a sandbox with
+    keys runs only on a machine whose filter can add them (503 no_capacity
+    otherwise).
+
+    A fixed outgoing address: a sandbox made with fixed_address: true reaches
+    the internet from its gateway's address (outgoing_address), wherever it
+    runs, so a company's API can allow that one address. Its machine makes
+    none of its connections: its filter asks the gateway for each one, and
+    with the gateway out of reach the sandbox has no internet, never its
+    machine's instead. The gateway is the one its owner's VPSs use, so their
+    address is the same. Only ports 80 and 443, as ever. A platform without a
+    gateway running answers 409 not_supported (field fixed_address). A
+    platform may send every sandbox's internet through a gateway
+    (SANDBOX_EGRESS); then its view shows outgoing_address unasked.
+
+    Templates from a Dockerfile (decision 0065): a person keeps templates of
+    their own by name (PUT /templates/{name}), each made from a Dockerfile
+    and up to 100 text files beside it, and starts sandboxes from one as
+    from a built-in template ("template": "my-app"). Each PUT makes a new
+    version. A machine trusted with sandboxes builds it once: podman build
+    (its RUN lines have the internet), then it boots the image, runs start
+    (a program left running) and waits for ready, and saves the booted VM,
+    which takes minutes. Sandboxes get the newest version that built, or the
+    one they name ("my-app:3"), and start from it in about a second, with
+    start's program already running; a version that fails leaves the one
+    before in use. The image needs bash; its ENV is kept, its CMD,
+    ENTRYPOINT, USER and WORKDIR are not. Each FROM is pinned by tag or
+    digest. At most 20 templates, 30 builds a day, one build at a time per
+    template; the 10 newest versions are kept, and the one in use. Builds
+    cost nothing. A machine that never built a version builds it on its
+    first sandbox there, so that first start may take minutes.
+
+    Volumes (decision 0066): a person keeps disks that outlive sandboxes by
+    name (POST /volumes), and a sandbox made with volumes: [{"name":
+    "my-project", "path": "/data"}] has one at /data: what it writes there is
+    there for the next sandbox made with that volume. A volume is in one
+    sandbox at a time (409 conflict while a sandbox that starts, runs or is
+    paused has it), at most 2 a sandbox. It is made empty (ext4) on the
+    machine of the first sandbox that has it, and stays on that machine: its
+    sandboxes run there, so one with a volume waits for that machine (503
+    no_capacity while it is offline or full; 410 gone once it was removed,
+    with the volume), and a sandbox's volumes must be on one machine. Its
+    folder may not be one the
+    sandbox's system needs (/etc, /usr, /proc...), nor inside another
+    volume's. A paused sandbox keeps its volumes. At most 10 volumes of 1 to
+    20 GB each (5 by default), 50 GB together; on a community machine one is
+    billed as storage for its size. Deleting one deletes what it holds.
+
+    Surviving a dead machine (decision 0067): when the platform keeps copies
+    (a copy store and SECRETS_KEY), each volume is copied off its machine,
+    encrypted, about once a minute while it changes, and once more when its
+    sandbox stops (copied_at says when). If that machine stays offline for 5
+    minutes, or is removed, the volume moves: the next sandbox made with it
+    runs on another machine, with the volume as its newest copy left it, so
+    what was written in the last minute or so may be lost. A sandbox made
+    with on_machine_loss "restart" starts again on another machine when its
+    own stays offline for 2 minutes (at most 3 times; restarts counts them):
+    from its template, with the same id, previews and secrets, its volumes as
+    their newest copy left them (it waits up to 5 more minutes for them to
+    move), and its time starting again once it runs. Its memory and the files
+    outside its volumes are lost; a paused one waits for its machine. Without
+    copies, or with on_machine_loss "fail" (the default), a sandbox whose
+    machine goes offline fails, and a volume waits for its machine.
+
     Errors: the body is {"error": "message", "code": "..."} and, for
     invalid_request, the field. 429 and 503 carry Retry-After.
 servers:
@@ -67,12 +196,17 @@ tags:
   - name: sandboxes
   - name: commands
   - name: files
+  - name: terminal
+  - name: secrets
+  - name: templates
+  - name: volumes
 paths:
   /templates:
     get:
-      tags: [sandboxes]
+      tags: [templates]
       operationId: listTemplates
-      summary: The built-in templates
+      summary: The built-in templates, then yours
+      description: Yours (kind yours) come without their Dockerfile, files and build output; GET /templates/{name} has them.
       responses:
         "200":
           description: The templates.
@@ -84,8 +218,67 @@ paths:
                 properties:
                   templates:
                     type: array
-                    items: { $ref: "#/components/schemas/Template" }
+                    items:
+                      oneOf:
+                        - { $ref: "#/components/schemas/Template" }
+                        - { $ref: "#/components/schemas/YourTemplate" }
         "401": { $ref: "#/components/responses/Error" }
+  /templates/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: "Your template's name: lower-case letters, digits and -, starting with a letter. A built-in one's for GET only."
+        schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,39}$" }
+    get:
+      tags: [templates]
+      operationId: getTemplate
+      summary: A template
+      description: One of yours with what its newest version was made from, the end of its build's output and its versions; or a built-in one.
+      responses:
+        "200":
+          description: The template.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/YourTemplate" }
+                  - { $ref: "#/components/schemas/Template" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [templates]
+      operationId: buildTemplate
+      summary: Make a template from a Dockerfile, or a new version of one
+      description: |
+        Answers at once (202) with the new version building; poll GET
+        /templates/{name} until its latest state is ready or failed. Not to
+        be sent again on a lost answer: each PUT is a new version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TemplateRequest" }
+      responses:
+        "202":
+          description: Its new version is building.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/YourTemplate" }
+        "400": { description: "invalid_request: the name, a FROM not pinned or naming scratch last, a COPY with no files, a file's path, too much text (field: dockerfile, files, start, ready, memory_mb or cpus).", $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { description: "conflict: a version of it is building already, or you keep 20 templates.", $ref: "#/components/responses/Error" }
+        "429": { description: "rate_limited: you started 30 builds in the last day.", $ref: "#/components/responses/Error" }
+        "503": { description: "no_capacity: no machine of yours or trusted with sandboxes can build from a Dockerfile yet.", $ref: "#/components/responses/Error" }
+    delete:
+      tags: [templates]
+      operationId: deleteTemplate
+      summary: Delete a template of yours
+      description: All its versions, and a build that runs; sandboxes made from it keep running.
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /sandboxes:
     post:
       tags: [sandboxes]
@@ -94,8 +287,9 @@ paths:
       description: |
         Answers at once (201) with the sandbox in state starting; poll GET
         /sandboxes/{id} until it is running (or failed). From a ready
-        template that takes about a second. Give template, or image (with
-        packages and build) for a custom template, not both; neither is base.
+        template that takes about a second. Give template (a built-in one,
+        or one of yours), or image (with packages and build) for a custom
+        template, not both; neither is base.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -119,18 +313,19 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "402":
-          description: "no_credits: the person has no credits for a community machine."
+          description: "no_credits: the person's credits don't cover this sandbox's time limit on a community machine, with the time left on their other sandboxes set aside. The body says balance, needed and add_credits_url."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "409": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready (field template): no version of your template has built, or the one named hasn't. conflict: the Idempotency-Key was used with another body, or a volume is in another sandbox, or its volumes are on different machines. not_supported: see the field.", $ref: "#/components/responses/Error" }
+        "410": { description: "gone: the machine that kept one of its volumes was removed, and the volume with it.", $ref: "#/components/responses/Error" }
         "429":
           description: "rate_limited: the person has 20 sandboxes running or starting."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503":
-          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet."
+          description: "no_capacity: no trusted machine has room now; with internet, none whose owner allows sandboxes the internet; with volumes, their machine is offline or full, or no machine keeps volumes yet; with on_machine_loss restart, no machine copies volumes yet, or the platform keeps no copies."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -179,6 +374,260 @@ paths:
         "204": { description: Ended. }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: pauseSandbox
+      summary: Pause it, keeping its memory and its disk
+      description: |
+        Its machine saves it within seconds; it is pausing until then, then
+        paused. Its expires_at becomes when it ends unless it is resumed, 7
+        days on. Pausing a paused sandbox is fine.
+      responses:
+        "200":
+          description: The sandbox, pausing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready: it is still starting. not_supported: its machine can't pause sandboxes.", $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { description: "rate_limited: the person keeps 20 paused sandboxes already.", $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: resumeSandbox
+      summary: Resume a paused sandbox where it was
+      description: |
+        It is starting (progress step resume) until its machine has brought
+        it back, then running, with timeout_seconds of time from then. On a
+        community machine its credits must cover that time, as for a create
+        (402 no_credits). Resuming a running sandbox is fine. The body is
+        optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                timeout_seconds: { type: integer, minimum: 10, maximum: 86400, description: "Default: what it had." }
+      responses:
+        "200":
+          description: The sandbox, starting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sandbox" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { description: "no_credits, as for a create.", $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "pausing: its machine is still saving it; Retry-After says when to ask again.", $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { description: "rate_limited: the person has the most sandboxes running already.", $ref: "#/components/responses/Error" }
+        "503": { description: "unavailable: its machine is offline. no_capacity: its machine is full. Retry-After says when to try again.", $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/previews:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [sandboxes]
+      operationId: sharePort
+      summary: Share a port as a link
+      description: |
+        Gives a port of a running or paused sandbox a preview link, or, for a
+        port already shared, keeps its link and changes dev, and allow when
+        given. Start the program first: until something listens on the port,
+        its visitors see a page that says nothing answers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [port]
+              properties:
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                dev: { type: boolean, default: false, description: "A dev server (Vite, webpack) that answers only localhost: it is asked for with localhost:PORT as the host, and the link's host in X-Forwarded-Host." }
+                allow: { type: array, maxItems: 20, items: { type: string }, description: "Only these addresses or ranges (CIDR) may open it; [] for anyone with the link. Left out: as it was. Only where the platform knows its visitors' addresses (409 not_supported otherwise)." }
+      responses:
+        "200":
+          description: The shared port.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Preview" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_ready: it is still starting. not_supported: this platform gives no preview links, or its machine can't carry them, or allow where visitors' addresses aren't known. conflict: it shares 10 ports already.", $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [sandboxes]
+      operationId: listPreviews
+      summary: Its shared ports
+      responses:
+        "200":
+          description: Its shared ports, by port.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [previews]
+                properties:
+                  previews: { type: array, items: { $ref: "#/components/schemas/Preview" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/previews/{port}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: port
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1, maximum: 65535 }
+    delete:
+      tags: [sandboxes]
+      operationId: closePreview
+      summary: Stop sharing a port
+      description: Its link stops working at once.
+      responses:
+        "204": { description: Closed. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { description: "not_found: no such sandbox, or it shares no such port.", $ref: "#/components/responses/Error" }
+  /secrets:
+    get:
+      tags: [secrets]
+      operationId: listSecrets
+      summary: Your API keys
+      description: Their names and websites; never their values.
+      responses:
+        "200":
+          description: By name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secrets]
+                properties:
+                  secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
+        "401": { $ref: "#/components/responses/Error" }
+  /secrets/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The variable sandboxes see it in, such as OPENAI_API_KEY.
+        schema: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+    put:
+      tags: [secrets]
+      operationId: putSecret
+      summary: Add an API key, or change one
+      description: |
+        A new key needs its value and its websites; a key you keep takes a
+        new value, new websites, or both. Running sandboxes with it use the
+        new value within seconds. The value is stored encrypted and never
+        shown again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                value: { type: string, minLength: 1, maxLength: 8192, description: "The key: one line." }
+                hosts: { type: array, minItems: 1, maxItems: 10, items: { type: string }, description: "The websites it is for, by name as an internet list has them: api.openai.com, or *.example.com; never *." }
+      responses:
+        "200":
+          description: Changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        "201":
+          description: Added.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        "400": { description: "invalid_request: a name a sandbox sets itself (PATH, SSL_CERT_FILE...), a value of more than one line, a website that is * or an address.", $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { description: "not_supported: this platform keeps no keys (no SECRETS_KEY). conflict: you keep 50 keys already.", $ref: "#/components/responses/Error" }
+    delete:
+      tags: [secrets]
+      operationId: deleteSecret
+      summary: Delete an API key
+      description: Sandboxes with it no longer get it added; their programs keep the placeholder.
+      responses:
+        "200": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /volumes:
+    get:
+      tags: [volumes]
+      operationId: listVolumes
+      summary: Your volumes
+      responses:
+        "200":
+          description: By name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [volumes]
+                properties:
+                  volumes: { type: array, items: { $ref: "#/components/schemas/Volume" } }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [volumes]
+      operationId: createVolume
+      summary: Make a volume
+      description: Made empty. It gets its machine, and its disk, with the first sandbox that has it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VolumeRequest" }
+      responses:
+        "201":
+          description: Made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { description: "conflict: you keep a volume by that name, or 10 volumes, or this one would take yours past 50 GB.", $ref: "#/components/responses/Error" }
+  /volumes/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,39}$" }
+    get:
+      tags: [volumes]
+      operationId: getVolume
+      summary: One of your volumes
+      responses:
+        "200":
+          description: The volume.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [volumes]
+      operationId: deleteVolume
+      summary: Delete a volume, and what it holds
+      description: For good. Its machine removes its disk once it hears, within minutes.
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "conflict: a sandbox has it (one that starts, runs or is paused): end that one first.", $ref: "#/components/responses/Error" }
   /sandboxes/{id}/timeout:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -194,7 +643,7 @@ paths:
               type: object
               required: [timeout_seconds]
               properties:
-                timeout_seconds: { type: integer, minimum: 10, maximum: 3600 }
+                timeout_seconds: { type: integer, minimum: 10, maximum: 86400 }
       responses:
         "200":
           description: The sandbox, with its new expires_at once it runs.
@@ -370,6 +819,62 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
+  /sandboxes/{id}/terminals:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [terminal]
+      operationId: createTerminal
+      summary: A single-use address for one terminal into it
+      description: |
+        A login shell as root (in /root; the sandbox's files are in /work).
+        The address carries a ticket that opens one WebSocket (GET /terminal),
+        once, within 60 seconds, from any page: hand it only to someone who
+        may type in the sandbox. Ending the terminal ends the shell, not the
+        sandbox, which still ends when its time is up. The body is optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TerminalRequest" }
+      responses:
+        "200":
+          description: The address to open
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Terminal" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+  /terminal:
+    get:
+      tags: [terminal]
+      operationId: openTerminal
+      summary: The terminal WebSocket
+      description: |
+        A WebSocket upgrade, authorized by the ticket alone, so a browser can
+        open it without the key. Every message is binary: one type byte, then
+        the payload. These are the dashboard's VPS terminal's frames:
+        - 0 data: UTF-8 bytes typed (to the sandbox) or printed (from it)
+        - 1 resize: to the sandbox, JSON {"cols": N, "rows": N}
+        - 3 exit: from the sandbox, JSON {"code": N}, the shell's exit code;
+          when the sandbox ended, code is -1 and reason says why. Then the
+          socket closes.
+        The server pings every 25 seconds.
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "101": { description: Switching to the WebSocket protocol }
+        "403": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     sandboxKey:
@@ -402,19 +907,78 @@ components:
         error: { type: string }
         code:
           type: string
-          enum: [invalid_request, unauthorized, not_found, not_ready, conflict, gone, too_large, no_credits, rate_limited, no_capacity, unavailable, failed, not_implemented, internal]
+          enum: [invalid_request, unauthorized, not_found, not_ready, conflict, gone, too_large, no_credits, rate_limited, no_capacity, unavailable, failed, not_implemented, internal, paused, pausing, not_supported]
         field: { type: string }
+        balance: { type: number, description: "no_credits: the person's credits now" }
+        needed: { type: number, description: "no_credits: what this would have needed" }
+        add_credits_url: { type: string, description: "no_credits: where a person adds credits" }
     Template:
       type: object
+      description: A built-in template.
       required: [name, description, image, memory_mb, cpus]
       properties:
         name: { type: string, enum: [base, python, node, browser] }
+        kind: { type: string, enum: [built-in], description: "In the list of all (GET /templates)." }
         description: { type: string }
         image: { type: string }
         packages: { type: array, items: { type: string } }
         memory_mb: { type: integer, description: "What a sandbox of it gets unless it asks for other." }
         min_memory_mb: { type: integer, description: "The least it may ask for, when more than 512." }
         cpus: { type: number }
+    TemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [dockerfile]
+      properties:
+        dockerfile: { type: string, maxLength: 65536, description: "Each FROM an image pinned by tag or digest (not latest), or an earlier stage; the last not scratch. No build arguments in a FROM." }
+        files:
+          type: object
+          maxProperties: 100
+          additionalProperties: { type: string }
+          description: "Text files beside the Dockerfile, for its COPY and ADD lines: a relative path (app/main.py) to its text. 1 MiB in all."
+        description: { type: string, maxLength: 200 }
+        memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], default: 512, description: "Its sandboxes' memory unless they ask for other." }
+        cpus: { type: integer, enum: [1, 2], default: 1 }
+        start: { type: string, maxLength: 4096, description: "A shell command started in the background in /work before the snapshot (its output in /var/log/meshly-start.log): its sandboxes start with it running." }
+        ready: { type: string, maxLength: 4096, description: "A shell command tried each second, up to 2 minutes, until it succeeds, before the snapshot; the build fails if it never does." }
+    TemplateVersion:
+      type: object
+      required: [version, state, created_at]
+      properties:
+        version: { type: integer, minimum: 1 }
+        state: { type: string, enum: [building, ready, failed] }
+        error: { type: string, description: "Why it failed." }
+        progress:
+          type: object
+          description: "While it builds: its step (queued, image, boot, setup, snapshot), as a starting sandbox's."
+          properties:
+            step: { type: string }
+            percent: { type: integer }
+            detail: { type: string }
+        created_at: { type: string, format: date-time }
+        built_at: { type: string, format: date-time }
+    YourTemplate:
+      type: object
+      description: A template of yours, made from a Dockerfile (decision 0065).
+      required: [name, kind, description, image, memory_mb, cpus, state, version, latest, created_at, updated_at]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [yours] }
+        description: { type: string }
+        image: { type: string, description: "Its Dockerfile's last stage's base image." }
+        memory_mb: { type: integer }
+        cpus: { type: number }
+        state: { type: string, enum: [building, ready, failed], description: "ready when a version is (version); else its newest version's state." }
+        version: { type: integer, description: "The version sandboxes get: the newest that built. 0: none yet." }
+        latest: { $ref: "#/components/schemas/TemplateVersion" }
+        dockerfile: { type: string, description: "GET /templates/{name} only, as are files, start, ready, log and versions: what its newest version was made from." }
+        files: { type: object, additionalProperties: { type: string } }
+        start: { type: string }
+        ready: { type: string }
+        log: { type: string, description: "The end of its newest build's output (16 KiB)." }
+        versions: { type: array, items: { $ref: "#/components/schemas/TemplateVersion" }, description: "Newest first." }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Internet:
       type: object
       additionalProperties: false
@@ -429,13 +993,15 @@ components:
       type: object
       additionalProperties: false
       properties:
-        template: { type: string, enum: [base, python, node, browser], description: "Default base." }
+        template: { type: string, maxLength: 64, description: "A built-in template (base, python, node, browser), or one of yours: my-app (its newest version that built) or my-app:3. Default base." }
         image: { type: string, description: "A custom template's image, pinned by tag or digest (not latest).", maxLength: 512 }
         packages: { type: array, maxItems: 100, items: { type: string }, description: "A custom template's system packages, installed with internet when it is made." }
         build: { type: string, maxLength: 65536, description: "A custom template's shell script, run once with internet when it is made." }
         memory_mb: { type: integer, enum: [512, 1024, 2048, 4096], description: "Default: its template's (512; browser 2048)." }
         cpus: { type: integer, enum: [1, 2], description: "Default: its template's (1; browser 2)." }
-        timeout_seconds: { type: integer, minimum: 10, maximum: 3600, default: 300, description: "How long it lives once it runs." }
+        timeout_seconds: { type: integer, minimum: 10, maximum: 86400, default: 300, description: "How long it lives once it runs." }
+        on_timeout: { type: string, enum: [end, pause], default: end, description: "What its time running out does: end it, or pause it (decision 0061). pause needs a machine that can pause sandboxes (503 otherwise)." }
+        on_machine_loss: { type: string, enum: [fail, restart], default: fail, description: "What its machine going offline for 2 minutes does: fail it, or start it again on another machine, from its template, with its volumes as their newest copy left them (decision 0067). Its memory is lost. restart needs the platform to keep copies (503 otherwise)." }
         metadata:
           type: object
           maxProperties: 16
@@ -444,27 +1010,45 @@ components:
         internet:
           $ref: "#/components/schemas/Internet"
           description: "The websites it may reach. Without it, no network at all."
+        secrets:
+          type: array
+          maxItems: 20
+          items: { type: string }
+          description: "Names of your API keys (PUT /secrets/{name}) its programs may use: each one's variable holds a placeholder, and its machine adds the key in calls to the key's websites, which it may reach too (decision 0063)."
+        fixed_address:
+          type: boolean
+          description: "Its internet leaves from its gateway's fixed address, never its machine's (decision 0064). Default false."
+        volumes:
+          type: array
+          maxItems: 2
+          items: { $ref: "#/components/schemas/VolumeRef" }
+          description: "Your volumes it has, and where: what it writes there is kept for the next sandbox made with them (decision 0066)."
     Sandbox:
       type: object
       required: [id, template, image, state, memory_mb, cpus, timeout_seconds, created_at]
       properties:
         id: { type: string }
-        template: { type: string, description: "A built-in template's name, or custom." }
+        template: { type: string, description: "A built-in template's name, one of yours as name:version, or custom." }
         image: { type: string }
-        state: { type: string, enum: [starting, running, ended, failed] }
+        state: { type: string, enum: [starting, running, pausing, paused, ended, failed], description: "pausing: its machine saves it; paused: saved and switched off (decision 0061)." }
         progress:
           type: object
           description: While it starts.
           properties:
-            step: { type: string, enum: [queued, place, image, boot, setup] }
+            step: { type: string, enum: [queued, place, image, boot, setup, resume] }
             percent: { type: integer }
             detail: { type: string }
-        end_reason: { type: string, enum: [deleted, timeout] }
+        end_reason: { type: string, enum: [deleted, timeout, no_credits, paused_too_long], description: "no_credits: its account ran out of credits (decision 0052). paused_too_long: it was paused for 7 days (decision 0061)." }
         memory_mb: { type: integer }
         cpus: { type: number }
         timeout_seconds: { type: integer }
         created_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time, description: "While it runs: when it ends unless its time changes." }
+        on_timeout: { type: string, enum: [end, pause] }
+        on_machine_loss: { type: string, enum: [fail, restart], description: "What its machine going offline does (decision 0067)." }
+        restarts: { type: integer, description: "The times it started again: on another machine when its own went offline, or on its own when that lost the control plane for a while." }
+        expires_at: { type: string, format: date-time, description: "While it runs: when its time runs out unless it changes. While it is paused: when it ends unless it is resumed." }
+        paused_at: { type: string, format: date-time, description: "While it is pausing or paused: when it was paused." }
+        paused_mb: { type: integer, description: "While it is paused: the memory its machine saved, in MB." }
         ended_at: { type: string, format: date-time }
         error: { type: string, description: "A failed sandbox: why." }
         metadata: { type: object, additionalProperties: { type: string } }
@@ -475,6 +1059,59 @@ components:
           properties:
             allow: { type: array, items: { type: string } }
             blocked: { type: array, items: { type: string } }
+        previews: { type: array, items: { $ref: "#/components/schemas/Preview" }, description: "While it is starting, running or paused: its shared ports (decision 0062)." }
+        secrets: { type: array, items: { type: string }, description: "The names of the API keys it was made with (decision 0063)." }
+        outgoing_address: { type: string, description: "With a fixed outgoing address: the address websites see its connections come from, its gateway's (decision 0064)." }
+        volumes: { type: array, items: { $ref: "#/components/schemas/VolumeRef" }, description: "Your volumes it has, and where (decision 0066)." }
+    Volume:
+      type: object
+      description: A disk that outlives sandboxes (decision 0066).
+      required: [name, size_gb, state, created_at]
+      properties:
+        name: { type: string }
+        size_gb: { type: integer }
+        state: { type: string, enum: [new, ready, in_use], description: "new: no sandbox has had it yet, so it holds nothing. ready: it holds what sandboxes wrote to it. in_use: the sandbox in sandbox has it now." }
+        sandbox: { type: string, description: "in_use: the sandbox that has it." }
+        unavailable: { type: string, description: "Why no sandbox can have it now: its machine is offline, no longer runs sandboxes, or was removed; with a copy, when it moves to another machine." }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, description: "When a sandbox last got it." }
+        copied_at: { type: string, format: date-time, description: "When its newest copy off its machine was made (decision 0067): if its machine dies, it moves to another as it was then." }
+    VolumeRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, pattern: "^[a-z][a-z0-9-]{0,39}$" }
+        size_gb: { type: integer, minimum: 1, maximum: 20, default: 5 }
+    VolumeRef:
+      type: object
+      additionalProperties: false
+      required: [name, path]
+      properties:
+        name: { type: string, description: "One of your volumes." }
+        path:
+          type: string
+          maxLength: 200
+          pattern: "^(/[A-Za-z0-9._-]+)+$"
+          description: "Where the sandbox has it: an absolute folder, made if missing, such as /data or /work/cache. Not /, /var, nor under /proc, /sys, /dev, /run, /boot, /etc, /usr, /bin, /sbin, /lib*, /tmp; not inside another of its volumes."
+    Secret:
+      type: object
+      description: An API key, without its value (decision 0063).
+      required: [name, hosts, created_at, updated_at]
+      properties:
+        name: { type: string }
+        hosts: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Preview:
+      type: object
+      description: A shared port and its link (decision 0062).
+      required: [port, url]
+      properties:
+        port: { type: integer }
+        url: { type: string, format: uri, description: "Anyone with it can open what listens on the port while the sandbox runs." }
+        dev: { type: boolean }
+        allow: { type: array, items: { type: string }, description: "Only these addresses or ranges may open it; none: anyone with the link." }
     ExecRequest:
       type: object
       additionalProperties: false
@@ -518,3 +1155,15 @@ components:
         size: { type: integer }
         mode: { type: string, description: "Octal, for example 644." }
         modified_at: { type: string, format: date-time }
+    TerminalRequest:
+      type: object
+      description: Give both, or neither; with only one the terminal is 80 by 24.
+      properties:
+        cols: { type: integer, default: 80, description: "Its first width, 10 to 1000; others are brought into that range." }
+        rows: { type: integer, default: 24, description: "Its first height, 2 to 500; others are brought into that range." }
+    Terminal:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url: { type: string, description: "wss:// address of GET /terminal, with the ticket" }
+        expires_at: { type: string, format: date-time }

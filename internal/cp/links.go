@@ -31,7 +31,8 @@ import (
 // the platform's domain keeps it inside Cloudflare's free certificate, and a
 // VPS name starts with a letter, so the name and port never blur. nginx
 // must send these names to the control plane, ahead of apps' (operations.md).
-// Empty: no links.
+// Empty: no links. Sandboxes' preview links (sandboxpreview.go, decision
+// 0062) have the same shape, with a preview's name where a VPS's goes.
 
 const (
 	maxVPSPorts = 10  // ports with a link, per VPS
@@ -43,7 +44,8 @@ type linkPattern struct {
 	scheme, port string // the link's scheme, and its port ("" for the scheme's own)
 	host         string // with {port} and {name}
 	re           *regexp.Regexp
-	portFirst    bool // {port} comes before {name}: the first group is the port
+	pre          *regexp.Regexp // sandboxes' preview links (sandboxpreview.go)
+	portFirst    bool           // {port} comes before {name}: the first group is the port
 }
 
 // linkLikeName is an app name shaped like a VPS link's first label: kept for
@@ -69,13 +71,27 @@ func parseLinkURL(raw string) (*linkPattern, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &linkPattern{scheme: u.Scheme, port: u.Port(), host: host, re: re,
+	pre, err := previewHost(host)
+	if err != nil {
+		return nil, err
+	}
+	return &linkPattern{scheme: u.Scheme, port: u.Port(), host: host, re: re, pre: pre,
 		portFirst: strings.Index(host, "{port}") < strings.Index(host, "{name}")}, nil
 }
 
 // match says which VPS and port a request's host is a link to.
 func (p *linkPattern) match(host string) (name string, port int, ok bool) {
-	m := p.re.FindStringSubmatch(host)
+	return p.matchWith(p.re, host)
+}
+
+// matchPreview says which sandbox preview, by its name, and port a request's
+// host is a link to (sandboxpreview.go).
+func (p *linkPattern) matchPreview(host string) (name string, port int, ok bool) {
+	return p.matchWith(p.pre, host)
+}
+
+func (p *linkPattern) matchWith(re *regexp.Regexp, host string) (name string, port int, ok bool) {
+	m := re.FindStringSubmatch(host)
 	if m == nil {
 		return "", 0, false
 	}
@@ -109,13 +125,15 @@ func (p *linkPattern) url(name string, port int) string {
 	return p.scheme + "://" + h + "/"
 }
 
-// linkTarget is where a visit goes: a port of a VPS, on its machine now.
+// linkTarget is where a visit goes: a port of a VPS, or of a sandbox
+// (sandboxpreview.go), on its machine now.
 type linkTarget struct {
 	id, name, machine string
 	gen               int64
 	port              int
 	dev               bool   // a dev server: it sees localhost as the host it was asked for
 	visitor           string // the visitor's address, when known for sure (decision 0042)
+	sandbox           bool   // a sandbox's preview: id is the sandbox's
 }
 
 type linkKey struct{}
@@ -136,6 +154,9 @@ func (s *Server) setupLinks() error {
 			if !ok {
 				return nil, errors.New("not a VPS link")
 			}
+			if t.sandbox {
+				return s.dialSandboxPort(t)
+			}
 			return s.openStream(t.machine, proto.TunnelOpen{Op: proto.TunnelPort, VPS: t.id, Port: t.port})
 		},
 		MaxIdleConns:          512,
@@ -150,8 +171,9 @@ func (s *Server) setupLinks() error {
 			t := pr.In.Context().Value(linkKey{}).(linkTarget)
 			// One pool of connections per VPS placement and port: a VPS that
 			// moved is reached on its new machine, never through the old one.
+			// (A sandbox's id has an underscore, which no host has.)
 			pr.Out.URL.Scheme = "http"
-			pr.Out.URL.Host = fmt.Sprintf("%s-g%d-p%d.vps.invalid", t.id, t.gen, t.port)
+			pr.Out.URL.Host = fmt.Sprintf("%s-g%d-p%d.vps.invalid", strings.ReplaceAll(t.id, "_", "-"), t.gen, t.port)
 			pr.Out.Host = pr.In.Host
 			if t.dev {
 				// A dev server (Vite, webpack) answers only names it knows; it
@@ -178,6 +200,11 @@ func (s *Server) setupLinks() error {
 				return // the visitor left
 			}
 			t, _ := r.Context().Value(linkKey{}).(linkTarget)
+			if t.sandbox {
+				title, text := previewErrorText(t, err.Error())
+				previewPage(w, http.StatusBadGateway, title, text)
+				return
+			}
 			title, text := linkErrorText(t, err.Error())
 			linkPage(w, http.StatusBadGateway, title, text)
 		},
@@ -209,10 +236,16 @@ func linkErrorText(t linkTarget, why string) (title, text string) {
 		"It runs on a Meshly VPS, but its machine couldn't carry the visit (" + why + "). Try again in a minute."
 }
 
-// linkRouter sends visits to VPS links to them, and everything else on.
+// linkRouter sends visits to VPS links and sandboxes' preview links to them,
+// and everything else on.
 func (s *Server) linkRouter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, port, ok := s.links.match(requestHost(r.Host))
+		host := requestHost(r.Host)
+		if name, port, ok := s.links.matchPreview(host); ok {
+			s.serveSandboxPreview(w, r, name, port)
+			return
+		}
+		name, port, ok := s.links.match(host)
 		if !ok {
 			next.ServeHTTP(w, r)
 			return
@@ -351,6 +384,11 @@ func linkDownText(v vpsRow) (title, text string) {
 
 // linkPage is a small page that says what a link can't do now.
 func linkPage(w http.ResponseWriter, code int, title, text string) {
+	linkPageAs(w, code, title, text, "A Meshly VPS link")
+}
+
+// linkPageAs is linkPage, signed with what kind of link it is.
+func linkPageAs(w http.ResponseWriter, code int, title, text, kind string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
@@ -358,8 +396,8 @@ func linkPage(w http.ResponseWriter, code int, title, text string) {
 <title>%s</title><style>body{font:16px/1.55 system-ui,sans-serif;max-width:36rem;margin:15vh auto;padding:0 1rem;color:#1c2024}
 h1{font-size:1.35rem;margin:0 0 .5rem}p{color:#4a5159;margin:0 0 1rem}small{color:#80868b}
 @media(prefers-color-scheme:dark){body{background:#111;color:#eee}p{color:#bbb}}</style></head>
-<body><h1>%s</h1><p>%s</p><small>A Meshly VPS link</small></body></html>
-`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(text))
+<body><h1>%s</h1><p>%s</p><small>%s</small></body></html>
+`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(text), html.EscapeString(kind))
 }
 
 // --- the owner's side

@@ -293,14 +293,19 @@ func (s *Server) gatewayCheckIn(id string, req *proto.GatewaySyncRequest) (int64
 	}
 	defer tx.Rollback()
 	now := nowMS()
-	var key, gwErr string
+	var key, gwErr, pin string
 	var version int64
-	if err := tx.QueryRow(`SELECT public_key, error, version FROM gateways WHERE id = ? FOR UPDATE`, id).Scan(&key, &gwErr, &version); err != nil {
+	var proxyPort int
+	if err := tx.QueryRow(`SELECT public_key, error, version, proxy_port, proxy_pin FROM gateways WHERE id = ? FOR UPDATE`, id).
+		Scan(&key, &gwErr, &version, &proxyPort, &pin); err != nil {
 		return 0, err
 	}
+	if req.ProxyPort < 0 || req.ProxyPort > 65535 || len(req.ProxyPin) > 64 {
+		req.ProxyPort, req.ProxyPin = 0, ""
+	}
 	addrs := strings.Join(req.Addresses, ",")
-	if _, err := tx.Exec(`UPDATE gateways SET public_key = ?, last_seen = ?, applied = ?, error = ?, addresses = ? WHERE id = ?`,
-		req.PublicKey, now, req.HaveVersion, req.Error, addrs, id); err != nil {
+	if _, err := tx.Exec(`UPDATE gateways SET public_key = ?, last_seen = ?, applied = ?, error = ?, addresses = ?, proxy_port = ?, proxy_pin = ? WHERE id = ?`,
+		req.PublicKey, now, req.HaveVersion, req.Error, addrs, req.ProxyPort, req.ProxyPin, id); err != nil {
 		return 0, err
 	}
 	if req.Error != gwErr && req.Error != "" {
@@ -314,10 +319,17 @@ func (s *Server) gatewayCheckIn(id string, req *proto.GatewaySyncRequest) (int64
 	var machines []string
 	if req.PublicKey != key {
 		machines = machinesOnGateway(tx, id)
-		for _, m := range machines {
-			bumpVersion(tx, m)
-		}
 		log.Printf("gateways: %s's WireGuard key is %s", id, req.PublicKey)
+	}
+	if req.ProxyPort != proxyPort || req.ProxyPin != pin { // sandboxes' filters reach it there (decision 0064)
+		machines = append(machines, egressMachinesOf(tx, id, "")...)
+		if req.ProxyPort > 0 {
+			log.Printf("gateways: %s takes sandboxes' connections on port %d", id, req.ProxyPort)
+		}
+	}
+	machines = slices.Compact(slices.Sorted(slices.Values(machines)))
+	for _, m := range machines {
+		bumpVersion(tx, m)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -368,6 +380,9 @@ ORDER BY v.net_ip`, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return st, err
+	}
+	if st.Sandboxes, err = s.gatewaySandboxes(id); err != nil { // decision 0064
 		return st, err
 	}
 	rows, err = s.db.Query(`SELECT ip, local_ip FROM gateway_ips WHERE gateway_id = ? ORDER BY ip`, id)
@@ -439,6 +454,9 @@ ORDER BY idx FOR UPDATE`)
 				moved[m] = true
 			}
 			mr.Close()
+		}
+		for _, m := range egressMachinesOf(tx, "", o) { // sandboxes leaving from it
+			moved[m] = true
 		}
 	}
 	for m := range moved {

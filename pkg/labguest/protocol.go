@@ -108,8 +108,23 @@ type Request struct {
 	Hostname string `json:"hostname,omitempty"`
 	Seed     []byte `json:"seed,omitempty"`
 	TmpMB    int    `json:"tmp_mb,omitempty"`
+	// Wake: an init for a paused sandbox that just resumed (decision 0061),
+	// not a new copy: it keeps its machine id. (A guest agent from before
+	// this field gives it a new one, which does no harm.)
+	Wake bool `json:"wake,omitempty"`
 	// Net: an init's or a net op's network card settings (sandbox_net.go).
 	Net *NetConfig `json:"net,omitempty"`
+	// Port is the port a dial joins, on the sandbox's own loopback
+	// (sandbox_dial.go).
+	Port int `json:"port,omitempty"`
+	// CA: an init's certificate authority, in PEM, that the sandbox's
+	// machine's filter signs with when it adds API keys (decision 0063,
+	// sandbox_env.go). With it, an init's Env is the variables every later
+	// run, exec and shell gets: the keys' placeholders.
+	CA string `json:"ca,omitempty"`
+	// Volumes: what a mount mounts, or an unmount writes out and unmounts
+	// (decision 0066, sandbox_volumes.go).
+	Volumes []VolumeMount `json:"volumes,omitempty"`
 }
 
 // ExecResult answers an exec, with the Labs API's field names.
@@ -132,6 +147,12 @@ type Pong struct {
 	Ops string `json:"ops,omitempty"`
 	// Net is SandboxNet when it answers the net op too.
 	Net string `json:"net,omitempty"`
+	// Dial is SandboxDial when it answers the dial op too.
+	Dial string `json:"dial,omitempty"`
+	// Env is SandboxEnv when an init takes a CA and variables too.
+	Env string `json:"env,omitempty"`
+	// Vol is SandboxVolumes when it answers the mount and unmount ops too.
+	Vol string `json:"vol,omitempty"`
 }
 
 // PTYReply answers a pty request before the frames start.

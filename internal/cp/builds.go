@@ -495,6 +495,10 @@ func (s *Server) handleDeployBuild(w http.ResponseWriter, r *http.Request, u acc
 	case rec.state == "expired":
 		fail(w, 409, "its organization's lease ended: deploy it again")
 		return
+	case s.refusePaused(w, rec.state):
+		return
+	case rec.orgID == "" && s.refuseNoCredits(w, rec.createdBy, "it can't be deployed"):
+		return
 	}
 	changed, rolling, err := s.redeploy(rec.id, bs[0].Digest)
 	if err != nil {
