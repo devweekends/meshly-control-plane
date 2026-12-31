@@ -121,13 +121,20 @@ type Config struct {
 	// community, every VPS in the community cloud as well; all, every VPS.
 	// It applies once a gateway is set up.
 	VPSEgress string
+	// SandboxEgress is the same for sandboxes with the internet (decision
+	// 0064): optin (or empty), those made with internet.fixed_address;
+	// community, every community-cloud sandbox as well; all, every sandbox.
+	// It applies once a gateway runs.
+	SandboxEgress string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration
 	// Copies is where VPS copies are kept (vpscopies.go): a folder or an S3
 	// bucket; no URL = no copies. CopyEvery is how often a machine sends what
 	// changed; 0 = a minute.
-	Copies    objstore.Config
+	Copies objstore.Config
+	// Billing is how people pay and what happens at zero (billing.go, decision 0052).
+	Billing   BillingConfig
 	CopyEvery time.Duration
 }
 
@@ -140,7 +147,13 @@ type Server struct {
 	registry http.Handler
 	waits    *notifier
 	assign   chan struct{}
-	vault    *vault // nil without SECRETS_KEY
+	// billingKick runs the stop at zero now (billing.go): after a purchase or a gift.
+	billingKick chan struct{}
+	// packs are what people can buy; providers, the card and wallet checkouts set
+	// up (payments.go). None is built in yet.
+	packs     []pack
+	providers map[string]paymentProvider
+	vault     *vault // nil without SECRETS_KEY
 	// egressTransport calls the APIs behind /egress (public addresses only).
 	egressTransport http.RoundTripper
 	egressLimit     *egressLimiter
@@ -236,6 +249,10 @@ func New(cfg Config) (*Server, error) {
 	if err := checkDomainsConfig(&cfg); err != nil {
 		return nil, err
 	}
+	packs, err := parsePacks(cfg.Billing.Packs)
+	if err != nil {
+		return nil, fmt.Errorf("BILLING_PACKS: %w", err)
+	}
 	if cfg.CopyEvery <= 0 {
 		cfg.CopyEvery = time.Minute
 	}
@@ -295,7 +312,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	resolver := newResolver(cfg.DomainsResolver)
 	rc := newRegistryClient(cfg.PrivateRegistries)
-	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), stopping: make(chan struct{}), vault: vault,
+	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get,
 		imageLimit: &egressLimiter{rate: imageLookRate, burst: imageLookBurst, buckets: map[string]*bucket{}},
@@ -350,6 +367,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /agent/v1/vps/{id}/packs/{pack}", s.handleVPSGetPack)
 	mux.HandleFunc("POST /agent/v1/vps/{id}/copies", s.handleVPSCommitCopy)
 	mux.HandleFunc("GET /agent/v1/vps/{id}/copy", s.handleVPSCopyMap)
+	// The same for sandbox volumes' copies (sandboxsurvival.go, decision 0067).
+	mux.HandleFunc("PUT /agent/v1/volumes/{id}/packs/{pack}", s.handleVPSPutPack)
+	mux.HandleFunc("GET /agent/v1/volumes/{id}/packs/{pack}", s.handleVPSGetPack)
+	mux.HandleFunc("POST /agent/v1/volumes/{id}/copies", s.handleVPSCommitCopy)
+	mux.HandleFunc("GET /agent/v1/volumes/{id}/copy", s.handleVPSCopyMap)
 	mux.HandleFunc("POST /agent/v1/vps/{id}/log", s.handleVPSLog)
 	mux.HandleFunc("GET /agent/v1/vps/{id}/log/{batch}", s.handleVPSLogBatch)
 	// Admin-token API for the fyp CLI (the member token may run workloads).
@@ -377,16 +399,36 @@ func (s *Server) Handler() http.Handler {
 	// The Sandbox API (sandboxes.go, contracts/sandbox-api.yaml, decision
 	// 0046): agent sandboxes, with a sandbox key a person makes on the dashboard.
 	mux.HandleFunc("GET /sandbox/v1/templates", s.handleSandboxTemplates)
+	mux.HandleFunc("GET /sandbox/v1/templates/{name}", s.handleSandboxTemplateGet) // sandboxtemplates.go, decision 0065
+	mux.HandleFunc("PUT /sandbox/v1/templates/{name}", s.handleSandboxTemplatePut) // a new version, built
+	mux.HandleFunc("DELETE /sandbox/v1/templates/{name}", s.handleSandboxTemplateDelete)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes", s.handleSandboxCreate)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes", s.handleSandboxList)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}", s.handleSandboxGet)
 	mux.HandleFunc("DELETE /sandbox/v1/sandboxes/{id}", s.handleSandboxDelete)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/timeout", s.handleSandboxTimeout)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/internet", s.handleSandboxInternet) // decision 0049
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/pause", s.handleSandboxPause)       // decision 0061
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/resume", s.handleSandboxResume)     // decision 0061
+	// Preview links (decision 0062, sandboxpreview.go).
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/previews", s.handleSandboxPreviewShare)
+	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/previews", s.handleSandboxPreviewList)
+	mux.HandleFunc("DELETE /sandbox/v1/sandboxes/{id}/previews/{port}", s.handleSandboxPreviewClose)
 	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/exec", s.handleSandboxExec)
 	mux.HandleFunc("PUT /sandbox/v1/sandboxes/{id}/files", s.handleSandboxPutFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files", s.handleSandboxGetFile)
 	mux.HandleFunc("GET /sandbox/v1/sandboxes/{id}/files/list", s.handleSandboxListFiles)
+	mux.HandleFunc("POST /sandbox/v1/sandboxes/{id}/terminals", s.handleSandboxTerminal) // decision 0053
+	mux.HandleFunc("GET /sandbox/v1/terminal", s.handleSandboxTerminalSocket)
+	// API keys (decision 0063, sandboxsecrets.go).
+	mux.HandleFunc("GET /sandbox/v1/secrets", s.handleSandboxSecretList)
+	mux.HandleFunc("PUT /sandbox/v1/secrets/{name}", s.handleSandboxSecretPut)
+	mux.HandleFunc("DELETE /sandbox/v1/secrets/{name}", s.handleSandboxSecretDelete)
+	// Volumes (decision 0066, sandboxvolumes.go).
+	mux.HandleFunc("GET /sandbox/v1/volumes", s.handleSandboxVolumeList)
+	mux.HandleFunc("POST /sandbox/v1/volumes", s.handleSandboxVolumeCreate)
+	mux.HandleFunc("GET /sandbox/v1/volumes/{name}", s.handleSandboxVolumeGet)
+	mux.HandleFunc("DELETE /sandbox/v1/volumes/{name}", s.handleSandboxVolumeDelete)
 	mux.HandleFunc("GET /v1/routes", s.member(s.handleRoutes))
 	mux.HandleFunc("POST /v1/workloads", s.member(s.handleCreateWorkload))
 	mux.HandleFunc("GET /v1/workloads", s.member(s.handleListWorkloads))
@@ -395,7 +437,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/users/admin", s.admin(s.handleMakeAdmin))
 	s.webRoutes(mux)
 	if s.links != nil {
-		return s.linkRouter(mux) // VPS links by their host (links.go)
+		return s.linkRouter(mux) // VPS links and sandbox previews by their host (links.go)
 	}
 	return mux
 }
@@ -683,7 +725,9 @@ WHERE i.workload_id = ? AND i.state = 'failed' AND i.digest = w.digest AND i.cre
 		// Its lab sessions stop with it (the agent stops their machines when
 		// paused, and they don't survive a restart): learners start again
 		// elsewhere at once rather than after labOfflineGrace.
-		if err := endMachineLabs(tx, machineID, "its lab machine left (paused or stopped by its owner)", now); err != nil {
+		// Paused sandboxes stay (decision 0061): the agent keeps their saved
+		// memory and disk, and they resume once it is back.
+		if err := endMachineLabs(tx, machineID, "its lab machine left (paused or stopped by its owner)", now, true); err != nil {
 			return err
 		}
 		if err := setStatus(tx, machineID, "offline", now); err != nil {
@@ -1083,6 +1127,25 @@ func (s *Server) handleDeleteWorkload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"removed": name})
 }
 
+// stopCopies stops every copy of a workload that holds capacity, in tx, and
+// bumps the version of each machine they ran on; it returns those machines,
+// to wake once tx commits.
+func stopCopies(tx *sql.Tx, workloadID string, now int64) []string {
+	machines := []string{}
+	rows, _ := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND state IN `+active, workloadID)
+	for rows.Next() {
+		var m string
+		rows.Scan(&m)
+		machines = append(machines, m)
+	}
+	rows.Close()
+	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, workloadID)
+	for _, m := range machines {
+		bumpVersion(tx, m)
+	}
+	return machines
+}
+
 // stopWorkload stops every instance of the workload. "removed" also frees its
 // name (the row stays for history); "expired" (an organization's lease ran
 // out) keeps the app listed until its consumer removes it.
@@ -1096,16 +1159,8 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 	if err := tx.QueryRow(`SELECT id FROM workloads WHERE name = ?`, name).Scan(&id); err != nil {
 		return 404, errors.New("no such workload")
 	}
-	machines := []string{}
-	rows, _ := tx.Query(`SELECT DISTINCT machine_id FROM instances WHERE workload_id = ? AND state IN `+active, id)
-	for rows.Next() {
-		var m string
-		rows.Scan(&m)
-		machines = append(machines, m)
-	}
-	rows.Close()
 	now := nowMS()
-	tx.Exec(`UPDATE instances SET state = 'stopped', tunnel = FALSE, updated_at = ?, `+endInstance+` WHERE workload_id = ? AND state IN `+active, now, now, id)
+	machines := stopCopies(tx, id, now)
 	var hosts []string // its custom domains, which go with it
 	if final == "removed" {
 		tx.Exec(`UPDATE workloads SET state = 'removed', name = name || '~' || ? WHERE id = ?`, strconv.FormatInt(now, 10), id)
@@ -1115,9 +1170,6 @@ func (s *Server) stopWorkload(name, final string) (int, error) {
 		}
 	} else {
 		tx.Exec(`UPDATE workloads SET state = ? WHERE id = ?`, final, id)
-	}
-	for _, m := range machines {
-		bumpVersion(tx, m)
 	}
 	if err := tx.Commit(); err != nil {
 		return 500, err

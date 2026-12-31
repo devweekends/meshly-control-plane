@@ -457,6 +457,55 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 2. **The owner says yes:** `sudo meshly labs internet on` on the machine (`off` to stop: running sandboxes lose it within seconds). `meshly status` then shows `internet  on`, and **Sandboxes > Machines** shows which machines give the internet. Websites see the machine's address, so only on machines whose owner accepts that.
 3. **Try it:** in the Sandboxes quick start choose **These websites** with `example.com`, then run `curl -sI https://example.com` in the sandbox; `curl https://github.com` fails with "Could not resolve host". The agent's log says `labs: sandbox … has the internet: example.com`.
 
+**Before sandbox preview links** (2026-12-30, [0062](decisions/0062-sandbox-preview-links.md)). Preview links ride on VPS links: they need `VPS_LINK_URL` and its nginx rule (above), which already matches their names (`5173-sbx….meshlycloud.com`). Without it, sharing a sandbox's port answers 409 and the dashboard shows no globe button. Then:
+
+1. **New lab tools:** the `labguest` built with this deploy has the dial call (`labguest/sandbox-dial/v1`). A machine reports `sandbox_preview` only then; its templates are made again once, in the background.
+2. **Try it:** in a sandbox run `nohup python3 -m http.server 8000 > /tmp/web.log 2>&1 &`, then the globe button on its row, port 8000. The link opens the folder listing; with the server stopped it says "Nothing answers on port 8000 of this sandbox". Every visit goes through this server, as for VPS links.
+
+**Before sandbox API keys** (2026-12-30, [0063](decisions/0063-sandbox-api-keys.md)). Keys are sealed with `SECRETS_KEY`: without it, keeping one answers 409 and the dashboard shows no Secrets card. nginx needs nothing new. Then, on a lab machine trusted with sandboxes:
+
+1. **New agent and lab tools:** the `labguest` built with this deploy takes the machine's authority and the placeholders in its `init` (`labguest/sandbox-env/v1`); templates are made again once, in the background. A machine reports `sandbox_secrets` only with the new tools and the internet on (`sudo meshly labs internet on`), since keys travel through its filter.
+2. **The machine's authority** is made by the agent the first time it checks: `sandbox-ca.key` (0600) and `sandbox-ca.crt` in its labs folder. Only that machine's sandboxes trust it. Keep the key as private as the agent's other files; deleting both makes a new one, which new sandboxes get (running ones keep the old until they start again).
+3. **Try it:** on the Sandboxes page, **Secrets**: variable `TEST_KEY`, key `hello-from-the-filter`, websites `httpbin.org`. Start a sandbox with it, then run `echo $TEST_KEY` (a `meshly-secret-…` placeholder) and `curl -s https://httpbin.org/headers -H "Authorization: Bearer $TEST_KEY"`: the answer's body shows `Bearer hello-from-the-filter`, because httpbin writes what it got back, which is why a key should only go to the API it belongs to. The agent's log says `labs: sandbox …: added its key TEST_KEY to a call to httpbin.org`.
+
+**Before a fixed outgoing address for sandboxes** (2026-12-30, [0064](decisions/0064-sandbox-fixed-outgoing-address.md)). It needs a gateway ([Gateways](#gateways)); without one, nothing changes and asking for it answers 409.
+
+1. **Update each gateway** ([Update one](#update-one)). The new `meshly-gateway` also listens on **TCP 443**, where machines' filters ask it to make sandboxes' connections. The installer opens 443 in ufw; open **TCP 443 from anywhere** in the provider's firewall too (the AWS security group). Its card in **Admin → Gateways** is fine either way: an older gateway, or 443 closed, just means sandboxes asking for a fixed address get no internet. It makes its own certificate the first time (`proxy.key`, 0600, and `proxy.crt` in `/var/lib/meshly-gateway`); keep them, or machines pick up the new one at their next sync.
+2. **New agents on lab machines:** a machine reports `sandbox_egress` with the internet on (`sudo meshly labs internet on`) and the new agent. Until one does, asking for a fixed address answers 503.
+3. **Choose whose sandboxes must use it:** `SANDBOX_EGRESS` in `meshly.env` (restart `meshly-cp`): `optin` (the default: only sandboxes made with `"fixed_address": true`), `community` (every sandbox with the internet on community machines, so a stranger's code never uses a volunteer's home address) or `all`. It applies only once a gateway runs.
+4. **Every byte goes in and out of the gateway**, as for VPSs: on AWS, both are billed.
+5. **Try it:** make a sandbox with `{"template": "base", "internet": {"allow": ["api.ipify.org"]}, "fixed_address": true}`, then run `curl -s https://api.ipify.org`: it prints the gateway's address, the same as the sandbox's `outgoing_address`. One made without it prints the machine's. The agent's log says `labs: sandbox …: goes out through the gateway at …`, and the gateway's (`sudo journalctl -u meshly-gateway -g meshly-out`) says `meshly-out: sandbox sbx_… of … to api.ipify.org:443 (…)`. Stop `meshly-gateway` for a moment: the curl fails, and doesn't fall back to the machine's address.
+
+**Before sandbox templates from a Dockerfile** (2026-12-30, [0065](decisions/0065-sandbox-templates-from-a-dockerfile.md)). The control plane makes its new tables itself; nginx needs nothing new. Then, on each lab machine trusted with sandboxes:
+
+1. **New agent and lab tools:** a machine reports `sandbox_dockerfile` with the agent from this deploy on. The `labguest` built with it adds each image's `ENV` to commands, and every template is made again once, in the background. Until a machine reports it, making a template answers 503 and the dashboard's **Your templates** card says so.
+2. **Podman builds the images:** `podman build` on the machine (Podman 4 or newer, which every lab machine has for its templates). Each build may use up to 30 minutes and the machine's disk under Podman's storage (`podman system df`; `podman image prune` clears old ones; their tags start `localhost/cc-labs-dockerfile:`).
+3. **The build's network:** since [0068](decisions/0068-template-builds-behind-the-filter.md), its `RUN` lines and its image pulls reach only public websites, through the sandboxes' filter (see **Before template builds behind the filter**).
+4. **Try it:** on the dashboard's Sandboxes page, **Your templates > New template**, keep the example, set **Start** to `cd /srv && python3 -m http.server 8000` and **Ready when** to `python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000')"`, and build. It shows **Building v1**, then **Ready · v1** after a few minutes; the file button shows its output. Then start a sandbox with `{"template": "my-app"}` and run `cat /srv/app.py` and `python3 -c "import urllib.request as u; print(u.urlopen('http://localhost:8000').status)"`: the file is there and the server answers 200 at once. The agent's log says `labs: built a template's Dockerfile as localhost/cc-labs-dockerfile:… (…)`. A Dockerfile with `RUN false` shows **Failed** with its output, and the version before stays in use.
+
+**Before template builds behind the filter** (2026-12-30, [0068](decisions/0068-template-builds-behind-the-filter.md)). Nothing to set on the control plane. With the agent from this deploy on, every template build (built-in, custom and Dockerfile) runs in a network namespace of its own (`cclab-b…`, gone when the build ends) with the sandboxes' filter, and Podman runs in it too (`nsenter`, from util-linux, which every Linux has) and downloads through the filter's proxy there. What that changes on a lab machine:
+
+1. **Builds reach only public websites,** by name, on ports 80 and 443. A build script that uses `git` over SSH, a registry on another port, or a server by its address fails, with the names it tried in its error.
+2. **Image pulls go through the proxy:** a registry mirror or cache on the owner's network (in `/etc/containers/registries.conf`) is refused like any private address. Public registries (Docker Hub, GHCR, Quay) work. Any `HTTPS_PROXY` the agent had is not used for builds.
+3. **Try it:** start a custom sandbox with `{"image": "python:3.12-slim", "packages": ["curl"], "build": "curl -m 5 -s http://192.168.1.1/ && echo REACHED || echo blocked; pip install requests"}`. The template is made: `curl` can't reach the private address (it has no route there), and `pip` installs from pypi.org through the filter. The agent's log has `labs: sandbox build fyp-labbake-… reached pypi.org`. A custom sandbox with `"image": "192.168.1.10:5000/x:1"` fails, and its error says "its filter turned away: 192.168.1.10:5000".
+
+**Before surviving a dead machine** (2026-12-30, [0067](decisions/0067-surviving-a-dead-machine.md)). It needs VPS copies turned on (`VPS_COPIES` and `SECRETS_KEY`, see **Before turning on VPS copies** above): volumes' copies go to the same store, under `volumes/<id>/`. Without them nothing changes: volumes stay on their machines and a sandbox with `on_machine_loss: "restart"` answers 503. The control plane makes its new table and columns itself, and gives every volume its copy key within a minute; nginx needs nothing new. Then, on each lab machine trusted with sandboxes:
+
+1. **New agent:** a machine reports `sandbox_copies` with the agent from this deploy on, when it keeps volumes and its lab store can clone files (it is made so: an XFS image when the disk itself can't clone; the agent's log says so if it can't). The dashboard's **Volumes** card says each volume's last copy.
+2. **The store grows:** each volume's copies take about its written size there once, then what changes. They are cleaned up as VPS copies are; a deleted volume's within the hour.
+3. **Try it:** start a sandbox with a volume and `"on_machine_loss": "restart"`, write a file into the volume, and wait a minute: the volume's row says **Copied** just now. Switch the machine off (or stop its agent with `sudo systemctl stop meshly-agent`). About 2 minutes after the machine goes offline the sandbox shows **Starting** again, and about 5 minutes after, it runs on another machine with the volume, the file in it, and its `restarts` at 1. Start the first machine again: its agent removes its old copy of the volume.
+
+**Before sandbox volumes** (2026-12-30, [0066](decisions/0066-sandbox-volumes.md)). The control plane makes its new table and columns itself; nginx needs nothing new. Then, on each lab machine trusted with sandboxes:
+
+1. **New agent and lab tools:** a machine reports `sandbox_volumes` with the agent and the `labguest` from this deploy on. Every template is made again once, in the background, with its two spare disks. Until a machine reports it, a sandbox with a volume answers 503 and the dashboard's **Volumes** card says so. Nothing new to install: volumes are made with `mkfs.ext4`, which lab machines already use for their disks.
+2. **Disk:** each volume is one sparse file in the agent's lab store, `labs/vps-store/volumes/<id>.img` under the agent's state folder. Making one needs free room for its whole size (plus the store's reserve); it then takes only what has been written (`du -h` shows it). A volume stays on its machine: removing the machine from the platform loses its volumes, so tell their owners first. Its files are removed within a minute of their owner deleting it.
+3. **Try it:** on the dashboard's Sandboxes page, **Volumes**, make `my-project` of 1 GB. Start a sandbox with it, with your sandbox key in `KEY`:
+   ```bash
+   curl -s https://meshlycloud.com/sandbox/v1/sandboxes -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+     -d '{"template": "base", "volumes": [{"name": "my-project", "path": "/data"}]}'
+   ```
+   Once it runs, its terminal (or `POST .../exec`) runs `df -h /data && echo kept > /data/a.txt`: `/data` is a disk of about 1 GB. The card shows **In use** with the sandbox's id, and a second sandbox with `my-project` answers 409. End it, start another the same way, and `cat /data/a.txt` says `kept`. The volume's file is on the machine of the first sandbox, and the second ran there too. Pause and resume one: `/data` is still there. Delete the volume once no sandbox has it, and its file goes from the machine.
+
 **Roll back by hand:**
 
 ```bash
@@ -551,6 +600,7 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
    - **Size:** 1 vCPU and 1 GB are plenty to start.
 2. **Open its ports** in the provider's firewall (on AWS, the security group):
    - UDP 51820 from anywhere, for the tunnels;
+   - TCP 443 from anywhere, for sandboxes' connections through it ([0064](decisions/0064-sandbox-fixed-outgoing-address.md));
    - SSH from your own address;
    - if it will give VPSs public addresses: **all TCP, all UDP and all ICMP from anywhere**. Visits to a VPS's address can come on any port, and the provider's firewall sees them before the gateway does. Leave this out and those visits never arrive.
 3. **Name it, if you want to.** The address VPSs reach is its IP, or a name that points at it. A name must be **DNS only**: Cloudflare's proxy doesn't carry UDP.
@@ -601,7 +651,13 @@ A complaint names an address, a time and often a port.
   sudo journalctl -k -g 'meshly-out' --since '2026-12-11 14:00' --until '2026-12-11 14:10'
   ```
 
-- **To stop it:** take its public address back, and tell its owner. A cut-off button isn't built yet.
+- **A sandbox** with a fixed address ([0064](decisions/0064-sandbox-fixed-outgoing-address.md)) also leaves from the gateway's own address. Its connections are in the gateway's own log, with the sandbox and its owner:
+
+  ```bash
+  sudo journalctl -u meshly-gateway -g 'meshly-out: sandbox' --since '2026-12-30 14:00' --until '2026-12-30 14:10'
+  ```
+
+- **To stop it:** take its public address back, and tell its owner. A cut-off button isn't built yet. A sandbox: its owner ends it, or taking its machine's trust away (the machines card on the **Sandboxes** page) ends the sandboxes there. An ended sandbox's token stops working within a sync. A button that ends one sandbox for the admin isn't built yet.
 
 ### Update one
 
@@ -654,6 +710,30 @@ sudo systemd-run --unit=podman-install -p MemoryMax=650M -p MemorySwapMax=2G -p 
 ```
 
 Join with `meshly join`, then add `-reserve-mem 200` to the agent's service: the default 512 MB reserve leaves nothing for apps on 1 GB. Oracle's agent (about 200 MB) and PCP (about 100 MB) are disabled on `meshly-amd-2` to make room; `meshly-amd-1` still runs them.
+
+## Billing and payments
+
+Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-billing.md)). Set these in `/etc/meshly/meshly.env` and restart the control plane:
+
+| Setting | What it does | Default |
+|---|---|---|
+| `BILLING_PACKS` | What people can buy: `PKR 1000=40000, PKR 5000=220000` (a price, and the credits it buys) | empty: nobody can buy |
+| `BILLING_BANK` | The account for bank transfers, Raast and wallets, as people should see it, lines between `\|`: `Meezan Bank\|Title: Meshly\|IBAN: PK00 MEZN 0000 0000 0000 0000\|Raast ID: 0300 0000000` | empty: no bank transfers |
+| `BILLING_SELLER` | Who sells, on receipts | Meshly |
+| `BILLING_GRACE` | How long a person may stay at zero before apps pause and VPSs power off; sandboxes end at once | `1h` |
+| `BILLING_DISK_RATE` | Credits an hour per GB of a VPS's disk, on or off | `1` |
+| `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.5` |
+| `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `60` |
+
+**Pick the pack price and the address rate together.** A credit is worth what a pack sells it for. At `PKR 1000=40000`, an app unit (60 credits an hour) costs about PKR 1.50 an hour, a 2-CPU, 4 GB sandbox about half of what E2B charges, and an address at 60 credits an hour about what AWS charges for one ($3.65 a month). Sell credits cheaper and raise `BILLING_IP_RATE` with them, or the addresses cost more than they bring in.
+
+**Confirming a payment.** Someone picks a pack and pays by transfer with its `MSH-…` reference; when they press **I've sent it**, every platform admin gets an email. Find the money in the bank account, then open **Admin, Payments** and press **Confirm** on the payment with that reference. They get the credits and an emailed receipt (`R-000001` onwards), and anything stopped for want of credits starts again within a minute. Money that came after the payment expired (14 days) or was cancelled can still be confirmed. **Refund** takes the credits back with a note they see; send the money back yourself.
+
+**Giving credits.** **Admin, People, Credits** gives a person credits or takes some back (a negative number), with a reason they see.
+
+**What to watch.** The control plane logs `billing:` lines when someone runs out, when things stop and start again, and `billing: …kept balance was … mended from the ledger` if the balance table and the ledger ever disagree (nothing stops that round). `meter: N lease(s) not billed this round` means some leases' bills failed; they are billed in a later round.
+
+**Test it by hand** on a dev stack: set `BILLING_PACKS` and `BILLING_BANK`, sign up a second account, buy a pack, confirm it as the admin, then take its credits back (**Credits**, a negative number) while it runs an app: the bar says credits are out, an hour later (or `BILLING_GRACE=2m`) the app shows **paused**, and giving credits back starts it again.
 
 ## What must survive
 

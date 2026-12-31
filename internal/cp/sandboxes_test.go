@@ -268,7 +268,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE, T
 		units          int
 	}
 	if err := s.db.QueryRow(`SELECT consumer_id, role, units FROM leases WHERE instance_id = ? AND end_at = 0`, sb.ID).Scan(&lease.consumer, &lease.role, &lease.units); err != nil ||
-		lease.consumer != aliceAcct.ID || lease.units != 2 {
+		lease.consumer != aliceAcct.ID || lease.units != 4 { // a core is 4 units, more than 512 MB's 2 (decision 0052)
 		t.Fatalf("its lease: %+v, %v", lease, err)
 	}
 	// Two minutes of it, billed: the credit history names the sandbox.
@@ -278,8 +278,8 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE, T
 	}
 	var paid int64
 	s.db.QueryRow(`SELECT COALESCE(-SUM(delta_mc), 0) FROM credit_ledger WHERE user_id = ? AND reason = ?`, aliceAcct.ID, "ran sandbox "+sb.ID+" (lab)").Scan(&paid)
-	if paid < 2*2*rateMC("lab") {
-		t.Fatalf("two minutes of a 512 MB sandbox cost %d mc", paid)
+	if paid < 2*4*rateMC("lab") {
+		t.Fatalf("two minutes of a 512 MB, 1-core sandbox cost %d mc", paid)
 	}
 
 	// Without the agent's tunnel, nothing reaches it.

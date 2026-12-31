@@ -22,17 +22,23 @@ package cp
 //     template's packages and build script install once, when the agent makes
 //     the template, with the internet.
 //   - Its time (timeout_seconds) starts when it is ready, and it never stops
-//     idle: it ends when its time is up, or when its caller ends it.
+//     idle: it ends when its time is up, or when its caller ends it. Its
+//     caller may pause it instead (sandboxpause.go, decision 0061): its
+//     machine saves its memory and disk and switches it off, and a resume
+//     carries on where it was, on the same machine; with on_timeout "pause",
+//     its time running out pauses it too.
 //   - Runs, files and lists go through the agent's tunnel straight to the
 //     guest agent (labguest's run, write, read and list); before a sandbox
 //     is ready, its agent sets its clock and gives it fresh randomness
 //     (labguest's init).
 //   - The person whose key made it pays for it on community machines, as for
-//     an app (a unit per 256 MB a minute), from the moment it is ready; on
-//     their organization's own trusted servers, nobody pays.
+//     an app (a unit a minute per 256 MB or quarter core, whichever is more;
+//     decision 0052), from the moment it is ready; on their organization's
+//     own trusted servers, nobody pays.
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +66,7 @@ const (
 	sandboxMaxLive        = 20  // sandboxes starting or running per person
 	sandboxDefaultSecs    = 300 // a sandbox's time once ready, unless it says
 	sandboxMinSecs        = 10
-	sandboxMaxSecs        = 3600
+	sandboxMaxSecs        = 86400
 	sandboxStartAllowance = 20 * time.Minute // a sandbox still starting after this failed
 	sandboxRunDefaultSecs = 60
 	sandboxMaxUpload      = 100 << 20
@@ -83,6 +89,7 @@ var (
 // asks for others, and never less memory than its least.
 type sandboxTemplate struct {
 	Name        string   `json:"name"`
+	Kind        string   `json:"kind,omitempty"` // built-in (in the list of all, GET /templates)
 	Description string   `json:"description"`
 	Image       string   `json:"image"`
 	Packages    []string `json:"packages,omitempty"`
@@ -91,6 +98,11 @@ type sandboxTemplate struct {
 	CPUs        float64  `json:"cpus"`
 	Build       string   `json:"-"`
 	Setup       string   `json:"-"`
+	// One of a person's, from a Dockerfile (sandboxtemplates.go, decision
+	// 0065): its version's id, Dockerfile and files, and the machines that
+	// built it.
+	id, dockerfile, machines string
+	files                    map[string]string
 }
 
 // sandboxSetup runs in every template before its snapshot is taken.
@@ -204,10 +216,11 @@ func sandboxTemplateNamed(name string) (sandboxTemplate, bool) {
 // sandboxMachine is the machine a sandbox runs: the same name for all, so
 // every sandbox of one template, memory and CPUs restores one snapshot. It
 // has a network card from its template on (NIC), so that any sandbox can be
-// given the internet (decision 0049); unconnected, it reaches nothing.
+// given the internet (decision 0049); unconnected, it reaches nothing. And
+// spare disks, so that any sandbox can be given volumes (decision 0066).
 func sandboxMachine(image string, packages []string, build, setup string, mem int, cpus float64) proto.LabMachineSpec {
 	return proto.LabMachineSpec{Name: "sandbox", Main: true, Image: image, Packages: packages, Build: build,
-		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus, NIC: true}
+		Setup: sandboxSetup + setup, MemMB: mem, CPUs: cpus, NIC: true, VolumeSlots: proto.LabVolumeSlotsMax}
 }
 
 // sandboxWarm is what a trusted machine makes ahead of time: the built-in
@@ -325,22 +338,38 @@ func (s *Server) handleRevokeSandboxKey(w http.ResponseWriter, r *http.Request, 
 
 type sandboxView struct {
 	ID             string            `json:"id"`
-	Template       string            `json:"template"` // a built-in template's name, or custom
+	Template       string            `json:"template"` // a built-in template's name, one of the person's as name:version (decision 0065), or custom
 	Image          string            `json:"image"`
-	State          string            `json:"state"` // starting, running, ended or failed
+	State          string            `json:"state"` // starting, running, pausing, paused, ended or failed
 	Progress       *labProgress      `json:"progress,omitempty"`
-	EndReason      string            `json:"end_reason,omitempty"` // ended: deleted or timeout
+	EndReason      string            `json:"end_reason,omitempty"` // ended: deleted, timeout, no_credits or paused_too_long
 	MemoryMB       int               `json:"memory_mb"`
 	CPUs           float64           `json:"cpus"`
 	TimeoutSeconds int               `json:"timeout_seconds"`
+	OnTimeout      string            `json:"on_timeout"` // end, or pause (decision 0061)
 	CreatedAt      string            `json:"created_at"`
-	ExpiresAt      string            `json:"expires_at,omitempty"` // running: when it ends unless its time changes
+	ExpiresAt      string            `json:"expires_at,omitempty"` // running: when its time runs out; paused: when it ends unless resumed
+	PausedAt       string            `json:"paused_at,omitempty"`  // pausing or paused: since when
+	PausedMB       int               `json:"paused_mb,omitempty"`  // paused: the memory it saved, which is billed as a snapshot
 	EndedAt        string            `json:"ended_at,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	Internet       *sandboxNetView   `json:"internet,omitempty"` // none: it has no network
+	Previews       []sandboxPreview  `json:"previews,omitempty"` // its shared ports' links (decision 0062)
+	Secrets        []string          `json:"secrets,omitempty"`  // its API keys' names (decision 0063)
 	Key            string            `json:"key,omitempty"`      // the dashboard's list: the prefix of the key that made it
 	Credits        float64           `json:"credits,omitempty"`  // the dashboard's list: what it has cost so far
+
+	// OutgoingAddress: its internet leaves from this fixed address, its
+	// gateway's (decision 0064); none: from its machine's.
+	OutgoingAddress string `json:"outgoing_address,omitempty"`
+	// Volumes: the person's volumes it has, and where (decision 0066).
+	Volumes []sandboxVolumeRef `json:"volumes,omitempty"`
+	// OnMachineLoss: what losing its machine does to it, fail or restart
+	// (start again on another machine); Restarts: how often it did
+	// (decision 0067).
+	OnMachineLoss string `json:"on_machine_loss"`
+	Restarts      int    `json:"restarts,omitempty"`
 }
 
 // sandboxNetView is a sandbox's internet (decision 0049): the websites it may
@@ -356,21 +385,28 @@ type sandboxRow struct {
 	timeout                    int
 	ended                      int64
 	netBlocked                 string
+	stopping                   bool   // paused, and its machine hasn't said it saved it yet: pausing
+	onTimeout                  string // end, or pause (decision 0061)
+	pausedMB                   int
+	outgoing                   string // its gateway's address, with egress (decision 0064)
 }
 
-const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked`
+const sandboxCols = labCols + `, owner_id, key_prefix, metadata, timeout_seconds, ended_at, net_blocked, stopping, on_timeout, paused_mb,
+  COALESCE((SELECT g.egress_ip FROM vps_networks n JOIN gateways g ON g.id = n.gateway_id
+    WHERE lab_sessions.egress_token <> '' AND n.owner = ` + labNetOwner + `), '')`
 
 func scanSandbox(row interface{ Scan(...any) error }) (sandboxRow, error) {
 	var b sandboxRow
 	l := &b.labRow
 	err := row.Scan(&l.id, &l.org, &l.learner, &l.slug, &l.version, &l.spec, &l.state, &l.power, &l.progress, &l.errMsg,
-		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet,
-		&b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked)
+		&l.machine, &l.generation, &l.created, &l.expires, &l.active, &l.idle, &l.kind, &l.internet, &l.pausedAt, &l.secrets, &l.egress, &l.volumes,
+		&l.onLoss, &l.restarts, &b.owner, &b.keyPrefix, &b.metadata, &b.timeout, &b.ended, &b.netBlocked, &b.stopping, &b.onTimeout, &b.pausedMB, &b.outgoing)
 	return b, err
 }
 
 func (b sandboxRow) view() sandboxView {
-	v := sandboxView{ID: b.id, Template: b.slug, TimeoutSeconds: b.timeout, CreatedAt: rfc3339(b.created), Error: b.errMsg}
+	v := sandboxView{ID: b.id, Template: b.slug, TimeoutSeconds: b.timeout, OnTimeout: b.onTimeout, CreatedAt: rfc3339(b.created), Error: b.errMsg,
+		OnMachineLoss: orElse(b.onLoss, "fail"), Restarts: b.restarts}
 	if ms := b.machines(); len(ms) == 1 {
 		v.Image, v.MemoryMB, v.CPUs = ms[0].Image, ms[0].MemMB, ms[0].CPUs
 	}
@@ -382,10 +418,22 @@ func (b sandboxRow) view() sandboxView {
 		v.Progress = &p
 	case "ready":
 		v.State, v.ExpiresAt = "running", rfc3339(b.expires)
+	case "stopped": // paused (sandboxpause.go)
+		v.State, v.ExpiresAt, v.PausedAt = "paused", rfc3339(b.expires), rfc3339(b.pausedAt)
+		if b.stopping {
+			v.State = "pausing"
+		} else {
+			v.PausedMB = b.pausedMB
+		}
 	case "ended", "expired":
 		v.State, v.EndReason = "ended", "deleted"
-		if b.state == "expired" {
+		switch {
+		case b.state == "expired" && b.errMsg == pausedTooLongNote:
+			v.EndReason = "paused_too_long"
+		case b.state == "expired":
 			v.EndReason = "timeout"
+		case b.errMsg == noCreditsNote: // the stop at zero (billing.go)
+			v.EndReason = "no_credits"
 		}
 	default:
 		v.State = "failed"
@@ -400,12 +448,26 @@ func (b sandboxRow) view() sandboxView {
 	if b.metadata != "" && b.metadata != "{}" {
 		json.Unmarshal([]byte(b.metadata), &v.Metadata)
 	}
+	v.Secrets = b.secretNames()
+	for _, r := range b.volumeRefs() {
+		v.Volumes = append(v.Volumes, sandboxVolumeRef{Name: r.Name, Path: r.Path})
+	}
+	if b.egress != "" {
+		v.OutgoingAddress = orElse(b.outgoing, "its gateway's")
+	}
 	if allow := b.internetAllow(); allow != nil {
 		v.Internet = &sandboxNetView{Allow: allow}
 		if b.netBlocked != "" {
 			json.Unmarshal([]byte(b.netBlocked), &v.Internet.Blocked)
 		}
 	}
+	return v
+}
+
+// sandboxViewOf is b's view with its previews' links (decision 0062).
+func (s *Server) sandboxViewOf(b sandboxRow) sandboxView {
+	v := b.view()
+	v.Previews = s.previewsOf(b.id)[b.id]
 	return v
 }
 
@@ -434,6 +496,8 @@ func sandboxRunning(w http.ResponseWriter, b sandboxRow) bool {
 	switch {
 	case b.state == "starting":
 		labFail(w, http.StatusConflict, "not_ready", "the sandbox is still starting")
+	case b.state == "stopped":
+		labFail(w, http.StatusConflict, "paused", "the sandbox is paused: resume it first (POST /sandbox/v1/sandboxes/"+b.id+"/resume)")
 	case b.state != "ready":
 		labFail(w, http.StatusGone, "gone", "the sandbox has "+map[bool]string{true: "failed", false: "ended"}[b.state == "failed"])
 	default:
@@ -450,8 +514,19 @@ type sandboxCreateReq struct {
 	MemoryMB       int               `json:"memory_mb"`
 	CPUs           float64           `json:"cpus"`
 	TimeoutSeconds int               `json:"timeout_seconds"`
+	OnTimeout      string            `json:"on_timeout"` // end (the default), or pause (decision 0061)
 	Metadata       map[string]string `json:"metadata"`
 	Internet       *sandboxInternet  `json:"internet"`
+	Secrets        []string          `json:"secrets"` // the person's API keys it gets (decision 0063)
+	// FixedAddress: its internet leaves from its gateway's fixed address
+	// (decision 0064).
+	FixedAddress bool `json:"fixed_address"`
+	// Volumes: the person's volumes it has, each by name, mounted at its
+	// path (decision 0066).
+	Volumes []sandboxVolumeRef `json:"volumes"`
+	// OnMachineLoss: fail (the default) or restart, to start again on
+	// another machine when its machine goes offline (decision 0067).
+	OnMachineLoss string `json:"on_machine_loss"`
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
@@ -462,17 +537,26 @@ type sandboxInternet struct {
 }
 
 // sandboxPlan is a checked create: the sandbox's machine, its template's
-// name, its time, and the websites it may reach (nil: none).
+// name, its time, what its time running out does, and the websites it may
+// reach (nil: none).
 type sandboxPlan struct {
-	machine  proto.LabMachineSpec
-	template string
-	secs     int
-	allow    []string
+	machine   proto.LabMachineSpec
+	template  string
+	secs      int
+	onTimeout string
+	allow     []string
+	secrets   []string // its API keys' names (decision 0063)
+	fixed     bool     // a fixed outgoing address (decision 0064)
+	// One of the person's templates (decision 0065): its version's id, and
+	// the machines that have it (comma-separated), tried first.
+	templateID, prefer string
+	volumes            []sandboxVolumeRef // its volumes (decision 0066)
+	restart            bool               // it starts again elsewhere when its machine dies (decision 0067)
 }
 
 // validate checks a create and turns it into the sandbox's plan, or names
 // the field that is wrong.
-func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
+func (req *sandboxCreateReq) validate(own *sandboxTemplate) (p sandboxPlan, field, msg string) {
 	var t sandboxTemplate
 	if req.Image == "" {
 		if len(req.Packages) > 0 || req.Build != "" {
@@ -483,7 +567,9 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 			name = "base"
 		}
 		var ok bool
-		if t, ok = sandboxTemplateNamed(name); !ok {
+		if own != nil {
+			t = *own // one of the person's (ownTemplate)
+		} else if t, ok = sandboxTemplateNamed(name); !ok {
 			names := []string{}
 			for _, t := range sandboxTemplates {
 				names = append(names, t.Name)
@@ -517,6 +603,21 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 	if secs < sandboxMinSecs || secs > sandboxMaxSecs {
 		return p, "timeout_seconds", fmt.Sprintf("timeout_seconds is %d to %d", sandboxMinSecs, sandboxMaxSecs)
 	}
+	switch req.OnTimeout {
+	case "", "end":
+		p.onTimeout = "end"
+	case "pause":
+		p.onTimeout = "pause"
+	default:
+		return p, "on_timeout", `on_timeout is "end" (the sandbox ends when its time runs out) or "pause" (it pauses, and a resume carries on)`
+	}
+	switch req.OnMachineLoss {
+	case "", "fail":
+	case "restart":
+		p.restart = true
+	default:
+		return p, "on_machine_loss", `on_machine_loss is "fail" (the sandbox fails when its machine goes offline) or "restart" (it starts again on another machine, with its volumes as their newest copies left them)`
+	}
 	if len(req.Metadata) > 16 {
 		return p, "metadata", "at most 16 metadata labels"
 	}
@@ -532,8 +633,25 @@ func (req *sandboxCreateReq) validate() (p sandboxPlan, field, msg string) {
 		}
 		p.allow = allow
 	}
+	p.fixed = req.FixedAddress
+	if msg := checkVolumeRefs(req.Volumes); msg != "" {
+		return p, "volumes", msg
+	}
+	p.volumes = req.Volumes
+	if len(req.Secrets) > sandboxMaxSandboxKeys {
+		return p, "secrets", fmt.Sprintf("a sandbox has at most %d keys", sandboxMaxSandboxKeys)
+	}
+	for _, name := range req.Secrets {
+		if msg := checkSecretName(name); msg != "" {
+			return p, "secrets", msg
+		}
+		if !slices.Contains(p.secrets, name) {
+			p.secrets = append(p.secrets, name)
+		}
+	}
 	if req.Image == "" {
 		p.machine, p.template, p.secs = sandboxMachine(t.Image, t.Packages, t.Build, t.Setup, mem, cpus), t.Name, secs
+		p.machine.Dockerfile, p.machine.Files, p.templateID, p.prefer = t.dockerfile, t.files, t.id, t.machines
 		return p, "", ""
 	}
 	last := req.Image[strings.LastIndex(req.Image, "/")+1:]
@@ -605,12 +723,32 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plan, field, msg := req.validate()
+	// One of the person's templates (decision 0065), by name or name:version.
+	var own *sandboxTemplate
+	if _, builtIn := sandboxTemplateNamed(req.Template); req.Image == "" && req.Template != "" && !builtIn && req.Template != "custom" {
+		t, f := s.ownTemplate(c.user, req.Template)
+		if f != nil {
+			labFailField(w, f.status, f.code, f.msg, "template")
+			return
+		}
+		tt := t.asTemplate()
+		own = &tt
+	}
+	plan, field, msg := req.validate(own)
 	if field != "" {
 		labFailField(w, 400, "invalid_request", msg, field)
 		return
 	}
 	machine, template, secs := plan.machine, plan.template, plan.secs
+	if f := s.checkSandboxSecrets(c.user, plan.secrets); f != nil {
+		labFailField(w, f.status, f.code, f.msg, "secrets")
+		return
+	}
+	vols, keeper, f := s.pickSandboxVolumes(c.user, plan.volumes) // decision 0066
+	if f != nil {
+		labFailField(w, f.status, f.code, f.msg, "volumes")
+		return
+	}
 	var live int
 	s.db.QueryRow(`SELECT COUNT(*) FROM lab_sessions WHERE kind = 'sandbox' AND owner_id = ? AND state IN ('starting','ready')`, c.user).Scan(&live)
 	if live >= sandboxMaxLive {
@@ -622,26 +760,60 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", msg, "image")
 		return
 	}
-	internet := plan.allow != nil
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, true, internet)
+	keys := len(plan.secrets) > 0
+	internet, pause := plan.allow != nil || keys, plan.onTimeout == "pause"
+	// A fixed outgoing address (decision 0064): asked for, or this platform's
+	// rule for sandboxes with the internet once a gateway runs.
+	egress := plan.fixed || (internet && s.sandboxForcedEgress(c.org))
+	if egress {
+		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
+			if plan.fixed {
+				labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "fixed_address")
+				return
+			}
+			egress = false
+		}
+	}
+	internet = internet || egress
+	dockerfile := machine.Dockerfile != ""
+	// One that starts again elsewhere, or with a volume that moves and is
+	// made from its copies, needs a machine that can (decision 0067).
+	copies := plan.restart || slices.ContainsFunc(vols, func(p volumePick) bool { return p.move && p.formatted })
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, labNeeds{sandbox: true, internet: internet, pause: pause, secrets: keys, egress: egress,
+		dockerfile: dockerfile, prefer: plan.prefer, volumes: len(vols) > 0, machine: keeper, copies: copies})
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
-		case s.sandboxMachines(c.org, false) == 0:
+		case copies && s.copyMachines(c.org) == 0 && plan.restart:
+			msg = `no machine can start sandboxes again elsewhere yet (it gives sandboxes volumes, and its agent is up to date): start this sandbox with on_machine_loss "fail"`
+		case copies && s.copyMachines(c.org) == 0:
+			msg = "a volume of this sandbox's moves to another machine, made from its copies, and no machine can do that yet (its agent needs an update): try again later"
+		case keeper != "":
+			msg = "the machine that keeps the volume " + vols[0].name + " can't take this sandbox right now (no room, or it can't give it what it asks for): try again in a minute, or start it without that volume"
+		case s.sandboxMachines(c.org, false, false) == 0:
 			msg = "no machine runs sandboxes yet: the platform's admin trusts lab machines with them (Admin, Machines)"
-		case internet && s.sandboxMachines(c.org, true) == 0:
+		case len(vols) > 0 && s.volumeMachines(c.org) == 0:
+			msg = "no machine can give sandboxes volumes yet (it runs sandboxes, and its agent is up to date): start this sandbox without volumes"
+		case dockerfile && s.dockerfileMachines(c.org) == 0:
+			msg = "no machine can make templates from a Dockerfile yet (it runs sandboxes, and its agent is up to date): start this sandbox from a built-in template"
+		case keys && s.secretMachines(c.org) == 0:
+			msg = "no machine can add sandboxes' API keys yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without secrets"
+		case egress && s.egressMachines(c.org) == 0 && plan.fixed:
+			msg = "no machine can send sandboxes' internet through a gateway yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without fixed_address"
+		case egress && s.egressMachines(c.org) == 0:
+			msg = "on this platform sandboxes' internet leaves from a gateway, and no machine can send it there yet (its agent needs an update): start this sandbox without internet"
+		case internet && s.sandboxMachines(c.org, true, false) == 0:
 			msg = "no machine gives sandboxes the internet yet: a machine's owner allows it with meshly labs internet on; or start this sandbox without internet"
+		case pause && s.sandboxMachines(c.org, internet, true) == 0:
+			msg = `no machine that runs sandboxes can pause them yet (their agents need an update): start this sandbox with on_timeout "end"`
+		case keys:
+			msg = "no machine that adds sandboxes' API keys (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
+		case egress:
+			msg = "no machine that sends sandboxes' internet through a gateway (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		case internet:
 			msg = "no machine that gives sandboxes the internet (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		}
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", msg)
-		return
-	}
-	// On a community machine the caller pays, so they need credits left.
-	var machineOrg string
-	s.db.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
-	if machineOrg == "" && s.creditsOf(c.user).Balance <= 0 {
-		labFail(w, http.StatusPaymentRequired, "no_credits", "your account has no credits left: sandboxes on community machines cost a credit a minute per 256 MB")
 		return
 	}
 	meta := "{}"
@@ -652,13 +824,59 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	spec, _ := json.Marshal([]proto.LabMachineSpec{machine})
 	id := newSandboxID()
 	now := nowMS()
-	if _, err := s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, arches, state, progress,
-  idle_seconds, timeout_seconds, metadata, internet, kind, created_at, expires_at, last_active_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,'sandbox',?,?,?)`,
-		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, arches,
-		secs, secs, meta, internetJSON(plan.allow), now, now+sandboxStartAllowance.Milliseconds(), now); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
+	}
+	defer tx.Rollback()
+	// On a community machine the caller pays, and a sandbox holds credits for
+	// its whole time limit (decision 0052).
+	var machineOrg string
+	tx.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)
+	if machineOrg == "" && !s.sandboxHold(w, tx, c.user, "", machine.MemMB, int(machine.CPUs*1000), secs, now) {
+		return
+	}
+	// A machine that lacks a person's template builds it on the sandbox's
+	// first start there: that may take as long as the template's build.
+	allowance := sandboxStartAllowance
+	if dockerfile {
+		allowance = max(allowance, sandboxTemplateBuildMax)
+	}
+	volsJSON, f := takeSandboxVolumes(tx, id, vols, now) // one sandbox at a time has a volume
+	if f != nil {
+		labFailField(w, f.status, f.code, f.msg, "volumes")
+		return
+	}
+	onLoss := "fail"
+	if plan.restart {
+		onLoss = "restart"
+	}
+	if _, err := tx.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, payer_id, owner_id, key_prefix, spec, mem_mb, cpu_milli, arches, state, progress,
+  idle_seconds, timeout_seconds, on_timeout, metadata, internet, secrets, kind, template_id, volumes, on_machine_loss, created_at, expires_at, last_active_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?,?,?,'sandbox',?,?,?,?,?,?)`,
+		id, nullStr(c.org), id, template, c.user, c.user, c.prefix, string(spec), machine.MemMB, int(machine.CPUs*1000), arches,
+		secs, secs, plan.onTimeout, meta, internetJSON(plan.allow), secretsJSON(plan.secrets), plan.templateID, volsJSON, onLoss, now, now+allowance.Milliseconds(), now); err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	var gateway string
+	if egress {
+		if gateway, err = giveEgress(tx, id, c.org, c.user, now); err != nil {
+			if errors.Is(err, errNoGateway) {
+				labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "fixed_address")
+			} else {
+				labFail(w, 500, "internal", err.Error())
+			}
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	if gateway != "" {
+		s.waits.wake(gatewayWait(gateway)) // it knows the sandbox before its filter asks
 	}
 	if idem != "" {
 		s.db.Exec(`INSERT INTO lab_idempotency(key_hash, idem, body_hash, session_id, status, created_at) VALUES (?,?,?,?,?,?)
@@ -670,12 +888,72 @@ ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 	writeJSON(w, 201, b.view())
 }
 
+// sandboxCost is what a sandbox of mem MB and cpu millicores costs on a
+// community machine for secs seconds, in millicredits: a unit per 256 MB or
+// quarter core, whichever is more, as its lease will bill it.
+func sandboxCost(mem, cpu, secs int) int64 {
+	units := max(1, (mem+unitMem-1)/unitMem, (cpu+unitCPU-1)/unitCPU)
+	return int64(units) * rateMC("lab") * int64(secs) / 60
+}
+
+// sandboxHold checks, in tx, that user's credits cover a sandbox of mem MB and
+// cpu millicores for its whole time limit (secs) on top of what their other
+// sandboxes on community machines could still cost (decision 0052): so one
+// credit can't start twenty sandboxes that run an hour each. Their balance
+// row is locked first, so creates at the same moment go one at a time: of K
+// at once that the balance covers M of, exactly M start. skip is a sandbox
+// not to count among the others (one whose time is changing). It answers 402
+// and reports false when the credits fall short.
+func (s *Server) sandboxHold(w http.ResponseWriter, tx *sql.Tx, user, skip string, mem, cpu, secs int, now int64) bool {
+	var balance int64
+	if err := tx.QueryRow(`SELECT balance_mc FROM credit_balances WHERE user_id = ? FOR UPDATE`, user).Scan(&balance); err != nil && err != sql.ErrNoRows {
+		labFail(w, 500, "internal", err.Error())
+		return false
+	}
+	rows, err := tx.Query(`SELECT mem_mb, cpu_milli, state, timeout_seconds, expires_at FROM lab_sessions
+WHERE kind = 'sandbox' AND payer_id = ? AND id != ? AND state IN ('starting','ready')
+  AND (machine_id = '' OR machine_id IN (SELECT id FROM machines WHERE org_id IS NULL))`, user, skip)
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return false
+	}
+	var held int64
+	others := 0
+	for rows.Next() {
+		var m, c, timeout int
+		var state string
+		var expires int64
+		rows.Scan(&m, &c, &state, &timeout, &expires)
+		left := timeout // a starting sandbox's time starts once it is ready
+		if state == "ready" {
+			left = int(max(0, expires-now) / 1000)
+		}
+		held += sandboxCost(m, c, left)
+		others++
+	}
+	rows.Close()
+	need := sandboxCost(mem, cpu, secs)
+	if balance-held >= need {
+		return true
+	}
+	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s a minute), and your account has %s",
+		creditWords(need), roughly(time.Duration(secs)*time.Second), creditWords(need*60/int64(max(secs, 1))), creditWords(max(balance-held, 0)))
+	if others > 0 {
+		msg += fmt.Sprintf(" once the time left on your %d other sandbox(es) is set aside", others)
+	}
+	msg += ": add credits on the dashboard's Credits page, give it a shorter timeout_seconds, or end another sandbox"
+	writeJSON(w, http.StatusPaymentRequired, map[string]any{"code": "no_credits", "error": msg,
+		"balance": float64(balance) / 1000, "needed": float64(need) / 1000, "add_credits_url": s.dashboardURL() + "/credits"})
+	return false
+}
+
 // sandboxMachines counts the online machines that may run org's sandboxes;
-// with internet, those that also give them the internet.
-func (s *Server) sandboxMachines(org string, internet bool) int {
+// with internet, those that also give them the internet; with pause, those
+// that can also pause them.
+func (s *Server) sandboxMachines(org string, internet, pause bool) int {
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM machines WHERE role = ? AND labs AND sandboxes AND sandbox_trusted AND status = 'online'
-  AND (org_id IS NULL OR org_id = ?) AND (sandbox_internet OR NOT ?)`, proto.RoleLabs, org, internet).Scan(&n)
+  AND (org_id IS NULL OR org_id = ?) AND (sandbox_internet OR NOT ?) AND (sandbox_pause OR NOT ?)`, proto.RoleLabs, org, internet, pause).Scan(&n)
 	return n
 }
 
@@ -685,12 +963,12 @@ func (s *Server) handleSandboxGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b, ok := s.sandboxOf(w, c.user, r.PathValue("id")); ok {
-		writeJSON(w, 200, b.view())
+		writeJSON(w, 200, s.sandboxViewOf(b))
 	}
 }
 
-// handleSandboxList: the caller's sandboxes that are starting or running,
-// or with ?all=1 also those that ended in the last day.
+// handleSandboxList: the caller's sandboxes that are starting, running or
+// paused, or with ?all=1 also those that ended in the last day.
 func (s *Server) handleSandboxList(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.sandboxAuth(w, r)
 	if !ok {
@@ -705,9 +983,9 @@ func (s *Server) handleSandboxList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sandboxesOf(owner string, ended, dashboard bool) ([]sandboxView, error) {
-	cond, args := ` AND state IN ('starting','ready')`, []any{owner}
+	cond, args := ` AND state IN ('starting','ready','stopped')`, []any{owner}
 	if ended {
-		cond, args = ` AND (state IN ('starting','ready') OR created_at > ?)`, append(args, nowMS()-sandboxListKeep.Milliseconds())
+		cond, args = ` AND (state IN ('starting','ready','stopped') OR created_at > ?)`, append(args, nowMS()-sandboxListKeep.Milliseconds())
 	}
 	rows, err := s.db.Query(`SELECT `+sandboxCols+` FROM lab_sessions WHERE kind = 'sandbox' AND owner_id = ?`+cond+` ORDER BY created_at DESC LIMIT 200`, args...)
 	if err != nil {
@@ -715,12 +993,16 @@ func (s *Server) sandboxesOf(owner string, ended, dashboard bool) ([]sandboxView
 	}
 	defer rows.Close()
 	out := []sandboxView{}
+	var live []string // the ones whose previews show (decision 0062)
 	for rows.Next() {
 		b, err := scanSandbox(rows)
 		if err != nil {
 			return nil, err
 		}
 		v := b.view()
+		if v.State != "ended" && v.State != "failed" {
+			live = append(live, b.id)
+		}
 		if dashboard {
 			v.Key = b.keyPrefix
 			var mc int64
@@ -730,13 +1012,20 @@ WHERE l.instance_id = ? AND x.user_id = ? AND x.delta_mc < 0`, b.id, owner).Scan
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	previews := s.previewsOf(live...)
+	for i := range out {
+		out[i].Previews = previews[out[i].ID]
+	}
+	return out, nil
 }
 
 // endSandbox ends a sandbox now: its machine throws it away at its next
-// sync, and its billing stops.
+// sync (a paused one's saved memory and disk too), and its billing stops.
 func (s *Server) endSandbox(b sandboxRow) error {
-	if b.state != "starting" && b.state != "ready" {
+	if b.state != "starting" && b.state != "ready" && b.state != "stopped" {
 		return nil
 	}
 	return s.labChange(b.labRow, `state = 'ended', ended_at = ?`, nowMS())
@@ -780,24 +1069,43 @@ func (s *Server) handleSandboxTimeout(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", fmt.Sprintf("timeout_seconds is %d to %d", sandboxMinSecs, sandboxMaxSecs), "timeout_seconds")
 		return
 	}
-	switch b.state {
-	case "starting":
-		s.db.Exec(`UPDATE lab_sessions SET timeout_seconds = ? WHERE id = ? AND state = 'starting'`, req.TimeoutSeconds, b.id)
-	case "ready":
-		s.db.Exec(`UPDATE lab_sessions SET timeout_seconds = ?, expires_at = ? WHERE id = ? AND state = 'ready'`,
-			req.TimeoutSeconds, nowMS()+int64(req.TimeoutSeconds)*1000, b.id)
-	default:
+	if b.state != "starting" && b.state != "ready" {
 		sandboxRunning(w, b)
 		return
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	// More time holds more credits, on a community machine (decision 0052).
+	now := nowMS()
+	var mem, cpu int
+	var pays bool
+	tx.QueryRow(`SELECT s.mem_mb, s.cpu_milli, CASE WHEN s.machine_id = '' THEN s.org_id IS NULL ELSE m.org_id IS NULL END
+FROM lab_sessions s LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = ?`, b.id).Scan(&mem, &cpu, &pays)
+	if pays && !s.sandboxHold(w, tx, b.owner, b.id, mem, cpu, req.TimeoutSeconds, now) {
+		return
+	}
+	if b.state == "starting" {
+		tx.Exec(`UPDATE lab_sessions SET timeout_seconds = ? WHERE id = ? AND state = 'starting'`, req.TimeoutSeconds, b.id)
+	} else {
+		tx.Exec(`UPDATE lab_sessions SET timeout_seconds = ?, expires_at = ? WHERE id = ? AND state = 'ready'`,
+			req.TimeoutSeconds, now+int64(req.TimeoutSeconds)*1000, b.id)
+	}
+	if err := tx.Commit(); err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
-	writeJSON(w, 200, b.view())
+	writeJSON(w, 200, s.sandboxViewOf(b))
 }
 
 // handleSandboxInternet changes the websites a sandbox may reach (decision
 // 0049): {"allow": [...]}; an empty list takes its internet away. Its
 // machine applies the change within seconds (one still starting gets it as
-// it starts), and connections it has open stay. Its machine must give
+// it starts, a paused one as it resumes), and connections it has open stay. Its machine must give
 // sandboxes the internet: one placed on a machine that doesn't is told to
 // start a new sandbox instead.
 func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
@@ -821,7 +1129,7 @@ func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
 		labFailField(w, 400, "invalid_request", "allow: "+err.Error(), "allow")
 		return
 	}
-	if b.state != "starting" && b.state != "ready" {
+	if b.state != "starting" && b.state != "ready" && b.state != "stopped" {
 		sandboxRunning(w, b)
 		return
 	}
@@ -833,18 +1141,42 @@ func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// On a platform whose sandboxes' internet leaves from a gateway (decision
+	// 0064), one made without the internet gets its token now.
+	if allow != nil && b.egress == "" && s.sandboxForcedEgress(b.org) {
+		if gw, _ := s.egressGateway(b.org, b.owner); gw != "" && !s.giveEgressNow(w, b) {
+			return
+		}
+	}
 	if err := s.labChange(b.labRow, `internet = ?, net_blocked = ''`, internetJSON(allow)); err != nil {
 		labFail(w, 500, "internal", err.Error())
 		return
 	}
 	b, _ = scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, b.id))
-	writeJSON(w, 200, b.view())
+	writeJSON(w, 200, s.sandboxViewOf(b))
 }
 
+// handleSandboxTemplates: GET /sandbox/v1/templates: the built-in ones, then
+// the person's own (decision 0065).
 func (s *Server) handleSandboxTemplates(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.sandboxAuth(w, r); ok {
-		writeJSON(w, 200, map[string]any{"templates": sandboxTemplates})
+	c, ok := s.sandboxAuth(w, r)
+	if !ok {
+		return
 	}
+	all := []any{}
+	for _, t := range sandboxTemplates {
+		t.Kind = "built-in"
+		all = append(all, t)
+	}
+	yours, err := s.sandboxTemplates(c.user)
+	if err != nil {
+		labFail(w, 500, "internal", err.Error())
+		return
+	}
+	for _, t := range yours {
+		all = append(all, t)
+	}
+	writeJSON(w, 200, map[string]any{"templates": all})
 }
 
 // sandboxStream opens a stream to a running sandbox's guest agent.
@@ -1320,6 +1652,7 @@ func (s *Server) handleSandboxListFiles(w http.ResponseWriter, r *http.Request) 
 // handleSandboxInfo: what the Sandboxes page shows: where the API is, the
 // templates and limits, and how many machines may run the person's sandboxes.
 func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u account) {
+	gateway, address := s.egressGateway(u.OrgID, u.ID)
 	writeJSON(w, 200, map[string]any{
 		"api_url":                 s.publicURL() + "/sandbox/v1",
 		"templates":               sandboxTemplates,
@@ -1328,9 +1661,33 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"default_timeout_seconds": sandboxDefaultSecs,
 		"max_timeout_seconds":     sandboxMaxSecs,
 		"max_live":                sandboxMaxLive,
-		"machines":                s.sandboxMachines(u.OrgID, false),
-		"internet_machines":       s.sandboxMachines(u.OrgID, true), // decision 0049
+		"machines":                s.sandboxMachines(u.OrgID, false, false),
+		"internet_machines":       s.sandboxMachines(u.OrgID, true, false), // decision 0049
+		"pause_machines":          s.sandboxMachines(u.OrgID, false, true), // decision 0061
+		"previews":                s.links != nil,                          // decision 0062
+		"preview_machines":        s.previewMachines(u.OrgID),
+		"max_previews":            sandboxMaxPreviews,
+		"secrets":                 s.vault != nil, // decision 0063
+		"secret_machines":         s.secretMachines(u.OrgID),
+		"max_secrets":             sandboxMaxSecrets,
+		"max_sandbox_secrets":     sandboxMaxSandboxKeys,
+		"paused_keep_days":        int(sandboxPausedKeep / (24 * time.Hour)),
+		"max_paused":              sandboxMaxPaused,
 		"max_internet_allow":      proto.InternetMaxAllow,
+		"fixed_address":           gateway != "", // decision 0064
+		"outgoing_address":        address,
+		"egress_machines":         s.egressMachines(u.OrgID),
+		"egress_always":           s.sandboxForcedEgress(u.OrgID),
+		"dockerfile_machines":     s.dockerfileMachines(u.OrgID), // decision 0065
+		"max_templates":           sandboxMaxTemplates,
+		"volume_machines":         s.volumeMachines(u.OrgID), // decision 0066
+		"max_volumes":             sandboxMaxVolumes,
+		"max_volume_gb":           sandboxVolumeMaxGB,
+		"max_volumes_gb":          sandboxVolumesMaxGB,
+		"max_sandbox_volumes":     proto.LabVolumeSlotsMax,
+		"volume_copies":           s.volumeCopiesOn(), // decision 0067
+		"copy_machines":           s.copyMachines(u.OrgID),
+		"max_restarts":            sandboxMaxRestarts,
 	})
 }
 
@@ -1381,7 +1738,7 @@ func (s *Server) handleSetSandboxTrust(w http.ResponseWriter, r *http.Request, u
 	now := nowMS()
 	if !req.Trusted {
 		if _, err := tx.Exec(`UPDATE lab_sessions SET state = 'failed', error = 'its machine is no longer trusted with sandboxes', ended_at = ?
-WHERE machine_id = ? AND kind = 'sandbox' AND state IN ('starting','ready')`, now, id); err != nil {
+WHERE machine_id = ? AND kind = 'sandbox' AND state IN ('starting','ready','stopped')`, now, id); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}

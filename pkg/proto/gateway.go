@@ -20,6 +20,10 @@ const (
 	GatewaySyncPath = "/gateway/v1/sync"
 	// GatewayPort is the UDP port gateways' WireGuard listens on.
 	GatewayPort = 51820
+	// GatewayProxyPort is the TCP port where a gateway takes sandboxes'
+	// connections (decision 0064), over TLS: 443, which networks that slow
+	// or block WireGuard's UDP still let through.
+	GatewayProxyPort = 443
 	// GatewayAddress is every gateway's own address on the private network.
 	GatewayAddress = "100.64.0.1"
 	// NetRange is the private network's whole range. Each network (an
@@ -39,6 +43,11 @@ type GatewaySyncRequest struct {
 	Addresses []string          `json:"addresses,omitempty"`
 	Peers     []GatewayPeerStat `json:"peers,omitempty"`
 	Error     string            `json:"error,omitempty"` // why applying its state failed ("" when it didn't)
+	// ProxyPort and ProxyPin: where it takes sandboxes' connections over TLS
+	// (decision 0064), and its certificate's key (base64 SHA-256 of the
+	// public key), which machines check. 0 and "": it takes none.
+	ProxyPort int    `json:"proxy_port,omitempty"`
+	ProxyPin  string `json:"proxy_pin,omitempty"`
 }
 
 // GatewayPeerStat is what a gateway sees of one VPS's tunnel.
@@ -59,6 +68,19 @@ type GatewayState struct {
 	// Translated are the addresses the provider translates (AWS's Elastic
 	// IPs): each local form, with the public address the internet knows.
 	Translated map[string]string `json:"translated,omitempty"`
+	// Sandboxes are the sandboxes whose connections it makes (decision
+	// 0064). Taken at every answer, not only a new version: a sandbox that
+	// ended drops off within a sync.
+	Sandboxes []GatewaySandbox `json:"sandboxes,omitempty"`
+}
+
+// GatewaySandbox is a sandbox a gateway makes connections for: what its
+// machine's filter shows (the SHA-256 of its token, in hex), and who it is,
+// for the gateway's log of connections.
+type GatewaySandbox struct {
+	ID        string `json:"id"`
+	Owner     string `json:"owner"` // its owner's user id
+	TokenHash string `json:"token_hash"`
 }
 
 // GatewayPeer is one VPS's tunnel at a gateway.

@@ -8,7 +8,11 @@
 //     as opposed to the WSL virtual machine the agent runs in
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 // Mode is still sent to agents: agents built before Meshly became the only
 // product turn the owner's protection on only when they see it.
@@ -188,6 +192,44 @@ type HostReport struct {
 	// (meshly labs internet on): websites see the machine's own address
 	// (decision 0049).
 	SandboxInternet bool `json:"sandbox_internet,omitempty"`
+	// SandboxPause: this machine can run sandboxes and pause them (decision
+	// 0061): a sandbox told to switch off is saved, its memory and its disk,
+	// in a folder of its own that survives the agent's restarts, and switched
+	// on again it carries on where it was.
+	SandboxPause bool `json:"sandbox_pause,omitempty"`
+	// SandboxPreview: this machine can run sandboxes and carry their preview
+	// links (decision 0062): its guest agent answers the dial op
+	// (labguest.SandboxDial), which joins a visit to a port inside the
+	// sandbox.
+	SandboxPreview bool `json:"sandbox_preview,omitempty"`
+	// SandboxSecrets: this machine gives sandboxes the internet
+	// (SandboxInternet) and can add their API keys on the way out (decision
+	// 0063): its filter opens the TLS of a call to a key's website with its
+	// own certificate authority, which its guest agent puts in the sandbox's
+	// trust store (labguest.SandboxEnv), and swaps the key's placeholder for
+	// the key.
+	SandboxSecrets bool `json:"sandbox_secrets,omitempty"`
+	// SandboxEgress: this machine gives sandboxes the internet
+	// (SandboxInternet) and can send it through a gateway (decision 0064):
+	// its filter asks the gateway in LabSpec.Egress to make each connection,
+	// so websites see the gateway's fixed address, never the machine's.
+	SandboxEgress bool `json:"sandbox_egress,omitempty"`
+	// SandboxDockerfile: this machine runs sandboxes and makes templates from
+	// a Dockerfile (LabMachineSpec.Dockerfile), and makes a template alone
+	// when asked (LabSpec.TemplateOnly): decision 0065.
+	SandboxDockerfile bool `json:"sandbox_dockerfile,omitempty"`
+	// SandboxVolumes: this machine runs sandboxes and gives them volumes
+	// (decision 0066): disks a person keeps, each a file on this machine,
+	// put in a spare disk of the sandbox's (LabMachineSpec.VolumeSlots) and
+	// mounted by its guest agent (labguest.SandboxVolumes).
+	SandboxVolumes bool `json:"sandbox_volumes,omitempty"`
+	// SandboxCopies: this machine gives sandboxes volumes (SandboxVolumes),
+	// sends copies of the volumes it keeps (SyncResponse.VolumeCopies),
+	// makes a volume that moved here from its copies (LabVolume.Restore),
+	// and stops a sandbox that starts again elsewhere (LabSpec.Restart)
+	// once the control plane hasn't answered for SandboxRestartFence:
+	// decision 0067.
+	SandboxCopies bool `json:"sandbox_copies,omitempty"`
 	// LabsShare: the machine's owner lets lab sessions run here (the desktop
 	// app's "Edorax labs", or meshly labs on). The control plane then gives
 	// the machine the labs role: it runs lab sessions and nothing else, and
@@ -428,6 +470,13 @@ const (
 	VPSPackPath   = "/agent/v1/vps/%s/packs/%s"
 	VPSCopiesPath = "/agent/v1/vps/%s/copies"
 	VPSCopyPath   = "/agent/v1/vps/%s/copy"
+)
+
+// The same for a sandbox volume's copies (decision 0067).
+const (
+	VolumePackPath   = "/agent/v1/volumes/%s/packs/%s"
+	VolumeCopiesPath = "/agent/v1/volumes/%s/copies"
+	VolumeCopyPath   = "/agent/v1/volumes/%s/copy"
 )
 
 // VPSCopy is a copy the agent records: what changed since copy Base, in packs
@@ -773,6 +822,14 @@ type SyncResponse struct {
 	// 0046), for a machine trusted with sandboxes to make ahead of time, one
 	// at a time, so a sandbox's first start needn't wait for them.
 	SandboxTemplates []LabMachineSpec `json:"sandbox_templates,omitempty"`
+	// VolumesGone are sandbox volumes deleted lately (decision 0066) that
+	// were kept on this machine: it removes their files, once no session it
+	// runs has them. It never removes a volume's file that isn't listed.
+	VolumesGone []string `json:"volumes_gone,omitempty"`
+	// VolumeCopies are the sandbox volumes kept on this machine whose
+	// copies it sends (decision 0067). A volume that moved to another
+	// machine is in VolumesGone instead.
+	VolumeCopies []VolumeCopy `json:"volume_copies,omitempty"`
 }
 
 type KeyRequest struct {
@@ -888,6 +945,120 @@ type LabSpec struct {
 	// (decision 0049); nil: none, the sandbox has no network. It may change
 	// while the sandbox runs.
 	Internet *LabInternet `json:"internet,omitempty"`
+	// Paused: a sandbox that has been paused (decision 0061). Its machine
+	// keeps its saved memory and disk in a folder of its own; switched on, it
+	// resumes from them, and never starts afresh from its template: if they
+	// are gone, it failed.
+	Paused bool `json:"paused,omitempty"`
+	// Secrets: a sandbox's API keys (decision 0063). Its programs see each as
+	// its placeholder, in the variable Name; the machine's filter puts Value
+	// in place of Placeholder in the calls it makes to Hosts over HTTPS. Only
+	// in memory, never written down or logged.
+	Secrets []LabSecret `json:"secrets,omitempty"`
+	// Egress: a sandbox whose internet leaves from a gateway's fixed address
+	// (decision 0064). Its machine's filter makes no connection of its own:
+	// each goes through the gateway, and none at all while the gateway can't
+	// be reached (or Gateway is empty: it has no way out yet).
+	Egress *LabEgress `json:"egress,omitempty"`
+	// TemplateOnly: a template's build (decision 0065). Its machine makes the
+	// template of its one machine, as a session's first start would, says
+	// ready (with the build's output in LabReport.Log) and starts nothing.
+	TemplateOnly bool `json:"template_only,omitempty"`
+	// Restart: a sandbox that starts again on another machine when its
+	// machine goes offline (decision 0067). Its machine stops it once the
+	// control plane hasn't answered for a while, before that happens, so it
+	// never runs in two places.
+	Restart bool `json:"restart,omitempty"`
+	// Volumes: a sandbox's volumes (decision 0066), at most as many as its
+	// machine's VolumeSlots: disks of the person's that outlive it, each a
+	// file on this machine, in the spare disk of its Slot, mounted at Path.
+	Volumes []LabVolume `json:"volumes,omitempty"`
+}
+
+// LabVolume is one of a sandbox's volumes (decision 0066).
+type LabVolume struct {
+	ID     string `json:"id"`      // its file's name on the machine (sv_...)
+	Slot   int    `json:"slot"`    // the spare disk it takes: 1 or 2
+	Path   string `json:"path"`    // where the sandbox has it: an absolute path
+	SizeMB int    `json:"size_mb"` // its size, which never changes
+	// New: no sandbox had it ready yet, so nothing is on it: its machine
+	// makes it (an empty ext4 disk of SizeMB), in place of a file an
+	// earlier start that failed may have left. A volume that isn't new and
+	// whose file isn't on the machine fails the sandbox.
+	New bool `json:"new,omitempty"`
+	// Decision 0067: Generation is the volume's placement, which only this
+	// machine has now (it goes up when the volume moves); its copies are
+	// sent and read at it, sealed with CopyKey (32 bytes, base64; "": the
+	// platform keeps no copies). Restore: the volume moved here from a
+	// machine that is gone, so its machine makes its file from its newest
+	// copy (CopySeq), in place of one an earlier placement left.
+	Generation int64  `json:"generation,omitempty"`
+	CopyKey    string `json:"copy_key,omitempty"`
+	CopySeq    int64  `json:"copy_seq,omitempty"`
+	Restore    bool   `json:"restore,omitempty"`
+}
+
+// VolumeCopy is a sandbox volume this machine keeps whose copies it sends
+// (decision 0067): every minute or so that its file changed, the blocks that
+// changed, sealed with CopyKey, as a VPS's disk (decision 0021), at
+// Generation and on the copy CopySeq.
+type VolumeCopy struct {
+	ID         string `json:"id"`
+	Generation int64  `json:"generation"`
+	CopySeq    int64  `json:"copy_seq"`
+	CopyKey    string `json:"copy_key"`
+	SizeMB     int    `json:"size_mb"`
+}
+
+// LabVolumeSlotsMax is how many spare disks a sandbox's machine has for
+// volumes, and so how many volumes a sandbox may have.
+const LabVolumeSlotsMax = 2
+
+// VolumeIDPrefix starts every sandbox volume's id (a VPS's never does): a
+// copy request's id says which of the two it is about.
+const VolumeIDPrefix = "sv_"
+
+// SandboxRestartFence: a machine that hasn't heard from the control plane
+// for this long stops its sandboxes that start again elsewhere
+// (LabSpec.Restart, decision 0067). The control plane starts them again
+// elsewhere only once it hasn't heard from the machine for longer (two
+// minutes); a sync it holds open (10 s) makes the gap no smaller than
+// half a minute: the old one has stopped before the new one starts.
+const SandboxRestartFence = 75 * time.Second
+
+// LabEgress is how a sandbox's filter reaches the internet through a gateway
+// (decision 0064): over TLS to Gateway, whose certificate's key is Pin, it
+// asks for each connection (CONNECT) with Token, which the gateway knows as
+// this sandbox's. Address is the gateway's outgoing address, which websites
+// see.
+type LabEgress struct {
+	Gateway string `json:"gateway"` // host:port of its proxy; "": none yet
+	Pin     string `json:"pin"`     // base64 SHA-256 of its certificate's public key
+	Token   string `json:"token"`
+	Address string `json:"address,omitempty"`
+}
+
+// String keeps the token out of logs.
+func (e LabEgress) String() string {
+	if e.Gateway == "" {
+		return "a gateway not ready yet"
+	}
+	return "the gateway at " + e.Gateway + " (" + e.Address + ")"
+}
+
+// LabSecret is one of a sandbox's API keys (decision 0063). Hosts are names
+// as an internet allow list has them (example.com or *.example.com); the
+// sandbox's list has them too.
+type LabSecret struct {
+	Name        string   `json:"name"`
+	Placeholder string   `json:"placeholder"`
+	Value       string   `json:"value"`
+	Hosts       []string `json:"hosts"`
+}
+
+// String never shows a secret's value, so a spec logged by mistake keeps it.
+func (s LabSecret) String() string {
+	return s.Name + " (" + s.Placeholder + ") for " + strings.Join(s.Hosts, ", ")
 }
 
 // LabInternet is what a sandbox may reach on the internet: websites (TCP 80
@@ -910,10 +1081,21 @@ type LabMachineSpec struct {
 	MemMB    int      `json:"mem_mb"`
 	CPUs     float64  `json:"cpus"`
 	VM       bool     `json:"vm,omitempty"`
+	// Dockerfile: its disk is built from this Dockerfile (decision 0065), with
+	// Files (path: content) beside it as the build's context, in place of
+	// Image, Packages and Build. Image then names its last stage's base, for
+	// the CPU types it can run on.
+	Dockerfile string            `json:"dockerfile,omitempty"`
+	Files      map[string]string `json:"files,omitempty"`
 	// NIC: the machine has a network card, from its template's first boot
 	// on, so a snapshot restored from it can be given the internet (agent
 	// sandboxes, decision 0049). Unconnected, it reaches nothing.
 	NIC bool `json:"nic,omitempty"`
+	// VolumeSlots: the machine has this many spare disks from its template's
+	// first boot on (decision 0066), small and empty, so that a copy
+	// restored from it can have volumes in their place (LabSpec.Volumes). 0:
+	// none (every other template keeps its key).
+	VolumeSlots int `json:"volume_slots,omitempty"`
 }
 
 // LabReport is how a lab session is on its machine.
@@ -929,4 +1111,17 @@ type LabReport struct {
 	// Blocked: a sandbox with the internet: the last websites its filter
 	// turned away, newest last (at most 20).
 	Blocked []string `json:"blocked,omitempty"`
+	// PausedMB: a paused sandbox (decision 0061): what its saved memory takes
+	// on this machine's disk, in MB, while it is stopped.
+	PausedMB int `json:"paused_mb,omitempty"`
+	// Woke: a paused sandbox just ready again: "memory" when it carried on
+	// from its saved memory, "disk" when that could not be used and it booted
+	// from its disk (its files are there; the programs it ran are not).
+	Woke string `json:"woke,omitempty"`
+	// Log: a template's build (LabSpec.TemplateOnly): the end of what its
+	// Dockerfile's build wrote (at most LabBuildLogMax bytes), ready or failed.
+	Log string `json:"log,omitempty"`
 }
+
+// LabBuildLogMax is how much of a template build's output its report keeps.
+const LabBuildLogMax = 16 << 10

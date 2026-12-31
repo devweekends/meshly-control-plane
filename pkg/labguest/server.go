@@ -50,6 +50,13 @@ func Serve(conn io.ReadWriteCloser) {
 		writeJSON(conn, initCopy(req))
 	case OpNet:
 		writeJSON(conn, setNet(req.Net))
+	case OpDial:
+		// The connection's bytes follow the line, past the request's limit.
+		serveDial(conn, io.MultiReader(in, conn), req)
+	case OpMount:
+		writeJSON(conn, mountVolumes(req.Volumes))
+	case OpUnmount:
+		writeJSON(conn, unmountVolumes(req.Volumes))
 	default:
 		writeJSON(conn, PTYReply{Error: "unknown op " + strconv.Quote(req.Op)})
 	}
@@ -65,7 +72,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func pong() Pong {
-	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet}
+	p := Pong{OK: true, Ops: SandboxOps, Net: SandboxNet, Dial: SandboxDial, Env: SandboxEnv, Vol: SandboxVolumes}
 	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		p.BootID = strings.TrimSpace(string(b))
 	}
@@ -148,13 +155,16 @@ func asUser(cmd *exec.Cmd, name string) error {
 	if syscall.Access(cmd.Dir, 1) != nil { // no home, or not ours to enter (tests as a plain user)
 		cmd.Dir = "/"
 	}
-	cmd.Env = []string{
+	cmd.Env = mergeEnv([]string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=" + u.HomeDir,
 		"USER=" + name,
 		"LOGNAME=" + name,
 		"LANG=C.UTF-8",
-	}
+	},
+		imageEnv(),   // its image's ENV (sandbox_env.go, decision 0065)
+		sandboxEnv(), // a sandbox's keys' placeholders (sandbox_env.go)
+	)
 	return nil
 }
 
