@@ -771,11 +771,11 @@ Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encr
    ```
 
 2. **A bucket,** private and used for nothing else, outside the main server's AWS account. **Cloudflare R2** is free up to 10 GB for the whole Cloudflare account, and bills what is over rather than stopping. Set, on the bucket:
-   - **a lock rule** of 14 days on the prefix `live/`: until then nobody holding the server's login can delete or overwrite a backup. R2 has no login that can only upload, so without this rule someone who takes the server can delete them all;
+   - **a lock rule** of 7 days on the prefix `live/`: until then nobody holding the server's login can delete or overwrite a backup. R2 has no login that can only upload, so without this rule someone who takes the server can delete them all;
    - **a lifecycle rule** that deletes objects under `live/` after 15 days;
    - a token with **Object Read & Write** on this bucket only.
 
-   On AWS S3 instead: an IAM user allowed only `s3:PutObject` on `arn:aws:s3:::BUCKET/live/*`, versioning, and the same lifecycle rule for files and old versions.
+   On AWS S3 instead: an IAM user allowed only `s3:PutObject` on `arn:aws:s3:::BUCKET/live/*`, versioning, the same lifecycle rule for files and old versions, and `BACKUP_MAX_MB=0`, as that login can't delete.
 3. **On the main server,** with `meshly-backup.sh`, `backup-setup.sh` and `backup-cert.pem` in one folder:
 
    ```bash
@@ -785,7 +785,15 @@ Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encr
    It asks for the bucket and the login, makes a first backup, and turns the timer on only if that worked. The monitor's address is optional: a service that alerts when it isn't asked for 7 hours, such as healthchecks.io.
 4. **Test that first backup** (below). Until one has restored, there are no backups.
 
-**It stays under 9 GB** (`BACKUP_MAX_MB=9000` in `/etc/meshly/backup.env`; 0 = no limit). At 6 hours apart that is room for about 140 MB a backup. Bigger ones are uploaded less often, and the log says so. Once they are more than 13 hours apart, `status` fails: then raise the limit and pay for the rest, or accept fewer.
+**It stays inside R2's free plan** (10 GB stored, 1 million writes and 10 million reads a month; deletes and downloads are free). R2 bills what is over instead of refusing it, so the script keeps to it:
+
+| Limit | How |
+|---|---|
+| Storage | At most 9 GB (`BACKUP_MAX_MB=9000` in `/etc/meshly/backup.env`). When a new backup wouldn't fit, the oldest are deleted first. The last 7 days are locked and never deleted |
+| Writes | At most 250 uploads in 31 days, failed ones included: under 1 million writes even at the biggest size. Usual: 124 |
+| Reads | None: it never lists or reads the bucket |
+
+At 6 hours apart, the locked 7 days leave room for about 320 MB a backup. Bigger ones are uploaded less often, and the log says so. Once they are more than 13 hours apart, `status` fails: then raise the limit and pay for the rest, or accept fewer. The limits count only this script: anything else in the same Cloudflare account shares the free plan.
 
 `sudo meshly-backup status` says when the last one worked, and fails if that is over 13 hours ago. `journalctl -u meshly-backup` has each run.
 
