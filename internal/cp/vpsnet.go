@@ -311,6 +311,8 @@ func (s *Server) handleVPSTakeIP(w http.ResponseWriter, r *http.Request, u accou
 	case v.state == vpsDeleting || v.state == vpsLost:
 		fail(w, 409, "this VPS is "+v.state)
 		return
+	case v.orgID == "" && s.refuseNoCredits(w, v.createdBy, "it can't take a public address (one costs credits every hour)"):
+		return
 	case v.machineID != "" && v.machineStatus == "online" && !v.can(proto.VPSCanNet):
 		fail(w, 409, fmt.Sprintf("its machine, %s, can't make the tunnel yet: it needs Meshly's newest agent and WireGuard's tools (apt install wireguard-tools)", v.machineName))
 		return

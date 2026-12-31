@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
@@ -36,6 +38,9 @@ type Config struct {
 	Iface string // its WireGuard interface; "" = mgw0
 	WAN   string // its internet-facing interface; "" = the default route's
 	Port  int    // the UDP port WireGuard listens on; 0 = proto.GatewayPort
+	// Proxy is where it takes sandboxes' connections (decision 0064), TCP:
+	// "" = every address, port proto.GatewayProxyPort; "off" = none.
+	Proxy string
 	// Run runs its commands (ip, wg, nft, sysctl); nil runs them here
 	// (tests run them inside a network namespace).
 	Run Runner
@@ -68,7 +73,11 @@ type Gateway struct {
 	priv, pub string // its WireGuard key
 	applied   int64  // the version it last applied
 	appliedAt time.Time
+	appliedAs string // what it applied (stateKey), without the sandboxes
 	lastErr   string
+
+	proxy     *Proxy       // nil: it takes no sandboxes' connections
+	proxyPort atomic.Int32 // where the proxy listens; 0 while it doesn't
 }
 
 // New loads the gateway's WireGuard key, making it on its first start: the
@@ -89,6 +98,13 @@ func New(cfg Config) (*Gateway, error) {
 	}
 	if err := g.loadKey(); err != nil {
 		return nil, err
+	}
+	if cfg.Proxy != "off" {
+		p, err := LoadProxy(cfg.StateDir)
+		if err != nil {
+			return nil, fmt.Errorf("the proxy for sandboxes: %w", err)
+		}
+		g.proxy = p
 	}
 	return g, nil
 }
@@ -132,6 +148,9 @@ func (g *Gateway) loadKey() error {
 // did stays in place when it stops: VPSs keep their network while it
 // restarts.
 func (g *Gateway) Run(ctx context.Context) {
+	if g.proxy != nil {
+		go g.serveProxy(ctx)
+	}
 	wait := time.Second
 	for ctx.Err() == nil {
 		st, err := g.sync(ctx)
@@ -145,7 +164,15 @@ func (g *Gateway) Run(ctx context.Context) {
 			continue
 		}
 		wait = time.Second
+		if g.proxy != nil {
+			g.proxy.SetState(st) // every answer: an ended sandbox drops off
+		}
 		if st.Version == g.applied && time.Since(g.appliedAt) < reapplyEvery && g.inPlace() {
+			continue
+		}
+		// Only its sandboxes changed (one started): nothing to apply.
+		if st.Version != g.applied && stateKey(st) == g.appliedAs && time.Since(g.appliedAt) < reapplyEvery && g.inPlace() {
+			g.applied = st.Version
 			continue
 		}
 		if err := g.Apply(st); err != nil {
@@ -179,6 +206,9 @@ func (g *Gateway) wan() string {
 func (g *Gateway) sync(ctx context.Context) (proto.GatewayState, error) {
 	var st proto.GatewayState
 	req := proto.GatewaySyncRequest{HaveVersion: g.applied, PublicKey: g.pub, ListenPort: g.cfg.Port, Error: g.lastErr}
+	if port := g.proxyPort.Load(); port > 0 {
+		req.ProxyPort, req.ProxyPin = int(port), g.proxy.Pin()
+	}
 	if out, err := g.run("", "wg", "show", g.cfg.Iface, "dump"); err == nil {
 		req.Peers = ParseDump(out)
 	}
@@ -245,7 +275,7 @@ func (g *Gateway) Apply(st proto.GatewayState) error {
 	if err := g.syncAddresses(wan, st.Addresses); err != nil {
 		return err
 	}
-	g.applied, g.appliedAt, g.lastErr = st.Version, time.Now(), ""
+	g.applied, g.appliedAt, g.appliedAs, g.lastErr = st.Version, time.Now(), stateKey(st), ""
 	if len(bad) > 0 {
 		g.lastErr = fmt.Sprintf("left out %d VPS(s) whose key or address isn't valid: %s", len(bad), strings.Join(bad, ", "))
 		log.Printf("gateway: %s", g.lastErr)
@@ -336,4 +366,42 @@ func (g *Gateway) syncAddresses(wan string, want []string) error {
 		}
 	}
 	return os.WriteFile(path, []byte(strings.Join(keep, "\n")+"\n"), 0o600)
+}
+
+// stateKey is what Apply writes from st: all of it but its sandboxes, which
+// only the proxy takes.
+func stateKey(st proto.GatewayState) string {
+	b, _ := json.Marshal(struct {
+		Peers      []proto.GatewayPeer
+		Addresses  []string
+		Translated map[string]string
+	}{st.Peers, st.Addresses, st.Translated})
+	return string(b)
+}
+
+// serveProxy takes sandboxes' connections (proxy.go) until ctx ends; while
+// its port can't be had, it says so and tries again each minute.
+func (g *Gateway) serveProxy(ctx context.Context) {
+	addr := g.cfg.Proxy
+	if addr == "" {
+		addr = ":" + strconv.Itoa(proto.GatewayProxyPort)
+	}
+	for ctx.Err() == nil {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Printf("gateway: the proxy for sandboxes can't listen on %s: %v (again in a minute)", addr, err)
+			sleep(ctx, time.Minute)
+			continue
+		}
+		g.proxyPort.Store(int32(ln.Addr().(*net.TCPAddr).Port))
+		log.Printf("gateway: taking sandboxes' connections on %s (pin %s)", ln.Addr(), g.proxy.Pin())
+		stop := context.AfterFunc(ctx, func() { ln.Close() })
+		err = g.proxy.Serve(ln)
+		stop()
+		g.proxyPort.Store(0)
+		if ctx.Err() == nil {
+			log.Printf("gateway: the proxy for sandboxes stopped: %v", err)
+			sleep(ctx, time.Second)
+		}
+	}
 }

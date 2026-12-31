@@ -26,6 +26,7 @@ func CreateImage(path string, sizeMB int) error             { return errNotLinux
 func MountImage(image, mnt string) error                    { return errNotLinux }
 func MountDevice(dev, mnt string) error                     { return errNotLinux }
 func Unmount(mnt string) error                              { return nil }
+func LazyUnmount(mnt string) error                          { return nil }
 func OpenStore(stateDir string, sizeGB int) (*Store, error) { return nil, errNotLinux }
 func (s *Store) FreeMB() int                                { return 0 }
 func UsedMB(path string) int                                { return 0 }

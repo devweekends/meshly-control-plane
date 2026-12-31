@@ -64,17 +64,19 @@ MaxRetentionSec=90day
 SystemMaxUse=2G
 EOF
 systemctl restart systemd-journald || true
-# ufw drops forwarded traffic by default, and would block the tunnels' port.
+# ufw drops forwarded traffic by default, and would block the tunnels' port
+# and the sandboxes' proxy (TCP 443).
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
   ufw allow 51820/udp >/dev/null
+  ufw allow 443/tcp >/dev/null
   ufw default allow routed >/dev/null
-  echo "      ufw is on: it now lets WireGuard in (UDP 51820) and leaves forwarding to the gateway's own rules"
+  echo "      ufw is on: it now lets WireGuard (UDP 51820) and sandboxes' connections (TCP 443) in, and leaves forwarding to the gateway's own rules"
 fi
 
 echo "[5/5] Starting it..."
 cat > /etc/systemd/system/meshly-gateway.service <<'EOF'
 [Unit]
-Description=Meshly gateway: WireGuard hub for VPSs
+Description=Meshly gateway: WireGuard hub for VPSs, and sandboxes' fixed address
 After=network-online.target
 Wants=network-online.target
 
@@ -95,8 +97,8 @@ if systemctl is-active --quiet meshly-gateway; then
   echo
   echo "Done. Within a minute it shows as online on $SERVER, Admin -> Gateways."
   echo "In your provider's firewall (on AWS: the security group), let in UDP port 51820 for the"
-  echo "tunnels, and, if this gateway gives VPSs public addresses, all TCP, UDP and ICMP too:"
-  echo "visits to those addresses can come in on any port."
+  echo "tunnels, TCP port 443 for sandboxes' connections, and, if this gateway gives VPSs public"
+  echo "addresses, all TCP, UDP and ICMP too: visits to those addresses can come in on any port."
   echo "Its log: journalctl -u meshly-gateway -f"
 else
   echo "It stopped right away:"

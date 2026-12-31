@@ -2,13 +2,17 @@ package cp
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,4 +228,35 @@ func (a *agentClient) machineName(s *Server) string {
 	var n string
 	s.db.QueryRow(`SELECT name FROM machines WHERE id = ?`, a.id).Scan(&n)
 	return n
+}
+
+// O-15 in the VPS move test of 2026-12-28: at start, the control plane says
+// once when VPSs have copies whose keys don't open with its SECRETS_KEY
+// (each would fail, rather than start blank, wherever it must be made again
+// from them), and nothing when all open.
+func TestCopyKeysCheckedAtStart(t *testing.T) {
+	s, base := newTestServerWith(t, func(c *Config) { c.Copies.URL = t.TempDir() })
+	signup(t, newWeb(t, base), "admin@example.com", roleConsumer, "")
+	carol := newDesktop(t, base)
+	signup(t, carol, "carol@example.com", roleConsumer, "")
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "disk_gb": 10}, nil); code != 200 {
+		t.Fatalf("create: %d", code)
+	}
+	var id string
+	s.db.QueryRow(`SELECT id FROM vps WHERE name = 'box'`).Scan(&id)
+	s.db.Exec(`UPDATE vps SET copy_seq = 3 WHERE id = ?`, id)
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	s.checkCopyKeys()
+	if strings.Contains(out.String(), "can't be made again") {
+		t.Fatalf("its key opens, yet: %s", out.String())
+	}
+	other, _ := newVault(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	s.db.Exec(`UPDATE vps SET copy_key = ? WHERE id = ?`, other.seal("vps-copy:"+id, "a key"), id)
+	s.checkCopyKeys()
+	if got := out.String(); !strings.Contains(got, "1 of the 1 VPSs with copies can't be made again") || !strings.Contains(got, id) ||
+		!strings.Contains(got, "SECRETS_KEY") {
+		t.Fatalf("a key sealed with another SECRETS_KEY: %q", got)
+	}
 }

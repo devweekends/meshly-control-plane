@@ -103,6 +103,8 @@ Date · Status: Fixed | Open
 | [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
 | [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
 | [0051](decisions/0051-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
+| [0052](decisions/0052-real-billing.md) | Real billing: credits people buy, a stop at zero, sandboxes that hold their time, and storage | Accepted |
+| [0053](decisions/0053-sandbox-terminal.md) | A terminal into a sandbox: from the dashboard, or an address its code asks for | Accepted |
 | [0054](decisions/0054-vps-moves-after-the-move-test.md) | VPS moves after the move test: restores that go on, planned moves that copy first, a VPS that can't start moves | Accepted |
 | [0055](decisions/0055-security-log.md) | The security log: where people sign up and sign in from, kept a year, for platform admins | Accepted |
 | [0056](decisions/0056-versions-for-the-agent-cli-and-app.md) | Semantic versions for the agent, the meshly CLI and the desktop app | Accepted |
@@ -110,6 +112,15 @@ Date · Status: Fixed | Open
 | [0058](decisions/0058-labs-alert.md) | An alert in Slack when learners' labs can't start (off without a webhook; no email since 2026-12-28) | Accepted |
 | [0059](decisions/0059-choose-what-to-share-and-see-setup-steps.md) | Choose what to share first, and see setup's steps as they go | Accepted |
 | [0060](decisions/0060-the-desktop-app-keeps-itself-current.md) | The desktop app keeps itself current, by release version | Accepted |
+| [0061](decisions/0061-pause-and-resume-sandboxes.md) | Pause a sandbox and resume it where it was, on the machine that keeps it | Accepted |
+| [0062](decisions/0062-sandbox-preview-links.md) | Preview links: a sandbox's port gets a link anyone can open | Accepted |
+| [0063](decisions/0063-sandbox-api-keys.md) | API keys for sandboxes: the machine adds them on the way out, the sandbox holds a placeholder | Accepted |
+| [0064](decisions/0064-sandbox-fixed-outgoing-address.md) | A fixed outgoing address for sandboxes: the machine's filter asks the owner's gateway to make each connection | Accepted |
+| [0065](decisions/0065-sandbox-templates-from-a-dockerfile.md) | Sandbox templates from a Dockerfile: versions a machine builds once, with a program left running, started in a second | Accepted |
+| [0066](decisions/0066-sandbox-volumes.md) | Sandbox volumes: disks that outlive sandboxes, kept on one machine, swapped in for spare disks after a restore | Accepted |
+| [0067](decisions/0067-surviving-a-dead-machine.md) | Surviving a dead machine: volumes copied off their machines each minute, and sandboxes that start again elsewhere, fenced so they never run twice | Accepted |
+| [0068](decisions/0068-template-builds-behind-the-filter.md) | Template builds behind the filter: a network namespace of their own and a proxy for Podman's pulls, never the machine's network | Accepted |
+| [0069](decisions/0069-vps-fixes-after-move-test-round-2.md) | VPS fixes after round 2 of the move test: no blank disk without the copy key, a dead disk let go, syncs that finish | Accepted |
 
 ## Incidents
 
