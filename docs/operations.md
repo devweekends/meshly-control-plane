@@ -28,7 +28,7 @@ Services on the main server:
 
 **Secrets, never to be printed or committed:** `/etc/meshly/meshly.env` (database URL, Piko secret, admin token, `SECRETS_KEY`) and `/etc/meshly/registry.env`.
 
-**Keep a copy of `SECRETS_KEY` off the server.** Without it, stored secrets can't be opened.
+**Keep a copy of `SECRETS_KEY` off the server.** Without it, stored secrets can't be opened, and neither can VPS copies: a VPS that must be made again from its copies (after a move, or on a new machine) then fails with "its copies are sealed with a key the platform can't open now", rather than start blank ([0069](decisions/0069-vps-fixes-after-move-test-round-2.md)). VPSs on their own disks run on. At start the control plane logs `VPS copies: N of the M VPSs with copies can't be made again from them` when its key doesn't open them: check for that line after changing `meshly.env`.
 
 ## GitHub token
 
@@ -210,38 +210,48 @@ DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certif
 
 ## Automatic deploys
 
-**Paused since 2026-12-28.** The main server's `meshly-deploy` still follows the earlier repository, `Taimoo-r/meshly-atrium-mvp`, so merging there no longer reaches meshlycloud.com. The site is now deployed by hand from the devweekends repositories (see [Update the control plane and downloads](#update-the-control-plane-and-downloads)): the control plane from meshly-control-plane's `main`, and the downloads from a meshly-agent release. Don't run `sudo meshly-deploy resume` until it follows devweekends: that needs a release job in devweekends' CI that builds the control plane and the downloads together, and a token for those repositories.
+**Paused since 2026-12-28, until the main server is moved to this repository.** It still follows the earlier one, `Taimoo-r/meshly-atrium-mvp`. Don't run `sudo meshly-deploy resume` before the steps in [Set it up](#set-it-up): they move it here ([0070](decisions/0070-the-live-site-deploys-from-devweekends.md)). Until then, update the site [by hand](#update-the-control-plane-and-downloads).
 
-What follows is how it worked with the earlier repository.
-
-Off until someone with `sudo` on the main server sets them up. Then every push to `dev` that passes CI goes live within a few minutes, and nobody builds or uploads anything.
+Once it is moved and resumed, every push to `main` that passes CI goes live within a few minutes, and nobody builds or uploads anything. `dev` is the staging branch: a staging server, once there is one, is set up the same way with `sudo bash cd-setup.sh dev`.
 
 How it works:
 
-1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job builds the same files as a deploy by hand, the lab tools for both CPUs included (from the `labs-kernel` job's kernels), with their checksums and the commit. It keeps them for a day as the artifact `meshly-release`.
-2. On the main server, a timer runs [`meshly-deploy`](../scripts/ops/meshly-deploy.sh) every minute. It asks GitHub for the tip of `dev` and CI's newest run on it, and deploys only when that run passed, is for the tip, and the tip isn't live yet.
+1. CI ([`ci.yml`](../.github/workflows/ci.yml)) runs on the push. When every job passes, its `release` job runs [`release-bundle.sh`](../scripts/ops/release-bundle.sh): the control plane from this commit, and the downloads from the meshly-agent release named in [`agent-release`](../scripts/ops/agent-release), with `VERSION`, their checksums and the commit. It keeps them for 7 days as the artifact `meshly-release`.
+2. On the main server, a timer runs [`meshly-deploy`](../scripts/ops/meshly-deploy.sh) every minute. It asks GitHub for the tip of `main` and CI's newest run on it, and deploys only when that run passed, is for the tip, and the tip isn't live yet.
 3. It checks the download against GitHub's digest and the files against their checksums. It dumps the database to `/var/backups/meshly` (the last 5 are kept), keeps the live control plane and downloads as `controlplane.prev` and `download.prev`, installs the new control plane and restarts `meshly-cp`.
 4. If the new control plane doesn't answer `/login` within 30 seconds, or systemd has to restart it in the 5 seconds after, the old one goes back and that commit is never deployed by itself again. Otherwise the new downloads go in too.
 
-GitHub holds nothing that reaches the server: the server fetches, with a read-only token. So the security group needs no change, and nobody with write access to the repository can take the server through a workflow. Whoever can push to `dev` still decides what goes live, as with a deploy by hand from `dev`.
+GitHub holds nothing that reaches the server: the server fetches, with a read-only token. So the security group needs no change, and nobody with write access to the repository can take the server through a workflow. Whoever can push to `main` decides what goes live, so protect it (a pull request, a review and CI) before turning deploys on.
+
+**A new agent** goes live by a pull request here. After its release in meshly-agent, put its name and the output of `curl -fsSL https://github.com/devweekends/meshly-agent/releases/download/vX.Y.Z/SHA256SUMS.txt | sha256sum` in `scripts/ops/agent-release`. **A dashboard change** goes live when its build is committed in `internal/cp/ui`.
 
 ### Set it up
 
-1. **A token,** made by the repository's owner (only the owner can make a fine-grained token for this repository): GitHub > Settings > Developer settings > Fine-grained tokens. Repository access: only `meshly-atrium-mvp`. Permissions: **Actions: read** and **Contents: read**, nothing else. Deploys stop when it expires, so note the date.
+**In one command,** from your own computer, by anyone who can SSH in and use `sudo` there (add `-i KEY.pem` if your key needs naming):
+
+```bash
+bash scripts/ops/go-live.sh ec2-user@SERVER
+```
+
+It does steps 2 to 4 below, and turns deploys on only when the newest bundle checks out and you type `yes`. You need the token of step 1 the first time. It is needed once per server: deploys then run from a systemd timer, which also starts after a reboot.
+
+By hand:
+
+1. **A token,** made by a member of devweekends: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `devweekends` (an organization owner may have to approve it). Repository access: only `meshly-control-plane`. Permissions: **Actions: read** and **Contents: read**, nothing else. Deploys stop when it expires, so note the date.
 2. Upload `scripts/ops/cd-setup.sh` and `scripts/ops/meshly-deploy.sh` to `~/cc-upload` on the main server, then:
 
    ```bash
    cd ~/cc-upload && sudo bash cd-setup.sh
    ```
 
-   It asks for the token without showing it, writes `/etc/meshly/deploy.env` (root only), installs `/opt/meshly/bin/meshly-deploy` with its timer, links it into a folder sudo searches so `sudo meshly-deploy` works (`/usr/local/sbin` on Amazon Linux 2023; sudo doesn't look in `/opt/meshly/bin`), and starts **paused**. Run it again to update `meshly-deploy`; it keeps the token and what is live.
+   It asks for the token without showing it, writes `/etc/meshly/deploy.env` (root only), installs `/opt/meshly/bin/meshly-deploy` with its timer, links it into a folder sudo searches so `sudo meshly-deploy` works (`/usr/local/sbin` on Amazon Linux 2023; sudo doesn't look in `/opt/meshly/bin`), and starts **paused**. On a server that follows another repository, it says so and moves it here, paused too. Run it again to update `meshly-deploy`; it keeps the token and what is live.
 3. Check that the newest bundle can be fetched and checked, without installing it:
 
    ```bash
    sudo meshly-deploy check --dry-run
    ```
 
-4. Turn deploys on. The newest tested commit on `dev` goes live within a minute:
+4. Turn deploys on. The newest tested commit on `main` goes live within a minute:
 
    ```bash
    sudo meshly-deploy resume
@@ -254,7 +264,7 @@ GitHub holds nothing that reaches the server: the server fetches, with a read-on
 | `sudo meshly-deploy status` | What is live, what a rollback would put back, whether deploys are paused, what the last check found, the last 5 events |
 | `journalctl -u meshly-deploy` | Each deploy and each finding, said once |
 | `sudo meshly-deploy pause` / `resume` | Stop and start automatic deploys, e.g. during an incident or for a deploy by hand |
-| `sudo meshly-deploy rollback` | Put back the control plane and downloads from before the last deploy. That commit isn't deployed again; the next commit on `dev` is |
+| `sudo meshly-deploy rollback` | Put back the control plane and downloads from before the last deploy. That commit isn't deployed again; the next commit on `main` is |
 | `sudo meshly-deploy check` | Look now instead of waiting for the timer |
 
 `status` lists the commits that failed to start or were rolled back. To let one deploy again: `sudo rm /var/lib/meshly-deploy/skip/<full commit>`.
@@ -425,6 +435,8 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 **Before Macs share labs** (2026-12-14). After the deploy, `curl -sI https://meshlycloud.com/download/labs-linux-arm64.tar.gz | head -1` should show 200: without the file, a Mac's VM sets up with no lab tools. Mac owners get the new app by running the install command again, `curl -fsSL https://meshlycloud.com/install.sh | sh` (no sudo on a Mac). A Mac that already shares then gets nested virtualization and the lab tools from **Set up this Mac again** in the app's Edorax labs card; apps running there move to other machines. Macs with an M1 or M2, macOS 13 or 14, or Lima older than 1.0 keep sharing apps only.
 
 **The Labs page** (2026-12-28). Platform admins see the labs under **Platform > Labs** (`/admin/labs`): sessions running and starting, learners now, today, this week and in all, the lab machines with their owner, memory and whether the control plane reaches them, the service keys with their last call, five health checks, and the labs log. The log (the `lab_events` table) keeps two weeks of what happened to sessions, lab machines and terminals, and what the Labs API refused, with the same refusal at most once a minute. To give someone access, turn on **Platform admin** for them under **People**: that also gives them the rest of the platform. The deploy adds the table; nothing else to set up.
+
+**Labs downloaded ahead** (2026-12-31). A machine shared with labs now downloads what the labs need before it takes lab sessions: the images, packages and build tools of every lab run in the last 30 days, each once, the most used first. The control plane sends the list with each sync and sends a lab session only to a machine that has tried each download, first to one that holds that lab's. One that holds it starts the lab without downloading anything. The agent's builds share a cache of package lists, packages, versioned release files (such as kubectl) and kwok's cluster binaries, so what several labs need comes down once: for Edorax's labs, about 0.8 GB instead of 6 GB on one machine. The machine's owner sees the progress in the app's Edorax labs card and in `meshly status`; admins see it per machine on the Labs page. Agents from before this take sessions as before, after the machines that have downloaded. The deploy adds the columns; nothing else to set up. When no lab has run yet, there is nothing to download and machines take sessions at once.
 
 **Before turning on agent sandboxes** (2026-12-25, [0046](decisions/0046-agent-sandboxes.md)). Nothing runs until the admin trusts a machine, so the deploy itself changes nothing for people. Then:
 

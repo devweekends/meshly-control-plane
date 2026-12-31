@@ -178,6 +178,12 @@ type HostReport struct {
 	Labs      bool   `json:"labs,omitempty"`
 	LabsError string `json:"labs_error,omitempty"`
 	Arch      string `json:"arch,omitempty"`
+	// LabsVM is what gives this machine /dev/kvm for its lab machines (the
+	// agent's internal/labsvm): LabsVMKVM, the CPU's own virtualization,
+	// where they run in Firecracker; or LabsVMPVM, PVM's in software, on an
+	// x86-64 server without it, where they run in Cloud Hypervisor and start
+	// and run slower. Agents from before PVM leave it out: KVM.
+	LabsVM string `json:"labs_vm,omitempty"`
 	// AgentVersion is the agent's release, such as v0.1.0, or dev and its
 	// commit for a build from no release (decision 0056). Agents older than
 	// v0.1.0 leave it out.
@@ -325,6 +331,10 @@ type SyncRequest struct {
 	VPSPrefetch []VPSPrefetchReport `json:"vps_prefetch,omitempty"`
 	// Labs (lab machines only): how each lab session the control plane listed is.
 	Labs []LabReport `json:"labs,omitempty"`
+	// LabsPrefetch: how far this machine is with the labs' downloads
+	// (SyncResponse.LabPrefetch, labprefetch.go). Nil from an agent that
+	// doesn't download them ahead.
+	LabsPrefetch *LabsPrefetchReport `json:"labs_prefetch,omitempty"`
 }
 
 // VPS power: what its owner wants.
@@ -740,6 +750,12 @@ type LocalStatus struct {
 	Labs          LocalLabs       `json:"labs"`
 }
 
+// LabsVM values (HostReport.LabsVM).
+const (
+	LabsVMKVM = "kvm"
+	LabsVMPVM = "pvm"
+)
+
 // LocalLabs is whether this machine runs Edorax's lab sessions, as its owner
 // sees it.
 type LocalLabs struct {
@@ -822,6 +838,10 @@ type SyncResponse struct {
 	// 0046), for a machine trusted with sandboxes to make ahead of time, one
 	// at a time, so a sandbox's first start needn't wait for them.
 	SandboxTemplates []LabMachineSpec `json:"sandbox_templates,omitempty"`
+	// LabPrefetch are the machines of the labs run lately, each machine's
+	// downloads once (LabDownloadSpec, labprefetch.go), for a lab machine to
+	// download before it takes lab sessions; the most used labs come first.
+	LabPrefetch []LabMachineSpec `json:"lab_prefetch,omitempty"`
 	// VolumesGone are sandbox volumes deleted lately (decision 0066) that
 	// were kept on this machine: it removes their files, once no session it
 	// runs has them. It never removes a volume's file that isn't listed.

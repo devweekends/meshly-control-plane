@@ -529,6 +529,9 @@ CREATE TABLE IF NOT EXISTS vps_tickets(
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT '';
+-- What gives its lab machines /dev/kvm: 'pvm' (PVM's, in software), or ''
+-- for the CPU's own (proto.HostReport.LabsVM).
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_vm TEXT NOT NULL DEFAULT '';
 -- password_resets: a request to reset a forgotten password (passwordreset.go,
 -- decision 0043). email_key stands for the address (keyed hash), so requests
 -- for addresses with no account (kind 'none', no user) hold no address. Only
@@ -750,6 +753,16 @@ ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_machine_loss TEXT NOT NULL 
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarted_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_copies BOOLEAN NOT NULL DEFAULT FALSE;
+-- Labs downloaded ahead (labprefetch.go): labs_prefetch, the machine's agent
+-- downloads the labs before it takes lab sessions; labs_ready, it has tried
+-- each listed download once; labs_have, the downloads it holds
+-- (proto.LabDownloadKey, comma-separated); labs_fetch, its last report (JSON)
+-- for the Labs page. A session's downloads are its machines' keys.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_prefetch BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_ready BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_have TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_fetch TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS downloads TEXT NOT NULL DEFAULT '';
 -- Use case requests (usecases.go): what someone asked for with the front
 -- page's form, and the address to answer to. state: new or done. user_id is
 -- set when they were signed in with that address.
