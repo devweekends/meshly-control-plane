@@ -69,6 +69,7 @@ scripts/labs-pvm-tools.sh vmlinux-pvm dist/download/labs-pvm-linux-amd64.tar.gz
 - Memory: a restored lab machine holds all of its memory (a 512 MB machine, about 518 MB). Firecracker maps the snapshot and shares it, about 50 MB a copy. The control plane already counts each session's full memory, so nothing is overbooked, but a PVM server fits fewer labs than its free memory suggests. Cloud Hypervisor's OnDemand restore doesn't help: it fills the rest in the background.
 - Restores are slower: 1 to 2 s for a 512 MB machine, where Firecracker takes a few hundredths of a second.
 - PVM runs the guest kernel in user mode behind shadow page tables, so system calls and page faults cost more. Our labs' boots and checks stayed quick (below).
+- No sandbox volumes (decision 0066) or their copies (0067): a volume is a spare disk swapped in at restore through Firecracker's `/drives` API, and Cloud Hypervisor's machines have only their own disk. A PVM machine doesn't offer them, so such sandboxes go to a Firecracker machine. Sandbox pause (0061) uses the same snapshot and restore as lab templates, but was not tested under PVM.
 - Snapshot and restore under PVM are not on cocoonstack's tested list. They worked in our test (below); check them again on each new PVM kernel or Cloud Hypervisor release.
 
 ## Tested
