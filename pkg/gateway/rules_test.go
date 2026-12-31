@@ -202,3 +202,58 @@ func TestFirewallMatch(t *testing.T) {
 		}
 	}
 }
+
+// Forwarded ports of the gateway's own address (decision 0071): each goes to
+// its VPS's port, through the VPS's firewall; the VPS's answers go back
+// through the gateway. Forwards to no peer, bad ones and a port given twice
+// are left out. nftables takes it, where it can check (root).
+func TestRulesForwards(t *testing.T) {
+	st := proto.GatewayState{Version: 9,
+		Peers: []proto.GatewayPeer{
+			{VPS: "v-db", PublicKey: key(t), Address: "100.64.4.2", Network: "100.64.4.0/22",
+				Firewall: &proto.Firewall{Rules: []proto.FirewallRule{{Proto: "tcp", Ports: "5432", From: "203.0.113.0/24"}}}},
+			{VPS: "v-game", PublicKey: key(t), Address: "100.64.4.3", Network: "100.64.4.0/22", Egress: true},
+		},
+		Forwards: []proto.GatewayForward{
+			{VPS: "v-db", Proto: "tcp", Port: 20417, Address: "100.64.4.2", ToPort: 5432},
+			{VPS: "v-game", Proto: "udp", Port: 31000, Address: "100.64.4.3", ToPort: 27015},
+			{VPS: "v-game", Proto: "tcp", Port: 20022, Address: "100.64.4.3", ToPort: 22},
+			{VPS: "v-twice", Proto: "tcp", Port: 20417, Address: "100.64.4.3", ToPort: 80}, // taken
+			{VPS: "v-gone", Proto: "tcp", Port: 20500, Address: "100.64.9.9", ToPort: 22},  // no such peer
+			{VPS: "v-bad", Proto: "sctp", Port: 20501, Address: "100.64.4.3", ToPort: 22},
+			{VPS: "v-bad", Proto: "tcp", Port: 22, Address: "100.64.4.3", ToPort: 22}, // the gateway's own SSH
+			{VPS: "v-bad", Proto: "tcp", Port: 20502, Address: "100.64.4.3", ToPort: 70000},
+		},
+	}
+	rules := Rules("mgw0", "eth0", st)
+	for _, want := range []string{
+		"set egress {\n\t\ttype ipv4_addr\n\t\telements = { 100.64.4.2, 100.64.4.3 }",
+		"set door_tcp_ports {\n\t\ttype inet_service\n\t\telements = { 20022, 20417 }",
+		"map door_tcp {\n\t\ttype inet_service : ipv4_addr . inet_service\n\t\telements = { 20022 : 100.64.4.3 . 22, 20417 : 100.64.4.2 . 5432 }",
+		"set door_udp_ports {\n\t\ttype inet_service\n\t\telements = { 31000 }",
+		"map door_udp {\n\t\ttype inet_service : ipv4_addr . inet_service\n\t\telements = { 31000 : 100.64.4.3 . 27015 }",
+		`iifname "eth0" fib daddr type local ip daddr != @held tcp dport @door_tcp_ports dnat ip to tcp dport map @door_tcp`,
+		`iifname "eth0" fib daddr type local ip daddr != @held udp dport @door_udp_ports dnat ip to udp dport map @door_udp`,
+		`oifname "mgw0" ct status dnat ip daddr vmap { 100.64.4.2 : jump wall_100_64_4_2, 100.64.4.3 : accept }`,
+		"chain wall_100_64_4_2 {\n\t\tip saddr 203.0.113.0/24 tcp dport 5432 accept\n\t}",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Fatalf("no %q in\n%s", want, rules)
+		}
+	}
+	for _, bad := range []string{"20500", "20501", "20502", ": 100.64.4.3 . 80", "100.64.9.9"} {
+		if strings.Contains(rules, bad) {
+			t.Fatalf("%q got in:\n%s", bad, rules)
+		}
+	}
+	nft, err := exec.LookPath("nft")
+	if err != nil || os.Geteuid() != 0 {
+		t.Log("not checked by nftables here")
+		return
+	}
+	cmd := exec.Command(nft, "-c", "-f", "-")
+	cmd.Stdin = strings.NewReader(rules)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("nft -c: %v %s\n%s", err, out, rules)
+	}
+}

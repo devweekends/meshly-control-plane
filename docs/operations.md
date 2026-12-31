@@ -626,6 +626,20 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
    - starts `meshly-gateway.service`.
 6. **Check it is online.** Within a minute it shows **Online** in **Admin → Gateways**.
 
+### Ports of its address, and the SSH door
+
+Since [0071](decisions/0071-shared-doors-instead-of-an-address-each.md), VPSs need no address of their own. The internet reaches them through shared doors:
+
+- **Ports of the gateway's address.** An owner opens one of their VPS's ports on its **Networking** tab, and Meshly gives it a port of the gateway's own address, from 20000 to 32767. Open that range to the gateway in the provider's firewall (on AWS, its security group): **TCP and UDP 20000-32767 from anywhere**. Leave it out and visits never arrive.
+- **The SSH door** on the main server: `ssh -J ssh.meshlycloud.com:2222 root@myvps`. To turn it on:
+  1. Add `SSH_DOOR=:2222` and `SSH_DOOR_HOST=ssh.meshlycloud.com:2222` to `/etc/meshly/meshly.env`.
+  2. Point `ssh.meshlycloud.com` at the main server, **DNS only** (Cloudflare's proxy doesn't carry SSH).
+  3. Open **TCP 2222** in the main server's security group.
+  4. Restart `meshly-cp`. Its log says `ssh door listening on :2222`.
+
+  The door's host key comes from `SECRETS_KEY`: it stays the same across restarts, and changes only if that key does.
+- **No new public addresses.** `VPS_PUBLIC_IPS` is how many one person may hold; it is 0 unless set. Addresses already given stay until their owners give them back. To offer them again, as a paid extra say, set it (2 was the old number) and restart `meshly-cp`.
+
 ### Public addresses for VPSs
 
 - **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each, and move one between their VPSs. Every port of a VPS with its own address is open to the internet until its owner turns on its firewall (its **Security** tab, [0045](decisions/0045-vps-console-and-firewall.md)); the gateway then lets in only what its rules allow. Mail out on port 25 is never allowed.

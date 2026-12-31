@@ -122,6 +122,7 @@ Date · Status: Fixed | Open
 | [0068](decisions/0068-template-builds-behind-the-filter.md) | Template builds behind the filter: a network namespace of their own and a proxy for Podman's pulls, never the machine's network | Accepted |
 | [0069](decisions/0069-vps-fixes-after-move-test-round-2.md) | VPS fixes after round 2 of the move test: no blank disk without the copy key, a dead disk let go, syncs that finish | Accepted |
 | [0070](decisions/0070-the-live-site-deploys-from-devweekends.md) | The live site deploys from devweekends/meshly-control-plane, `dev` for staging and `main` for production: CI bundles the control plane with a pinned agent release | Proposed |
+| [0071](decisions/0071-shared-doors-instead-of-an-address-each.md) | Shared doors instead of an address each: ports of the gateway's address, an SSH door (`ssh -J`), and no new public addresses by default | Proposed |
 
 ## Incidents
 
