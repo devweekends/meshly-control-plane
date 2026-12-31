@@ -178,6 +178,12 @@ type HostReport struct {
 	Labs      bool   `json:"labs,omitempty"`
 	LabsError string `json:"labs_error,omitempty"`
 	Arch      string `json:"arch,omitempty"`
+	// LabsVM is what gives this machine /dev/kvm for its lab machines (the
+	// agent's internal/labsvm): LabsVMKVM, the CPU's own virtualization,
+	// where they run in Firecracker; or LabsVMPVM, PVM's in software, on an
+	// x86-64 server without it, where they run in Cloud Hypervisor and start
+	// and run slower. Agents from before PVM leave it out: KVM.
+	LabsVM string `json:"labs_vm,omitempty"`
 	// AgentVersion is the agent's release, such as v0.1.0, or dev and its
 	// commit for a build from no release (decision 0056). Agents older than
 	// v0.1.0 leave it out.
@@ -743,6 +749,12 @@ type LocalStatus struct {
 	MeshlyMemMB   int             `json:"meshly_mem_mb"`
 	Labs          LocalLabs       `json:"labs"`
 }
+
+// LabsVM values (HostReport.LabsVM).
+const (
+	LabsVMKVM = "kvm"
+	LabsVMPVM = "pvm"
+)
 
 // LocalLabs is whether this machine runs Edorax's lab sessions, as its owner
 // sees it.

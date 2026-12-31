@@ -64,6 +64,7 @@ type labMachineInfo struct {
 	OwnerEmail  string `json:"owner_email,omitempty"`
 	OS          string `json:"os"`
 	Arch        string `json:"arch"`
+	VM          string `json:"vm,omitempty"` // proto.LabsVMPVM: its /dev/kvm is PVM's; "" the CPU's own
 	Status      string `json:"status"`
 	Connected   bool   `json:"connected"`
 	LastSeen    int64  `json:"last_seen"`
@@ -184,7 +185,7 @@ FROM lab_sessions WHERE `+cond, with(day, day)...).Scan(&p.Counts.StartedDay, &p
   CASE WHEN m.runtime_error <> '' THEN m.runtime_error ELSE m.labs_error END, m.mem_mb, m.sandboxes AND m.sandbox_trusted,
   COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0),
   (SELECT COUNT(*) FROM lab_sessions l WHERE l.machine_id = m.id AND l.state IN ('starting','ready','stopped')),
-  m.labs_prefetch, m.labs_ready, m.labs_fetch
+  m.labs_prefetch, m.labs_ready, m.labs_fetch, m.labs_vm
 FROM machines m LEFT JOIN users u ON u.id = m.owner_id LEFT JOIN orgs o ON o.id = m.org_id
 WHERE (m.role = ? OR m.labs) AND m.status <> 'removed' AND `+mcond+`
 ORDER BY m.role = ? DESC, m.status = 'online' DESC, m.name`, append([]any{proto.RoleLabs, proto.RoleLabs, proto.RoleLabs}, margs...)...)
@@ -199,7 +200,7 @@ ORDER BY m.role = ? DESC, m.status = 'online' DESC, m.name`, append([]any{proto.
 		var prefetch, ready bool
 		var fetch string
 		rows.Scan(&m.ID, &m.Name, &m.Owner, &m.OwnerEmail, &m.OS, &m.Arch, &m.Status, &m.LastSeen, &m.OnlineSince, &m.Sharing,
-			&m.Able, &m.Error, &m.MemMB, &m.Sandboxes, &m.UsedMB, &m.Sessions, &prefetch, &ready, &fetch)
+			&m.Able, &m.Error, &m.MemMB, &m.Sandboxes, &m.UsedMB, &m.Sessions, &prefetch, &ready, &fetch, &m.VM)
 		m.Connected = s.agentTunnels().Connected(m.ID)
 		if prefetch {
 			f := labsFetch{}

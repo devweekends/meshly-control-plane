@@ -188,9 +188,13 @@ func recordCheckIn(tx *sql.Tx, machineID string, req *proto.SyncRequest, ip stri
 			h.VPSStore, h.VPSRoomMB, h.VPSStoreError, h.VPSSetAside, h.VPSSystemd, strings.Join(h.VPSCan, ","), machineID)
 	}
 	if err == nil { // whether it can run lab sessions (labs.go)
-		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, sandboxes = ?, sandbox_internet = ?, sandbox_pause = ?, sandbox_preview = ?,
+		labsVM := "" // the CPU's own, also for agents from before PVM
+		if h.LabsVM == proto.LabsVMPVM {
+			labsVM = proto.LabsVMPVM
+		}
+		_, err = tx.Exec(`UPDATE machines SET labs = ?, labs_error = ?, arch = ?, labs_vm = ?, sandboxes = ?, sandbox_internet = ?, sandbox_pause = ?, sandbox_preview = ?,
   sandbox_secrets = ?, sandbox_egress = ?, sandbox_dockerfile = ?, sandbox_volumes = ?, sandbox_copies = ?, agent_version = ? WHERE id = ?`,
-			h.Labs, h.LabsError, h.Arch, h.Sandboxes, h.Sandboxes && h.SandboxInternet, h.Sandboxes && h.SandboxPause, h.Sandboxes && h.SandboxPreview,
+			h.Labs, h.LabsError, h.Arch, labsVM, h.Sandboxes, h.Sandboxes && h.SandboxInternet, h.Sandboxes && h.SandboxPause, h.Sandboxes && h.SandboxPreview,
 			h.Sandboxes && h.SandboxInternet && h.SandboxSecrets, h.Sandboxes && h.SandboxInternet && h.SandboxEgress, h.Sandboxes && h.SandboxDockerfile,
 			h.Sandboxes && h.SandboxVolumes, h.Sandboxes && h.SandboxVolumes && h.SandboxCopies, cleanVersion(h.AgentVersion), machineID)
 	}

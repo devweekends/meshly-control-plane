@@ -529,6 +529,9 @@ CREATE TABLE IF NOT EXISTS vps_tickets(
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT '';
+-- What gives its lab machines /dev/kvm: 'pvm' (PVM's, in software), or ''
+-- for the CPU's own (proto.HostReport.LabsVM).
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_vm TEXT NOT NULL DEFAULT '';
 -- password_resets: a request to reset a forgotten password (passwordreset.go,
 -- decision 0043). email_key stands for the address (keyed hash), so requests
 -- for addresses with no account (kind 'none', no user) hold no address. Only

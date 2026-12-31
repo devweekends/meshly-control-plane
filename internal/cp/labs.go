@@ -1193,7 +1193,9 @@ type labNeeds struct {
 // A lab session goes only to a machine that has downloaded the labs, when its
 // agent downloads them ahead (labprefetch.go), and first to one that holds
 // downloads, the session's (comma-separated proto.LabDownloadKey): the
-// session's first start there needs no network.
+// session's first start there needs no network. Then first to one whose
+// /dev/kvm is the CPU's own: under PVM's (proto.LabsVMPVM) lab machines
+// start and run slower.
 func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds) (string, bool) {
 	only := " AND (NOT m.labs_prefetch OR m.labs_ready)"
 	args := []any{proto.RoleLabs, org}
@@ -1230,7 +1232,7 @@ WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.o
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
-ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), NOT (string_to_array(m.labs_have, ',') @> string_to_array(?, ',')), m.os = 'mac',
+ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), NOT (string_to_array(m.labs_have, ',') @> string_to_array(?, ',')), m.labs_vm = 'pvm', m.os = 'mac',
   m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
 LIMIT 20`, append(args, arches, mem, needs.prefer, needs.downloads)...)
