@@ -5,8 +5,11 @@ info:
   summary: Start lab machines for learners, run checks in them, and open terminals to them.
   description: |
     DRAFT for discussion. Built on the feat/labs branch (internal/cp/labs.go,
-    internal/agent/labs.go). Not yet: baking images ahead (POST /images
-    answers 501; a lab's first session makes its template). A learning
+    internal/agent/labs.go). Lab machines download the images, packages and
+    build tools of the labs run in the last 30 days before they take
+    sessions (internal/cp/labprefetch.go), so a lab's first start on a
+    machine downloads nothing; a lab never run yet is downloaded by its first
+    session. Not yet: registering a lab ahead (POST /images answers 501). A learning
     platform (first Edorax) keeps its lab content, step logic and progress.
     Community Cloud runs the machines: each lab machine is a microVM on a
     machine with the labs role that reports KVM. A session's machines share a
