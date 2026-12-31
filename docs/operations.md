@@ -574,6 +574,7 @@ The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to 
 | `builder-setup.sh` (with `origin.pem`, `agent-linux-amd64`, `join-builder.sh`) | Prepares the builder: private route to the registry, certificate trust, agent |
 | `join-builder.sh` | Joins the builder with a key from Admin > Builders. Reads the key without showing it |
 | `cd-setup.sh` (with `meshly-deploy.sh`) | [Automatic deploys](#automatic-deploys): `meshly-deploy`, its timer, and the GitHub token |
+| `backup-setup.sh` (with `meshly-backup.sh`) | [Backups](#backups): `meshly-backup`, its timer, and the bucket's login |
 
 The builder also needs Docker, Railpack and a `buildkit` container; `meshly join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
 
@@ -755,7 +756,59 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 | Certificates in `/etc/nginx/meshlycloud/` and `/etc/letsencrypt` | HTTPS down until replaced |
 | VictoriaMetrics and VictoriaLogs data | History only |
 
-**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change. Automatic deploys dump the database before each deploy, but those dumps sit on the same disk, so they don't protect against losing the server.
+**Automatic backups are off until someone runs the setup below** (none ran on 2026-11-08). Until then, take an EBS snapshot before any risky change. Automatic deploys dump the database before each deploy, but those dumps sit on the same disk, so they don't protect against losing the server.
+
+## Backups
+
+Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encrypted file to an S3-style bucket: the database, `/etc/meshly`, and nginx's and Let's Encrypt's files ([0071](decisions/0071-off-server-backups.md)). App images aren't in it: build the apps again.
+
+### Turn them on
+
+1. **A key, on your own computer,** never on the server. It asks for a passphrase. Two people should each keep `backup-key.pem` and the passphrase:
+
+   ```bash
+   bash scripts/ops/restore.sh keygen ~/meshly-backup-key
+   ```
+
+2. **A bucket,** private, outside the main server's AWS account if you can (another account, or Cloudflare R2), with:
+   - a login that can only upload: on AWS, an IAM user allowed `s3:PutObject` on `arn:aws:s3:::BUCKET/live/*` and nothing else;
+   - versioning, where the provider has it, and a lifecycle rule that deletes files, and old versions, after 30 days.
+3. **On the main server,** with `meshly-backup.sh`, `backup-setup.sh` and `backup-cert.pem` in one folder:
+
+   ```bash
+   sudo bash backup-setup.sh
+   ```
+
+   It asks for the bucket and the login, makes a first backup, and turns the timer on only if that worked. The monitor's address is optional: a service that alerts when it isn't asked for 7 hours, such as healthchecks.io.
+4. **Test that first backup** (below). Until one has restored, there are no backups.
+
+`sudo meshly-backup status` says when the last one worked, and fails if that is over 13 hours ago. `journalctl -u meshly-backup` has each run.
+
+### Test one, every month
+
+On your own computer, with OpenSSL 3 or later and PostgreSQL 16 or later installed. Download a file from the bucket with a login that can read it, then:
+
+```bash
+bash scripts/ops/restore.sh test meshly-….tar.cms ~/meshly-backup-key/backup-key.pem
+```
+
+It restores into a PostgreSQL of its own, prints how many users, organizations, machines and apps came back, and deletes it all. Compare the numbers with the admin pages.
+
+### After losing the server
+
+Not yet rehearsed on a new server.
+
+1. Set up a new one ([Set up from scratch](#set-up-from-scratch)), and leave `meshly-cp` stopped.
+2. On your own computer: `bash scripts/ops/restore.sh open FILE KEY opened`. That folder holds the live secrets: copy it to the new server over SSH, and delete it in both places afterwards.
+3. On the new server, from that folder, put the files back, then the database into an empty `cc` owned by the role `cc`:
+
+   ```bash
+   sudo tar -C / -xpf files.tar
+   sudo cat db.dump | sudo -u postgres pg_restore --exit-on-error -d cc
+   sudo systemctl restart nginx && sudo systemctl start meshly-cp
+   ```
+
+4. Point the DNS records at the new server.
 
 ## Local development
 
