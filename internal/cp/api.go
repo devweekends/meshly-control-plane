@@ -329,6 +329,7 @@ func New(cfg Config) (*Server, error) {
 	if err := s.setupLinks(); err != nil {
 		return nil, err
 	}
+	s.checkCopyKeys() // O-15 (vpscopies.go)
 	return s, nil
 }
 

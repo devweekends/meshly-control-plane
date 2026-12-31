@@ -28,7 +28,7 @@ Services on the main server:
 
 **Secrets, never to be printed or committed:** `/etc/meshly/meshly.env` (database URL, Piko secret, admin token, `SECRETS_KEY`) and `/etc/meshly/registry.env`.
 
-**Keep a copy of `SECRETS_KEY` off the server.** Without it, stored secrets can't be opened.
+**Keep a copy of `SECRETS_KEY` off the server.** Without it, stored secrets can't be opened, and neither can VPS copies: a VPS that must be made again from its copies (after a move, or on a new machine) then fails with "its copies are sealed with a key the platform can't open now", rather than start blank ([0069](decisions/0069-vps-fixes-after-move-test-round-2.md)). VPSs on their own disks run on. At start the control plane logs `VPS copies: N of the M VPSs with copies can't be made again from them` when its key doesn't open them: check for that line after changing `meshly.env`.
 
 ## GitHub token
 

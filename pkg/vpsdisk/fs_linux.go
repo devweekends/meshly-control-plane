@@ -360,12 +360,36 @@ func MountDevice(dev, mnt string) error {
 	return run("mount", "-o", "noatime,noinit_itable", dev, mnt)
 }
 
-// Unmount unmounts mnt, if mounted; its loop device goes with it.
+// Unmount unmounts mnt, if mounted; its loop device goes with it. Every
+// mount stacked there goes: a VPS's disk has two while it runs, its own and
+// the runtime's idmapped one on top. The runtime takes its own away when its
+// container stops, but not when the container died stuck on a dead device;
+// one umount then took only the top one, and the disk's device stayed held
+// until the machine restarted (O-16 in the VPS move test of 2026-12-28).
 func Unmount(mnt string) error {
-	if !Mounted(mnt) {
-		return nil
+	return unmountAll(mnt)
+}
+
+// LazyUnmount detaches every mount stacked at mnt at once; what still has
+// files open there closes them in its own time. For a disk whose device is
+// dead: nothing it holds can be written any more.
+func LazyUnmount(mnt string) error {
+	return unmountAll(mnt, "-l")
+}
+
+// maxStacked is the most mounts unmountAll takes off one folder.
+const maxStacked = 8
+
+func unmountAll(mnt string, opts ...string) error {
+	for i := 0; Mounted(mnt); i++ {
+		if i == maxStacked {
+			return fmt.Errorf("umount: %s is still mounted after %d unmounts", mnt, maxStacked)
+		}
+		if err := run("umount", append(opts, mnt)...); err != nil {
+			return err
+		}
 	}
-	return run("umount", mnt)
+	return nil
 }
 
 // Store is where a machine keeps its VPSs' disks: a folder on a filesystem
