@@ -750,6 +750,14 @@ ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_machine_loss TEXT NOT NULL 
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarted_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_copies BOOLEAN NOT NULL DEFAULT FALSE;
+-- Use case requests (usecases.go): what someone asked for with the front
+-- page's form, and the address to answer to. state: new or done. user_id is
+-- set when they were signed in with that address.
+CREATE TABLE IF NOT EXISTS use_case_requests(
+  id TEXT PRIMARY KEY, email TEXT NOT NULL, need TEXT NOT NULL,
+  user_id TEXT, state TEXT NOT NULL DEFAULT 'new', created_at BIGINT NOT NULL,
+  done_at BIGINT NOT NULL DEFAULT 0, done_by TEXT);
+CREATE INDEX IF NOT EXISTS use_case_requests_new ON use_case_requests(created_at) WHERE state = 'new';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.
