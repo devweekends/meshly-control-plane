@@ -78,6 +78,47 @@ func (s *Server) copyKeyOf(id, sealed string) string {
 	return k
 }
 
+// checkCopyKeys says once, at start, when VPSs have copies this control
+// plane can't open: their keys are sealed with another SECRETS_KEY, or VPS
+// copies are off. A machine that has to make such a VPS again from its
+// copies refuses to (it was made blank instead: O-15 in the VPS move test of
+// 2026-12-28), so the VPS fails there; whoever started the control plane
+// hears why at once, not from each VPS's page.
+func (s *Server) checkCopyKeys() {
+	rows, err := s.db.Query(`SELECT id, copy_key FROM vps WHERE copy_seq > 0 AND state <> 'deleted' ORDER BY id`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	total, sealed := 0, []string{}
+	for rows.Next() {
+		var id, key string
+		if rows.Scan(&id, &key) != nil {
+			continue
+		}
+		total++
+		if s.copies == nil || s.vault == nil || key == "" {
+			sealed = append(sealed, id)
+		} else if _, err := s.vault.open("vps-copy:"+id, key); err != nil {
+			sealed = append(sealed, id)
+		}
+	}
+	if len(sealed) == 0 {
+		return
+	}
+	some := sealed
+	if len(some) > 5 {
+		some = append(some[:5:5], "...")
+	}
+	why := "their copy keys don't open with this SECRETS_KEY: was it changed?"
+	if s.copies == nil {
+		why = "VPS copies are off here (-vps-copies, or no SECRETS_KEY)"
+	}
+	log.Printf("VPS copies: %d of the %d VPSs with copies can't be made again from them (%s): %s. "+
+		"Those that run on their own disks go on; one that must be made again from its copies (a move, a new machine) "+
+		"fails with that reason, rather than start blank", len(sealed), total, strings.Join(some, ", "), why)
+}
+
 // copyTarget is the VPS a machine's copy request is about, or the sandbox
 // volume (decision 0067: a volume's copies are a VPS disk's, kept in the
 // same tables by its id, sv_...).

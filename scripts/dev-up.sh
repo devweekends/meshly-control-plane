@@ -116,8 +116,12 @@ PIKO=${PIKO:-$(command -v piko || echo "$R/dist/Meshly/agent/piko")}
 [ -x "$PIKO" ] || { echo "piko v0.10.1 not found: go install github.com/andydunstall/piko@v0.10.1, or set PIKO=" >&2; exit 1; }
 stop
 agents_dir && cp "$PIKO" $W/piko
-# Apps' secrets are sealed with this key: made once, deleted by reset with the data it sealed.
-[ -s $W/secrets.key ] || head -c 32 /dev/urandom | base64 > $W/secrets.key
+# Apps' secrets and VPSs' copy keys are sealed with this key: made once, and
+# deleted by reset with the data it sealed. It is kept on the real disk: a
+# Windows restart empties /tmp, and copies sealed with a lost key never open
+# again (O-15 in the VPS move test of 2026-12-28). One kept in $W before moves.
+[ -s $D/secrets.key ] || { [ -s $W/secrets.key ] && cp $W/secrets.key $D/secrets.key; }
+[ -s $D/secrets.key ] || (umask 077 && head -c 32 /dev/urandom | base64 > $D/secrets.key)
 go build -o $W/controlplane ./cmd/controlplane && (cd "$AGENT_SRC" && go build -o $W/agent ./cmd/agent) || exit 1
 podman start cc-pg cc-vm cc-vl cc-reg >/dev/null 2>&1; sleep 2
 podman exec cc-pg psql -U cc -d cc -qc 'CREATE SCHEMA IF NOT EXISTS dev;' >/dev/null 2>&1
@@ -130,7 +134,7 @@ setsid $W/piko server --proxy.bind-addr 127.0.0.1:9100 --upstream.bind-addr 127.
 # RESEND_API_KEY is set; MAIL_LOG= (empty) turns that off.
 MAIL_LOG=${MAIL_LOG-1} DATABASE_URL="postgres://cc:cc@127.0.0.1:5433/cc?search_path=dev" VM_URL=http://127.0.0.1:8428 VL_URL=http://127.0.0.1:9428 \
   REGISTRY_URL=http://127.0.0.1:5000 REGISTRY_HOST=127.0.0.1:9080 PIKO_SECRET=$SECRET VPS_COPIES=${VPS_COPIES:-$W/copies} \
-  PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $W/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
+  PIKO_ADMIN=http://127.0.0.1:9002 SECRETS_KEY=$(cat $D/secrets.key) setsid $W/controlplane -addr 127.0.0.1:9080 -public-url http://localhost:9080 \
   -tunnel-url http://127.0.0.1:9001 -meter-every 20s -app-url 'http://{name}.apps.localhost:9100/' > $W/cp.log 2>&1 < /dev/null &
 sleep 2
 for d in $W/agents/*/; do # machines that joined before come back
