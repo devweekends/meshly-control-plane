@@ -101,7 +101,7 @@ Date · Status: Fixed | Open
 | [0047](decisions/0047-desktop-app-signs-in-in-the-browser.md) | The desktop app signs in with Google and GitHub in the browser | Accepted |
 | [0048](decisions/0048-desktop-app-addresses-are-built-in.md) | The desktop app's server addresses are built in, and never saved | Accepted |
 | [0049](decisions/0049-sandbox-internet.md) | A sandbox reaches the websites it lists, through a filter on its machine; and a browser template | Accepted |
-| [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Proposed |
+| [0050](decisions/0050-staging-and-production-branches.md) | A staging branch and a production branch in each repository that runs on a server | Replaced by 0070 |
 | [0051](decisions/0051-vps-fence-keeper.md) | A VPS pauses even when its agent is gone: a fence keeper outside the agent, and a lease at start | Accepted |
 | [0052](decisions/0052-real-billing.md) | Real billing: credits people buy, a stop at zero, sandboxes that hold their time, and storage | Accepted |
 | [0053](decisions/0053-sandbox-terminal.md) | A terminal into a sandbox: from the dashboard, or an address its code asks for | Accepted |
@@ -121,6 +121,7 @@ Date · Status: Fixed | Open
 | [0067](decisions/0067-surviving-a-dead-machine.md) | Surviving a dead machine: volumes copied off their machines each minute, and sandboxes that start again elsewhere, fenced so they never run twice | Accepted |
 | [0068](decisions/0068-template-builds-behind-the-filter.md) | Template builds behind the filter: a network namespace of their own and a proxy for Podman's pulls, never the machine's network | Accepted |
 | [0069](decisions/0069-vps-fixes-after-move-test-round-2.md) | VPS fixes after round 2 of the move test: no blank disk without the copy key, a dead disk let go, syncs that finish | Accepted |
+| [0070](decisions/0070-the-live-site-deploys-from-devweekends.md) | The live site deploys from devweekends/meshly-control-plane, `dev` for staging and `main` for production: CI bundles the control plane with a pinned agent release | Proposed |
 
 ## Incidents
 
