@@ -171,6 +171,10 @@ type Server struct {
 	labLogSeen sync.Map
 	labKeyUse  sync.Map
 	labTerms   atomic.Int64
+	// labPrefetch is the labs' downloads lab machines get ahead, read at
+	// most once a minute (labprefetch.go).
+	labPrefetch labPrefetchCache
+
 	imageLimit *egressLimiter // the deploy form's image look-ups, per person
 	// commitOf asks GitHub which commit a branch points to (builds.go); tests
 	// put a fake here.

@@ -82,6 +82,7 @@ func (s *Server) desired(machineID string) (proto.SyncResponse, error) {
 		return resp, err
 	}
 	resp.SandboxTemplates = s.desiredSandboxTemplates(machineID) // made ahead (sandboxes.go)
+	resp.LabPrefetch = s.desiredLabPrefetch(machineID)           // the labs' downloads, made ahead (labprefetch.go)
 	resp.VolumesGone = s.volumesGone(machineID)
 	resp.VolumeCopies = s.volumeCopies(machineID) // decision 0067                  // deleted volumes' files (sandboxvolumes.go)
 	resp.PikoToken, resp.PikoTokenExp = s.pikoToken(endpointsOf(insts))
