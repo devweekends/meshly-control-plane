@@ -1,0 +1,5 @@
+# The meshly-agent release whose files the live site hands out, and the SHA-256
+# of its SHA256SUMS.txt, so files replaced on GitHub later are refused.
+# To release a new agent, change both lines in a pull request (docs/operations.md).
+AGENT_RELEASE=v0.2.0
+AGENT_SUMS_SHA256=e31038b2f4cfd1a71ccbd20aca2318760d4788214a3bc8dd0cef017fcc243c39
