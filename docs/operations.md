@@ -227,6 +227,16 @@ GitHub holds nothing that reaches the server: the server fetches, with a read-on
 
 ### Set it up
 
+**In one command,** from your own computer, by anyone who can SSH in and use `sudo` there (add `-i KEY.pem` if your key needs naming):
+
+```bash
+bash scripts/ops/go-live.sh ec2-user@SERVER
+```
+
+It does steps 2 to 4 below, and turns deploys on only when the newest bundle checks out and you type `yes`. You need the token of step 1 the first time. It is needed once per server: deploys then run from a systemd timer, which also starts after a reboot.
+
+By hand:
+
 1. **A token,** made by a member of devweekends: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `devweekends` (an organization owner may have to approve it). Repository access: only `meshly-control-plane`. Permissions: **Actions: read** and **Contents: read**, nothing else. Deploys stop when it expires, so note the date.
 2. Upload `scripts/ops/cd-setup.sh` and `scripts/ops/meshly-deploy.sh` to `~/cc-upload` on the main server, then:
 
