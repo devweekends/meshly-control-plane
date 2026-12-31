@@ -1,4 +1,4 @@
-# 0070. A page for each sandbox in the dashboard, with a countdown, its files and its internet
+# 0072. A page for each sandbox in the dashboard, with a countdown, its files and its internet
 
 Status: Accepted · 2027-01-01 · Builds on [0046](0046-agent-sandboxes.md), [0049](0049-sandbox-internet.md) (internet by name), [0053](0053-sandbox-terminal.md) (terminal) and [0062](0062-sandbox-preview-links.md) (preview links) · Code: `internal/cp/sandboxes.go`, `internal/cp/web.go`; meshly-frontend `src/pages/sandbox.tsx`, `src/pages/sandboxes.tsx`, `src/pages/sandbox-parts.tsx`
 

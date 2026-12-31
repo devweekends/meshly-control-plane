@@ -18,10 +18,6 @@ import (
 // Meshly has free ones: everything sent to it reaches the VPS, and the VPS's
 // traffic leaves from it. Its addresses stay the same when it moves.
 
-// vpsPublicIPsPerPerson is how many public addresses one person's VPSs may
-// hold at once: Meshly buys each one.
-const vpsPublicIPsPerPerson = 2
-
 // metaNetwork is what a VPS reads about its network in its metadata file.
 type metaNetwork struct {
 	PrivateIP string     `json:"private_ip"`
@@ -150,32 +146,38 @@ func leaveNetwork(tx *sql.Tx, id string, now int64) string {
 	if tx.QueryRow(`SELECT ip FROM gateway_ips WHERE vps_id = ?`, id).Scan(&ip) == nil {
 		releaseIP(tx, ip, "the VPS was deleted", now)
 	}
+	closeForwards(tx, `vps_id = ?`, now, id) // decision 0071
 	tx.Exec(`UPDATE vps_address_history SET end_at = ? WHERE vps_id = ? AND end_at = 0`, now, id)
 	return bumpGatewayOf(tx, id)
 }
 
 // netInfo is what a VPS's page says about its network.
 type netInfo struct {
-	Mode          string     `json:"mode"`             // what it has: "", private or egress
-	Chosen        string     `json:"chosen"`           // what its owner chose
-	Forced        bool       `json:"forced,omitempty"` // this platform sends all its traffic through a gateway
-	Available     bool       `json:"available"`        // Meshly has a gateway running
-	Address       string     `json:"address,omitempty"`
-	Network       string     `json:"network,omitempty"`
-	Gateway       string     `json:"gateway,omitempty"` // its gateway's name (and where it is)
-	GatewayOnline bool       `json:"gateway_online,omitempty"`
-	EgressIP      string     `json:"egress_ip,omitempty"`
-	PublicIP      string     `json:"public_ip,omitempty"`
-	Connected     bool       `json:"connected"`
-	Handshake     int64      `json:"handshake,omitempty"` // when its gateway last heard from it
-	Error         string     `json:"error,omitempty"`     // why its machine couldn't connect it
-	MachineCan    bool       `json:"machine_can"`         // its machine's agent can make its tunnel
-	FreeIPs       int        `json:"free_ips"`            // public addresses it could take now
-	Peers         []metaPeer `json:"peers,omitempty"`
+	Mode          string        `json:"mode"`             // what it has: "", private or egress
+	Chosen        string        `json:"chosen"`           // what its owner chose
+	Forced        bool          `json:"forced,omitempty"` // this platform sends all its traffic through a gateway
+	Available     bool          `json:"available"`        // Meshly has a gateway running
+	Address       string        `json:"address,omitempty"`
+	Network       string        `json:"network,omitempty"`
+	Gateway       string        `json:"gateway,omitempty"` // its gateway's name (and where it is)
+	GatewayOnline bool          `json:"gateway_online,omitempty"`
+	EgressIP      string        `json:"egress_ip,omitempty"`
+	PublicIP      string        `json:"public_ip,omitempty"`
+	Connected     bool          `json:"connected"`
+	Handshake     int64         `json:"handshake,omitempty"` // when its gateway last heard from it
+	Error         string        `json:"error,omitempty"`     // why its machine couldn't connect it
+	MachineCan    bool          `json:"machine_can"`         // its machine's agent can make its tunnel
+	FreeIPs       int           `json:"free_ips"`            // public addresses it could take now (0 when Meshly gives out none)
+	IPsOffered    bool          `json:"ips_offered"`         // Meshly gives out public addresses of their own (Config.VPSPublicIPs)
+	Door          string        `json:"door,omitempty"`      // the gateway's shared address, where its forwarded ports are (decision 0071)
+	Forwards      []forwardView `json:"forwards"`            // its ports there
+	SSHDoor       string        `json:"ssh_door,omitempty"`  // the SSH door's address, for ssh -J
+	Peers         []metaPeer    `json:"peers,omitempty"`
 }
 
 func (s *Server) netOf(v vpsRow) *netInfo {
-	n := &netInfo{Forced: s.forcedEgress(v.orgID), MachineCan: v.can(proto.VPSCanNet), Available: pickGateway(s.db, "") != "", Peers: []metaPeer{}}
+	n := &netInfo{Forced: s.forcedEgress(v.orgID), MachineCan: v.can(proto.VPSCanNet), Available: pickGateway(s.db, "") != "", Peers: []metaPeer{},
+		Forwards: []forwardView{}}
 	var mode, ip, owner, gwID, gwName, gwRegion, egressIP, pub string
 	var idx int
 	var seen, handshake int64
@@ -203,11 +205,16 @@ FROM vps v LEFT JOIN vps_networks n ON n.owner = v.net_owner LEFT JOIN gateways 
 	if n.Mode != "" && handshake > 0 {
 		n.Handshake, n.Connected = handshake, handshake > now-netConnected.Milliseconds() && v.state == vpsRunning
 	}
-	if gwID != "" {
+	n.IPsOffered, n.SSHDoor = s.cfg.VPSPublicIPs > 0, s.sshDoorHost()
+	switch {
+	case !n.IPsOffered:
+	case gwID != "":
 		s.db.QueryRow(`SELECT COUNT(*) FROM gateway_ips WHERE gateway_id = ? AND vps_id = ''`, gwID).Scan(&n.FreeIPs)
-	} else {
+	default:
 		s.db.QueryRow(`SELECT COUNT(*) FROM gateway_ips i JOIN gateways g ON g.id = i.gateway_id WHERE g.public_key <> '' AND i.vps_id = ''`).Scan(&n.FreeIPs)
 	}
+	n.Door = s.doorOf(gwID)
+	n.Forwards = s.forwardsOf(v.id, n.Door)
 	if n.Mode != "" && owner != "" {
 		for _, p := range s.netPeers(owner) {
 			if p.PrivateIP != ip {
@@ -257,6 +264,9 @@ func (s *Server) handleVPSNetwork(w http.ResponseWriter, r *http.Request, u acco
 	case pub != "" && req.Mode != netEgress:
 		fail(w, 409, "it has its own public address, "+pub+", which its traffic leaves from: give that back first")
 		return
+	case req.Mode != netEgress && s.hasForwards(v.id):
+		fail(w, 409, "ports of the gateway's address lead to it, and their answers go back through the gateway: close them first")
+		return
 	case req.Mode != "" && v.machineID != "" && v.machineStatus == "online" && !v.can(proto.VPSCanNet):
 		fail(w, 409, fmt.Sprintf("its machine, %s, can't make the tunnel yet: it needs Meshly's newest agent and WireGuard's tools (apt install wireguard-tools)", v.machineName))
 		return
@@ -299,6 +309,11 @@ func (s *Server) wakeNet(machine, gateway string) {
 	}
 }
 
+// noPublicIPs: why a VPS can't take a public address of its own when this
+// platform gives out none (Config.VPSPublicIPs, decision 0071).
+const noPublicIPs = "Meshly gives VPSs no public addresses of their own any more: reach this one through its links (websites), " +
+	"the SSH door (ssh -J), or a port of its gateway's shared address (Networking tab)"
+
 // handleVPSTakeIP gives a VPS a public address of its own, from those free on
 // its gateway. Its traffic goes through the gateway from then on.
 func (s *Server) handleVPSTakeIP(w http.ResponseWriter, r *http.Request, u account) {
@@ -308,6 +323,9 @@ func (s *Server) handleVPSTakeIP(w http.ResponseWriter, r *http.Request, u accou
 		return
 	}
 	switch {
+	case s.cfg.VPSPublicIPs == 0:
+		fail(w, 409, noPublicIPs)
+		return
 	case v.state == vpsDeleting || v.state == vpsLost:
 		fail(w, 409, "this VPS is "+v.state)
 		return
@@ -335,8 +353,12 @@ func (s *Server) handleVPSTakeIP(w http.ResponseWriter, r *http.Request, u accou
 	}
 	var held int
 	tx.QueryRow(`SELECT COUNT(*) FROM gateway_ips i JOIN vps v ON v.id = i.vps_id WHERE v.created_by = ?`, v.createdBy).Scan(&held)
-	if held >= vpsPublicIPsPerPerson {
-		fail(w, 409, fmt.Sprintf("one person's VPSs may hold %d public addresses at once: give one back first", vpsPublicIPsPerPerson))
+	if limit := s.cfg.VPSPublicIPs; held >= limit {
+		msg := fmt.Sprintf("one person's VPSs may hold %d public addresses at once: give one back first", limit)
+		if limit == 0 {
+			msg = noPublicIPs
+		}
+		fail(w, 409, msg)
 		return
 	}
 	var gw, pub string

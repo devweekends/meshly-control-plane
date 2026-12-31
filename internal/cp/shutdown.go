@@ -44,11 +44,24 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 		ln.Close()
 		return err
 	}
+	door, sshd, err := s.openSSHDoor() // decision 0071 (sshdoor.go)
+	if err != nil {
+		ln.Close()
+		return err
+	}
 	s.startLoops()
 	api := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout}
 	servers := []*http.Server{api}
-	errs := make(chan error, 1+len(doms))
+	errs := make(chan error, 2+len(doms))
 	go func() { errs <- api.Serve(ln) }()
+	if door != nil {
+		defer door.Close()
+		go func() {
+			if err := sshd.serve(door); err != nil {
+				errs <- err
+			}
+		}()
+	}
 	for _, d := range doms {
 		servers = append(servers, d.srv)
 		go func() { errs <- d.serve() }()

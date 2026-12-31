@@ -72,6 +72,37 @@ type GatewayState struct {
 	// 0064). Taken at every answer, not only a new version: a sandbox that
 	// ended drops off within a sync.
 	Sandboxes []GatewaySandbox `json:"sandboxes,omitempty"`
+	// Forwards are the ports of the gateway's own shared address that lead
+	// to a VPS (decision 0071): one public address for many VPSs, a port
+	// each, instead of an address each. A gateway too old to know them
+	// ignores the field.
+	Forwards []GatewayForward `json:"forwards,omitempty"`
+}
+
+// GatewayForward is one port of the gateway's own address that leads to a
+// port of a VPS: what comes to Port (TCP or UDP) goes to Address:ToPort.
+type GatewayForward struct {
+	VPS     string `json:"vps"`     // its id, for logs
+	Proto   string `json:"proto"`   // tcp or udp
+	Port    int    `json:"port"`    // on the gateway's own address
+	Address string `json:"address"` // the VPS's private address
+	ToPort  int    `json:"to_port"` // the VPS's own port
+}
+
+// ForwardPortLo and ForwardPortHi bound the gateway ports handed out for
+// forwards. None is a port the gateway itself listens on (SSH, its proxy on
+// 443, WireGuard's 51820), and the pool stays below Linux's range for the
+// gateway's own outgoing connections (32768 and up).
+const (
+	ForwardPortLo = 20000
+	ForwardPortHi = 32767
+)
+
+// Valid says whether f can be written into the gateway's rules safely.
+func (f GatewayForward) Valid() bool {
+	a, err := netip.ParseAddr(f.Address)
+	return (f.Proto == "tcp" || f.Proto == "udp") && f.Port >= ForwardPortLo && f.Port <= ForwardPortHi &&
+		f.ToPort >= 1 && f.ToPort <= 65535 && err == nil && a.Is4()
 }
 
 // GatewaySandbox is a sandbox a gateway makes connections for: what its
