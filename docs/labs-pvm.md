@@ -64,5 +64,17 @@ scripts/labs-pvm-tools.sh vmlinux-pvm dist/download/labs-pvm-linux-amd64.tar.gz
 - Debian or Ubuntu with GRUB: PVM's kernel comes as Debian packages.
 - Secure Boot must be off: PVM's kernel is unsigned.
 - Not on container VPSs (OpenVZ, LXC), whose kernel the provider runs.
-- Slower: PVM runs the guest kernel in user mode behind shadow page tables, so system calls and page faults cost more. UNVERIFIED: how much slower for our labs, until measured on a real server.
-- Snapshot and restore under PVM are not on cocoonstack's tested list. Our labs need them; check them on each new PVM kernel or Cloud Hypervisor release.
+- Memory: a restored lab machine holds all of its memory (a 512 MB machine, about 518 MB). Firecracker maps the snapshot and shares it, about 50 MB a copy. The control plane already counts each session's full memory, so nothing is overbooked, but a PVM server fits fewer labs than its free memory suggests. Cloud Hypervisor's OnDemand restore doesn't help: it fills the rest in the background.
+- Restores are slower: 1 to 2 s for a 512 MB machine, where Firecracker takes a few hundredths of a second.
+- PVM runs the guest kernel in user mode behind shadow page tables, so system calls and page faults cost more. Our labs' boots and checks stayed quick (below).
+- Snapshot and restore under PVM are not on cocoonstack's tested list. They worked in our test (below); check them again on each new PVM kernel or Cloud Hypervisor release.
+
+## Tested
+
+On 2026-12-31, on an x86-64 cloud VPS with 4 cores, 8 GB and no nested virtualization (AMD EPYC, Ubuntu 26.04, BIOS boot):
+
+- `sudo meshly labs pvm`, a reboot, and `sudo meshly labs pvm` again: the server came back on `6.12.33-pvm` with `kvm_pvm` loaded and `/dev/kvm`, and boots it from then on.
+- Without the agent (`cmd/labspike`, Cloud Hypervisor, 512 MB, 2 vCPUs): a cold boot to a ready guest agent in 0.54 s; a command's round trip 9 to 12 ms; the terminal; a snapshot in 1.1 s; three copies restored from it in 0.8 to 2 s each, each answering and isolated from the others.
+- With the agent, jailed, through the control plane's Labs API: a one-machine lab ready in 14 s the first time (its template prepared) and 2.1 s after; stop and start in 4.1 s. Two machines on a private network in 16 s: each reaches the other by name, neither reaches the internet. A lab VM (systemd, Docker 29.1.3) in 163 s the first time, which builds its image once, and back in 13 s after a stop.
+- Edorax's "Ansible 1" lab (three machines) from Edorax's lab page: ready in about 30 s; the terminal and live checks (about 0.85 s each) worked.
+- With KVM machines online too, a new session went to a KVM machine.
