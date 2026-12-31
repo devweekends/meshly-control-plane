@@ -519,7 +519,8 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	if _, ok := s.labMachineWithRoom(mem, key.org, arches, false, false); !ok {
+	downloads := labDownloads(machines)
+	if _, ok := s.labMachineWithRoom(mem, key.org, arches, downloads, false, false); !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
 	}
@@ -532,9 +533,9 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	}
 	spec, _ := json.Marshal(machines)
 	id := newLabID()
-	_, err = s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, lab_version, payer_id, spec, mem_mb, arches, state, progress,
-  idle_seconds, created_at, expires_at, last_active_at) VALUES (?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?)`,
-		id, nullStr(key.org), req.Learner, req.Lab.Slug, req.Lab.Version, key.payer, string(spec), mem, arches, idle, now, now+int64(limit)*1000, now)
+	_, err = s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, lab_version, payer_id, spec, mem_mb, arches, downloads, state, progress,
+  idle_seconds, created_at, expires_at, last_active_at) VALUES (?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?)`,
+		id, nullStr(key.org), req.Learner, req.Lab.Slug, req.Lab.Version, key.payer, string(spec), mem, arches, downloads, idle, now, now+int64(limit)*1000, now)
 	if err != nil {
 		// Two creates raced for the same learner and lab: answer the winner.
 		if l, err2 := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions
@@ -1130,8 +1131,13 @@ func labCPUs(arches string) string { return strings.ReplaceAll(arches, ",", " or
 // answers the sandbox ops and that the platform's admin trusts with them;
 // one with the internet only to a machine that can give it and whose owner
 // allows it (decision 0049).
-func (s *Server) labMachineWithRoom(mem int, org, arches string, sandbox, internet bool) (string, bool) {
-	only := ""
+//
+// A lab session goes only to a machine that has downloaded the labs, when its
+// agent downloads them ahead (labprefetch.go), and first to one that holds
+// downloads, the session's (comma-separated proto.LabDownloadKey): the
+// session's first start there needs no network.
+func (s *Server) labMachineWithRoom(mem int, org, arches, downloads string, sandbox, internet bool) (string, bool) {
+	only := " AND (NOT m.labs_prefetch OR m.labs_ready)"
 	if sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
 		if internet {
@@ -1143,9 +1149,10 @@ WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.o
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
-ORDER BY m.org_id IS NULL, m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
+ORDER BY m.org_id IS NULL, NOT (string_to_array(m.labs_have, ',') @> string_to_array(?, ',')), m.os = 'mac',
+  m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 20`, proto.RoleLabs, org, arches, mem)
+LIMIT 20`, proto.RoleLabs, org, arches, mem, downloads)
 	if err != nil {
 		return "", false
 	}
@@ -1175,27 +1182,27 @@ LIMIT 20`, proto.RoleLabs, org, arches, mem)
 // CPU type its images run on (labMachineWithRoom), and fails those nobody
 // had room for in time.
 func (s *Server) placeLabs() {
-	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '' FROM lab_sessions
+	rows, err := s.db.Query(`SELECT id, COALESCE(org_id, ''), mem_mb, arches, created_at, kind, internet != '', downloads FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org, arches, kind string
-		mem                   int
-		created               int64
-		internet              bool
+		id, org, arches, kind, downloads string
+		mem                              int
+		created                          int64
+		internet                         bool
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
-		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet)
+		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.kind, &w.internet, &w.downloads)
 		ws = append(ws, w)
 	}
 	rows.Close()
 	for _, w := range ws {
-		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.kind == "sandbox", w.internet)
+		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, w.downloads, w.kind == "sandbox", w.internet)
 		if !ok {
 			if nowMS()-w.created > labPlaceWait.Milliseconds() {
 				why := "no lab machine that may run its images (" + labCPUs(w.arches) + ") had room for it"

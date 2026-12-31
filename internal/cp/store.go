@@ -591,6 +591,16 @@ ALTER TABLE machines ADD COLUMN IF NOT EXISTS agent_version TEXT NOT NULL DEFAUL
 CREATE TABLE IF NOT EXISTS alerts(
   name TEXT PRIMARY KEY, state TEXT NOT NULL, since BIGINT NOT NULL,
   told_state TEXT NOT NULL DEFAULT '', told_at BIGINT NOT NULL DEFAULT 0);
+-- Labs downloaded ahead (labprefetch.go): labs_prefetch, the machine's agent
+-- downloads the labs before it takes lab sessions; labs_ready, it has tried
+-- each listed download once; labs_have, the downloads it holds
+-- (proto.LabDownloadKey, comma-separated); labs_fetch, its last report (JSON)
+-- for the Labs page. A session's downloads are its machines' keys.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_prefetch BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_ready BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_have TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_fetch TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS downloads TEXT NOT NULL DEFAULT '';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

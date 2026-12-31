@@ -623,7 +623,7 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	internet := plan.allow != nil
-	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, true, internet)
+	where, ok := s.labMachineWithRoom(machine.MemMB, c.org, arches, "", true, internet)
 	if !ok {
 		msg := "no machine that runs sandboxes (" + labCPUs(arches) + ") has room for one right now: try again in a minute"
 		switch {
