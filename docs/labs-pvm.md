@@ -46,6 +46,8 @@ To go back: remove `/etc/default/grub.d/99-meshly-pvm.cfg` and `/etc/modules-loa
 
 **The snapshot.** A lab's template is still two files, `vm.snap` and `vm.mem`: Cloud Hypervisor's `config.json` and `state.json` packed into `vm.snap`, its `memory-ranges` as `vm.mem`. The agent's template and copy code is the same for both.
 
+**Disk flushes.** Firecracker's disks offer the guest no flushes (its default `cache_type`, Unsafe). Cloud Hypervisor's do, and it turns each one into an fsync of the disk's file on the host. On the test VPS's disk an fsync took about 100 ms, so a lab's disk managed about 40 KB/s of flushed writes. The Kubernetes labs' etcd flushes on every write, and the API server then never finished starting. The guest agent therefore sets the machine's disks to write through at boot (`skipDiskFlushes` in `pkg/labguest`), which makes both hypervisors behave the same. Writes still reach the disk's file on the host; only a crash of the host could lose them, and lab sessions don't outlive that anyway.
+
 **The kernel.** The PVM lab kernel is built from PVM's kernel tree at the commit cocoonstack's host kernel uses (`scripts/labs-kernel/pvm-source.sh`), with `pvm.config` on top of the usual lab config: `CONFIG_PVM_GUEST`, PIE, no 5-level paging, and Cloud Hypervisor's devices (virtio over PCI, `hvc0` console). `PVM=1 SOURCE=DIR scripts/labs-kernel/build.sh` builds it; CI's `labs-kernel` job builds it as `x86_64-pvm`.
 
 ## Building the PVM lab tools
