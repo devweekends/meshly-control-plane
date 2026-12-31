@@ -9,8 +9,14 @@
 # The first time, and after such a move, automatic deploys start paused. Check
 # that a bundle can be fetched with "sudo meshly-deploy check --dry-run", then
 # turn them on with "sudo meshly-deploy resume".
+#
+#   sudo bash cd-setup.sh        the live server: follows main
+#   sudo bash cd-setup.sh dev    a staging server: follows dev
+# The branch counts only when the settings are first written, or on a move.
 set -euo pipefail
 cd "$(dirname "$0")"
+BRANCH=${1:-main}
+case $BRANCH in main | dev) ;; *) echo "the branch is main (production) or dev (staging)"; exit 1 ;; esac
 [ "$(id -u)" = 0 ] || { echo "run it with sudo"; exit 1; }
 for c in curl python3 sha256sum flock runuser systemctl; do
   command -v $c >/dev/null || { echo "missing: $c"; exit 1; }
@@ -48,7 +54,7 @@ if [ ! -s $ENV ] || [ -n "${move:-}" ]; then
   [ -n "$token" ] || { echo "no token given"; exit 1; }
   # Paused first, so the timer can't deploy between the two.
   touch /var/lib/meshly-deploy/paused
-  (umask 077 && printf 'DEPLOY_TOKEN=%s\nDEPLOY_REPO=%s\nDEPLOY_BRANCH=main\nDEPLOY_WORKFLOW=ci.yml\nDEPLOY_DB=%s\n' "$token" "$REPO" "$db" > $ENV)
+  (umask 077 && printf 'DEPLOY_TOKEN=%s\nDEPLOY_REPO=%s\nDEPLOY_BRANCH=%s\nDEPLOY_WORKFLOW=ci.yml\nDEPLOY_DB=%s\n' "$token" "$REPO" "$BRANCH" "$db" > $ENV)
   echo "wrote $ENV; automatic deploys start paused"
 fi
 chmod 600 $ENV

@@ -1,6 +1,6 @@
 # 0050. A staging branch and a production branch in each repository that runs on a server
 
-Status: Proposed · 2026-12-26 · Code: `.github/workflows/ci.yml` here, in meshly-agent and in meshly-frontend; `scripts/package-provider.sh` in meshly-agent
+Status: Replaced in this repository by [0070](0070-the-live-site-deploys-from-devweekends.md) (`dev` is staging, `main` is production) · 2026-12-26 · Code: `.github/workflows/ci.yml` here, in meshly-agent and in meshly-frontend; `scripts/package-provider.sh` in meshly-agent
 
 ## Problem
 

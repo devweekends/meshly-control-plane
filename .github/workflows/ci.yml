@@ -1,6 +1,6 @@
 # CI: the worm guard, and the Go code's format, vet, tests (with PostgreSQL,
 # VictoriaMetrics and VictoriaLogs) and builds. Runs on pull requests and on
-# pushes to main, staging and production (decision 0050). Actions are pinned to
+# pushes to dev (staging) and main (production) (decision 0070). Actions are pinned to
 # commits, not tags, so a moved tag can't change what runs here.
 #
 # On a push, once the tests pass, it also builds the release bundle that the
@@ -11,7 +11,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, staging, production]
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:

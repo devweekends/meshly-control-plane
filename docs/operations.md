@@ -212,7 +212,7 @@ DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certif
 
 **Paused since 2026-12-28, until the main server is moved to this repository.** It still follows the earlier one, `Taimoo-r/meshly-atrium-mvp`. Don't run `sudo meshly-deploy resume` before the steps in [Set it up](#set-it-up): they move it here ([0070](decisions/0070-the-live-site-deploys-from-devweekends.md)). Until then, update the site [by hand](#update-the-control-plane-and-downloads).
 
-Once it is moved and resumed, every push to `main` that passes CI goes live within a few minutes, and nobody builds or uploads anything.
+Once it is moved and resumed, every push to `main` that passes CI goes live within a few minutes, and nobody builds or uploads anything. `dev` is the staging branch: a staging server, once there is one, is set up the same way with `sudo bash cd-setup.sh dev`.
 
 How it works:
 
