@@ -172,6 +172,7 @@ type netInfo struct {
 	Door          string        `json:"door,omitempty"`      // the gateway's shared address, where its forwarded ports are (decision 0071)
 	Forwards      []forwardView `json:"forwards"`            // its ports there
 	SSHDoor       string        `json:"ssh_door,omitempty"`  // the SSH door's address, for ssh -J
+	ForwardsOn    bool          `json:"forwards_on"`         // people may open ports on the shared address (Config.VPSForwards)
 	Peers         []metaPeer    `json:"peers,omitempty"`
 }
 
@@ -205,7 +206,7 @@ FROM vps v LEFT JOIN vps_networks n ON n.owner = v.net_owner LEFT JOIN gateways 
 	if n.Mode != "" && handshake > 0 {
 		n.Handshake, n.Connected = handshake, handshake > now-netConnected.Milliseconds() && v.state == vpsRunning
 	}
-	n.IPsOffered, n.SSHDoor = s.cfg.VPSPublicIPs > 0, s.sshDoorHost()
+	n.IPsOffered, n.SSHDoor, n.ForwardsOn = s.cfg.VPSPublicIPs > 0, s.sshDoorHost(), s.cfg.VPSForwards
 	switch {
 	case !n.IPsOffered:
 	case gwID != "":
