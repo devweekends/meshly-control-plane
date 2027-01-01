@@ -145,7 +145,7 @@ func TestVPSLinks(t *testing.T) {
 	signup(t, carol, "carol@example.com", roleConsumer, "")
 	dave := newDesktop(t, base)
 	signup(t, dave, "dave@example.com", roleConsumer, "")
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 		t.Fatalf("create: %d", code)
 	}
 	s.assignOnce()
@@ -301,7 +301,7 @@ func TestVPSLinkAllow(t *testing.T) {
 	m.sync(proto.SyncRequest{})
 	carol := newDesktop(t, base)
 	signup(t, carol, "carol@example.com", roleConsumer, "")
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 		t.Fatalf("create: %d", code)
 	}
 	s.assignOnce()

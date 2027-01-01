@@ -1379,8 +1379,8 @@ paths:
         memory and disk), and is placed there. With copies on (vps-options
         copies), it moves only from a machine offline past its move_after_min,
         or on POST move, restarting from its newest copy; without them it stays.
-        Only DELETE removes it. Left out: image ubuntu-24.04, size medium,
-        disk_gb 10. A VPS needs 512 MB, so small is refused. "new" and "keys"
+        Only DELETE removes it. Left out: image ubuntu-24.04, size small,
+        disk_gb 10. A VPS needs at least 512 MB. "new" and "keys"
         are the dashboard's own pages and can't be names. At most 10 per person.
       requestBody:
         required: true
@@ -1392,7 +1392,7 @@ paths:
               properties:
                 name: { type: string, description: "1-30 lowercase letters, digits and dashes; its hostname", example: my-box }
                 image: { type: string, description: an id from /api/v1/vps-options, example: ubuntu-24.04 }
-                size: { type: string, enum: [medium, large, custom] }
+                size: { type: string, enum: [small, medium, large, custom], default: small }
                 cpu_milli: { type: integer, description: custom only }
                 mem_mb: { type: integer, description: custom only }
                 disk_gb: { type: integer, enum: [10, 20, 40], description: its disk, also its quota }
@@ -1824,7 +1824,7 @@ components:
             target: { type: string, example: custom.meshlycloud.com, description: where their CNAMEs point; empty when off }
     Size:
       type: object
-      description: "Billing counts units of ¼ core and 256 MB (small = 1, medium = 2, large = 4); a custom size pays for the units it covers, whichever of CPU and memory needs more"
+      description: "Billing counts units of ¼ core and 256 MB (small = 2: 0.5 core and 512 MB, medium = 4, large = 8); a custom size pays for the units it covers, whichever of CPU and memory needs more"
       properties: { units: { type: integer }, cpu_milli: { type: integer }, mem_mb: { type: integer } }
     Org:
       type: object

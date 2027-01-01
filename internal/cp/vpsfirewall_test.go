@@ -32,7 +32,7 @@ func TestVPSFirewall(t *testing.T) {
 		who  *client
 		name string
 	}{{carol, "web"}, {carol, "db"}, {dave, "other"}} {
-		if code := c.who.do("POST", "/api/v1/vps", map[string]any{"name": c.name, "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+		if code := c.who.do("POST", "/api/v1/vps", map[string]any{"name": c.name, "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 			t.Fatalf("create %s: %d", c.name, code)
 		}
 	}

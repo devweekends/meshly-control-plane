@@ -81,7 +81,7 @@ func TestGateways(t *testing.T) {
 		who  *client
 		name string
 	}{{carol, "web"}, {carol, "db"}, {carol, "cache"}, {dave, "other"}} {
-		if code := c.who.do("POST", "/api/v1/vps", map[string]any{"name": c.name, "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+		if code := c.who.do("POST", "/api/v1/vps", map[string]any{"name": c.name, "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 			t.Fatalf("create %s: %d", c.name, code)
 		}
 	}
@@ -396,7 +396,7 @@ func TestGatewayForcedEgress(t *testing.T) {
 	m.sync(proto.SyncRequest{Host: host})
 	carol := newDesktop(t, base)
 	signup(t, carol, "carol@example.com", roleConsumer, "")
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 		t.Fatalf("create: %d", code)
 	}
 	s.assignOnce()

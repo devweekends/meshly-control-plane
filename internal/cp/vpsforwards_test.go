@@ -39,7 +39,7 @@ func newDoorWorld(t *testing.T, edit func(*Config)) *doorWorld {
 	signup(t, w.carol, "carol@example.com", roleConsumer, "")
 	w.dave = newDesktop(t, w.base)
 	signup(t, w.dave, "dave@example.com", roleConsumer, "")
-	if code := w.carol.do("POST", "/api/v1/vps", map[string]any{"name": "db", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+	if code := w.carol.do("POST", "/api/v1/vps", map[string]any{"name": "db", "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 		t.Fatalf("create: %d", code)
 	}
 	w.s.assignOnce()

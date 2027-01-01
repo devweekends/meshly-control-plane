@@ -90,14 +90,14 @@ func TestVPSLifecycle(t *testing.T) {
 
 	// Create: it waits for the scheduler, which places it on the one machine.
 	var v vpsView
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, &v); code != 200 ||
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, &v); code != 200 ||
 		v.Status != vpsWaiting || v.Image != "docker.io/library/ubuntu:24.04" || v.MemMB != 512 || v.SSH == nil || v.SSH.Command != "meshly ssh box" {
 		t.Fatalf("create: %d %+v", code, v)
 	}
 	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box"}, nil); code != 409 {
 		t.Fatalf("a second VPS with the same name: %d", code)
 	}
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "tiny", "size": "small"}, nil); code != 400 {
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "tiny", "size": "custom", "cpu_milli": 500, "mem_mb": 256}, nil); code != 400 {
 		t.Fatalf("a VPS with 256 MB: %d", code)
 	}
 	s.assignOnce()

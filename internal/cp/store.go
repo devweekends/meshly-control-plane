@@ -796,6 +796,10 @@ func openStore(url string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
+	if err := renameSizes(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
