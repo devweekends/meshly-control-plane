@@ -115,6 +115,10 @@ type Config struct {
 	// then can a VPS link be limited to some addresses (decision 0042);
 	// empty: off.
 	ClientIPHeader string
+	// SignupsPerHour is how many accounts one network (an IPv4 address, an
+	// IPv6 /64) may make in an hour; 0: any number. It needs a visitor
+	// address to go by (ClientIPHeader, behind a proxy).
+	SignupsPerHour int
 	// The web app's analytics and bot check (site.go); all empty, as a
 	// self-hosted control plane starts: none. GoogleAnalytics is a Google
 	// Analytics 4 measurement ID (G-…); PostHogKey a PostHog project key, its

@@ -233,7 +233,7 @@ func (s *Server) resetByToken(token string, now time.Time) (resetRow, bool) {
 		return x, false
 	}
 	err := s.db.QueryRow(`SELECT p.id, p.kind, u.id, u.email, u.name, u.pass_hash, p.expires_at FROM password_resets p
-JOIN users u ON u.id = p.user_id WHERE p.token_hash = ? AND p.used_at = 0 AND p.expires_at > ?`,
+JOIN users u ON u.id = p.user_id WHERE p.token_hash = ? AND p.used_at = 0 AND p.expires_at > ? AND u.suspended_at = 0`,
 		hashToken(token), now.UnixMilli()).Scan(&x.id, &x.kind, &x.userID, &x.email, &x.name, &x.hash, &x.expires)
 	return x, err == nil
 }
@@ -301,6 +301,11 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	tx.Exec(`UPDATE users SET pass_hash = ?, email_verified = TRUE WHERE id = ?`, hash, x.userID)
 	tx.Exec(`UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at = 0`, now.UnixMilli(), x.userID)
 	tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, x.userID)
+	s.endEmailChange(tx, x.userID)
+	if _, err := s.grantWelcome(tx, x.userID); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		fail(w, 500, err.Error())
 		return

@@ -108,7 +108,8 @@ func (s *Server) openSSHDoor() (net.Listener, *sshDoor, error) {
 
 // whoHas says whose Meshly accounts hold key k: they are the ones logging in.
 func (d *sshDoor) whoHas(c ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-	rows, err := d.s.db.Query(`SELECT user_id, public_key FROM ssh_keys WHERE fingerprint = ?`, ssh.FingerprintSHA256(k))
+	rows, err := d.s.db.Query(`SELECT k.user_id, k.public_key FROM ssh_keys k JOIN users u ON u.id = k.user_id
+WHERE k.fingerprint = ? AND u.suspended_at = 0`, ssh.FingerprintSHA256(k))
 	if err != nil {
 		return nil, err
 	}

@@ -781,6 +781,29 @@ CREATE TABLE IF NOT EXISTS use_case_requests(
   user_id TEXT, state TEXT NOT NULL DEFAULT 'new', created_at BIGINT NOT NULL,
   done_at BIGINT NOT NULL DEFAULT 0, done_by TEXT);
 CREATE INDEX IF NOT EXISTS use_case_requests_new ON use_case_requests(created_at) WHERE state = 'new';
+-- Confirming an email address (emailconfirm.go, decision 0078).
+-- users.welcome_held: the welcome credits wait until the address is confirmed.
+-- email_links: a link sent to email, for them (kind 'confirm') or to make it
+-- the account's address ('change'); only the token's hash is kept, 48 hours.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_held BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS email_links(
+  token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, email TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL,
+  used_at BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS email_links_user ON email_links(user_id, created_at);
+CREATE INDEX IF NOT EXISTS email_links_created ON email_links(created_at);
+-- Suspended accounts (suspend.go, decision 0079): since when (0: not), and
+-- why, as the person reads it.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_why TEXT NOT NULL DEFAULT '';
+-- Where an account is signed in (sessions.go); empty for older sessions.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS seen_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT '';
+-- Addresses whose account was deleted (accountdata.go, decision 0080), as
+-- keyed hashes: one that signs up again doesn't get welcome credits again.
+CREATE TABLE IF NOT EXISTS deleted_accounts(email_key TEXT PRIMARY KEY, at BIGINT NOT NULL);
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

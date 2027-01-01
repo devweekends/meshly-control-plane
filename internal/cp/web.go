@@ -149,6 +149,16 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/me/sign-in", s.signedIn(s.handleMySignins))
 	api("DELETE /api/v1/me/sign-in/{provider}", s.signedIn(s.handleUnlink))
 	api("PUT /api/v1/me/password", s.signedIn(s.handleSetPassword))
+	api("PUT /api/v1/me/name", s.signedIn(s.handleSetName)) // sessions.go
+	api("GET /api/v1/me/sessions", s.signedIn(s.handleSessions))
+	api("DELETE /api/v1/me/sessions/{id}", s.signedIn(s.handleEndSession))
+	api("PUT /api/v1/me/email", s.signedIn(s.handleChangeEmail)) // emailconfirm.go, decision 0078
+	api("DELETE /api/v1/me/email", s.signedIn(s.handleCancelEmail))
+	api("POST /api/v1/me/email/confirm", s.signedIn(s.handleResendConfirm))
+	api("POST /api/v1/email/look", jsonWrites(s.handleEmailLook))
+	api("POST /api/v1/email/confirm", jsonWrites(s.handleEmailConfirm))
+	api("GET /api/v1/me/data", s.signedIn(s.handleMyData)) // accountdata.go, decision 0080
+	api("DELETE /api/v1/me", s.signedIn(s.handleDeleteMe))
 	api("GET /api/v1/credits", s.signedIn(s.handleCredits))
 	// Consumers: deploy
 	api("GET /api/v1/pool", s.signedIn(s.handlePool))
@@ -310,6 +320,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
 	api("GET /api/v1/admin/security", s.adminOnly(s.handleSecurityLog))
+	api("POST /api/v1/admin/users/{id}/suspend", s.adminOnly(s.handleSuspend)) // suspend.go, decision 0079
+	api("DELETE /api/v1/admin/users/{id}/suspend", s.adminOnly(s.handleRestore))
 	api("POST /api/v1/admin/users/{id}/credits", s.adminOnly(s.handleGrantCredits)) // billing.go
 	// Buying credits (payments.go, decision 0052).
 	api("GET /api/v1/payments", s.signedIn(s.handlePayments))
@@ -524,7 +536,7 @@ type deploymentView struct {
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
-	digest, rolloutError, source, project, health                                        string
+	digest, rolloutError, source, project, health, held                                  string
 	port, cpu, mem, units, replicas                                                      int
 	created, leaseUntil, digestAt, rolloutAt, rolloutErrorAt, configRev                  int64
 	configChanging                                                                       bool
@@ -533,7 +545,7 @@ type workloadRec struct {
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
   w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project, w.rollout_error_at, w.config_rev, w.rollout_config <> '',
-  w.health`
+  w.health, w.held`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -541,7 +553,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging, &w.health)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging, &w.health, &w.held)
 	return w, err
 }
 
@@ -643,6 +655,8 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 	case rec.state == "expired":
 		v.Status, v.Detail = "expired", "its organization's lease ended"
+	case rec.state == "paused" && rec.held == heldSuspended:
+		v.Status, v.Detail = "paused", suspendedNote
 	case rec.state == "paused": // the stop at zero (billing.go)
 		v.Status, v.Detail = "paused", "its account ran out of credits: add credits and it starts again by itself"
 	case rec.state == "done":

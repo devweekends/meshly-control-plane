@@ -20,6 +20,17 @@ type memMailer struct{ sent chan mail }
 
 func (m *memMailer) send(_ context.Context, x mail) error { m.sent <- x; return nil }
 
+// welcomed signs someone up on a server with email, with the welcome credits
+// their confirmed address would bring (accountsafety_test.go covers the link).
+func welcomed(t *testing.T, s *Server, cl *client, email, role string) account {
+	t.Helper()
+	u := signup(t, cl, email, role, "")
+	if ok, err := s.grantWelcome(s.db, u.ID); !ok || err != nil {
+		t.Fatalf("welcome credits for %s: %v %v", email, ok, err)
+	}
+	return u
+}
+
 func withMail(t *testing.T, edit func(*Config)) (*Server, string, *memMailer) {
 	t.Helper()
 	s, base := newTestServerWith(t, edit)
@@ -33,6 +44,9 @@ func (m *memMailer) next(t *testing.T, kind string) mail {
 	t.Helper()
 	select {
 	case x := <-m.sent:
+		if x.Kind == "email-confirm" && kind != x.Kind {
+			return m.next(t, kind) // every sign-up sends one (accountsafety_test.go)
+		}
 		if x.Kind != kind {
 			t.Fatalf("an email of kind %q, want %q: %s", x.Kind, kind, x.Subject)
 		}
@@ -48,6 +62,10 @@ func (m *memMailer) none(t *testing.T, why string) {
 	t.Helper()
 	select {
 	case x := <-m.sent:
+		if x.Kind == "email-confirm" {
+			m.none(t, why)
+			return
+		}
 		t.Fatalf("%s, yet an email went: %s %s", why, x.Kind, x.Subject)
 	case <-time.After(200 * time.Millisecond):
 	}

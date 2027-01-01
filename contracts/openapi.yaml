@@ -194,6 +194,23 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Me" }
+    delete:
+      tags: [accounts]
+      summary: Delete this account and everything it runs, for good (decision 0080)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, description: "the account's own, typed out to confirm" }
+                password: { type: string, description: needed when the account has one }
+      responses:
+        "200": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { description: The password is not right }
+        "409": { description: "Something must happen first: another admin, or a payment being checked" }
   /api/v1/me/role:
     put:
       tags: [accounts]
@@ -239,6 +256,78 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { description: The current password is not right }
         "429": { description: too many wrong passwords; Retry-After says how long to wait }
+  /api/v1/me/name:
+    put:
+      tags: [accounts]
+      summary: Change your name
+      requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 60 } } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/me/email:
+    put:
+      tags: [accounts]
+      summary: Change your email (decision 0078). Nothing changes until the link sent to the new address is used
+      description: The old address is told now, and again when it changes.
+      requestBody: { content: { application/json: { schema: { type: object, required: [email, password], properties: { email: { type: string }, password: { type: string } } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SigninMethods" } } } }
+        "403": { description: The password is not right }
+        "409": { description: "Another account uses the address, or this account has no password yet" }
+        "429": { description: "Too many emails or wrong passwords, or this server can't send email" }
+    delete:
+      tags: [accounts]
+      summary: Stop a change of email under way
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/SigninMethods" } } } }
+  /api/v1/me/email/confirm:
+    post:
+      tags: [accounts]
+      summary: Send the link that brings the welcome credits again
+      responses:
+        "200": { description: Sent }
+        "409": { description: Nothing to confirm }
+        "429": { description: "Sent less than a minute ago, or too many today" }
+  /api/v1/email/look:
+    post:
+      tags: [accounts]
+      summary: What an emailed link does, without doing it
+      security: []
+      requestBody: { content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string } } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { email: { type: string }, change: { type: boolean, description: "it makes this the account's address" } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/email/confirm:
+    post:
+      tags: [accounts]
+      summary: Use an emailed link, once. It signs nobody in
+      security: []
+      requestBody: { content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string } } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { email: { type: string }, change: { type: boolean }, credits_added: { type: boolean, description: the welcome credits came with it } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/me/sessions:
+    get:
+      tags: [accounts]
+      summary: Where this account is signed in, last used first
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Session" } } } } }
+  /api/v1/me/sessions/{id}:
+    delete:
+      tags: [accounts]
+      summary: Sign out one device, or with "others" every one but this
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: object, properties: { ended: { type: integer } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "It is this device: log out instead" }
+  /api/v1/me/data:
+    get:
+      tags: [accounts]
+      summary: A copy of everything kept about this account, as a JSON file (decision 0080)
+      responses:
+        "200": { content: { application/json: { schema: { type: object } } } }
   /api/v1/orgs:
     get:
       tags: [admin]
@@ -1073,7 +1162,11 @@ paths:
   /api/v1/credits:
     get:
       tags: [usage]
-      summary: Balance, earned, spent, and the last ledger rows
+      summary: Balance, earned, spent, and the last 200 lines of history
+      description: >-
+        What runs or is kept is one line a day for each app or thing, for the last 30 days; purchases, refunds,
+        gifts and welcome credits have lines of their own.
+      parameters: [{ name: tz, in: query, schema: { type: string }, description: "whose days, as an IANA zone (Asia/Karachi); UTC without it" }]
       responses:
         "200":
           content:
@@ -1238,6 +1331,22 @@ paths:
       requestBody:
         content: { application/json: { schema: { $ref: "#/components/schemas/RoleChange" } } }
       responses: { "200": { description: Updated } }
+  /api/v1/admin/users/{id}/suspend:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [admin]
+      summary: Suspend an account (decision 0079)
+      description: Signs the person out and stops what they run. Deletes nothing but what running sandboxes hadn't saved.
+      requestBody: { content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 200, description: the person reads it when they sign in } } } } } }
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "409": { description: "Yourself, a platform admin, or suspended already" }
+    delete:
+      tags: [admin]
+      summary: Restore it. The apps and VPSs that suspending stopped start again
+      responses:
+        "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/admin/users/{id}/credits:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     post:
@@ -1767,6 +1876,7 @@ components:
               enabled: { type: boolean, description: this server offers it }
               linked: { type: boolean }
               label: { type: string, description: "the Google address or GitHub login it signs in with" }
+        new_email: { type: string, description: the address the account changes to once it is confirmed }
     RoleChange:
       type: object
       properties:
@@ -1784,6 +1894,19 @@ components:
         org_name: { type: string }
         org_role: { type: string, enum: [admin, maintainer, member], description: "in an organization: admin runs it, maintainer brings servers, member deploys" }
         is_admin: { type: boolean, description: the platform admin }
+        credits_held: { type: boolean, description: "the welcome credits wait until the email is confirmed (decision 0078)" }
+        suspended_at: { type: integer, description: "since when the account is suspended (decision 0079); left out when it isn't" }
+        suspended_why: { type: string }
+    Session:
+      type: object
+      properties:
+        id: { type: string }
+        client: { type: string, enum: [web, desktop, cli] }
+        browser: { type: string, example: Chrome on Windows }
+        ip: { type: string }
+        created: { type: integer, description: left out for sessions from before this was kept }
+        seen: { type: integer, description: last used, to the nearest 10 minutes }
+        current: { type: boolean, description: the one asking }
     Credits:
       type: object
       properties:
@@ -2212,6 +2335,7 @@ components:
       type: object
       properties:
         at: { type: integer }
+        since: { type: integer, description: "a day's line: its first charge; at is its last" }
         delta: { type: number }
         reason: { type: string }
         kind: { type: string, enum: [usage, earning, storage, welcome, purchase, refund, grant, other], description: what moved the credits (decision 0052) }

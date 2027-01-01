@@ -36,6 +36,8 @@ const (
 	rateVPSMC = 2100
 	// welcomeMC is given to every new account, so a consumer can deploy at once.
 	welcomeMC = 1_000_000
+	// ledgerDays is how far back a person's history shows what ran, by the day.
+	ledgerDays = 30
 
 	hourMS = int64(time.Hour / time.Millisecond)
 )
@@ -223,6 +225,7 @@ FROM leases WHERE end_at = 0 AND org_id IS NULL AND (consumer_id = ? OR provider
 
 type ledgerEntry struct {
 	At     int64   `json:"at"`
+	Since  int64   `json:"since,omitempty"` // a day's line: its first charge (at is its last)
 	Delta  float64 `json:"delta"`
 	Reason string  `json:"reason"`
 	Kind   string  `json:"kind"` // usage, earning, storage, welcome, purchase, refund, grant, other
@@ -230,7 +233,22 @@ type ledgerEntry struct {
 
 // handleCredits: the person's balance and their last ledger rows.
 func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request, u account) {
-	rows, err := s.db.Query(`SELECT at, delta_mc, reason, kind FROM credit_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 200`, u.ID)
+	// What runs adds a row a minute, so it is shown as one line a day for each
+	// app (its warm standby included) or thing kept, for the last ledgerDays;
+	// purchases, refunds, gifts and welcome credits keep their own lines.
+	zone := r.URL.Query().Get("tz") // whose days: the reader's
+	if _, err := time.LoadLocation(zone); err != nil || zone == "" || zone == "Local" {
+		zone = "UTC"
+	}
+	rows, err := s.db.Query(`SELECT at, since, delta, reason, kind FROM (
+  SELECT MAX(at) AS at, MIN(at) AS since, SUM(delta_mc)::bigint AS delta, what AS reason, kind, MAX(id) AS id FROM (
+    SELECT id, at, delta_mc, kind, regexp_replace(reason, ' \((primary|standby)\)$', '') AS what,
+      (to_timestamp(at / 1000.0) AT TIME ZONE CAST(? AS TEXT))::date AS day
+    FROM credit_ledger WHERE user_id = ? AND kind IN ('usage', 'earning', 'storage') AND at > ?) r
+  GROUP BY what, kind, day
+  UNION ALL
+  SELECT at, 0, delta_mc, reason, kind, id FROM credit_ledger WHERE user_id = ? AND kind NOT IN ('usage', 'earning', 'storage')) l
+ORDER BY at DESC, id DESC LIMIT 200`, zone, u.ID, time.Now().AddDate(0, 0, -ledgerDays).UnixMilli(), u.ID)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -240,7 +258,7 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request, u account
 	for rows.Next() {
 		var e ledgerEntry
 		var mc int64
-		rows.Scan(&e.At, &mc, &e.Reason, &e.Kind)
+		rows.Scan(&e.At, &e.Since, &mc, &e.Reason, &e.Kind)
 		e.Delta = float64(mc) / 1000
 		out = append(out, e)
 	}

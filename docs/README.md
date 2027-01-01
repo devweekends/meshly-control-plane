@@ -128,6 +128,9 @@ Date · Status: Fixed | Open
 | [0074](decisions/0074-the-dashboard-and-the-agent-go-live-by-themselves.md) | The dashboard and the agent go live by themselves too: a workflow commits meshly-frontend's `main` and meshly-agent's newest release here | Proposed |
 | [0076](decisions/0076-a-pause-outlives-a-restart.md) | A pause outlives a restart: the agent keeps it in `owner.json` until the owner resumes or joins again | Proposed |
 | [0077](decisions/0077-servers-update-themselves-and-leave-for-good.md) | Servers update themselves within an hour of a release, a merge to the agent's `main` is a release, and `meshly leave --everything` takes Meshly off a server and off the platform's lists | Accepted |
+| [0078](decisions/0078-confirm-an-email-before-the-welcome-credits.md) | Confirm an email before the welcome credits, a limit on sign-ups, and changing your name, email and devices | Accepted |
+| [0079](decisions/0079-suspend-an-account.md) | Suspend an account: signed out, everything it runs stopped, nothing deleted | Accepted |
+| [0080](decisions/0080-delete-your-account.md) | Delete your account, and download your data | Accepted |
 | [0081](decisions/0081-sandboxes-have-the-internet-through-the-gateway.md) | Sandboxes have the internet by default, only through Meshly's gateway: no owner "yes", and a daily limit per person | Accepted |
 
 ## Incidents

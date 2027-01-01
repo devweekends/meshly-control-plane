@@ -82,6 +82,7 @@ func main() {
 	// Custom domains: people point their own names at -domains-target, prove
 	// them with a TXT record, and the listeners below serve them over HTTPS.
 	flag.StringVar(&c.ClientIPHeader, "client-ip-header", envOr("CLIENT_IP_HEADER", ""), "the header the proxy in front sets to a visitor's address, replacing any the visitor sent, e.g. X-Real-IP (env CLIENT_IP_HEADER; empty = VPS links can't be limited to some addresses, decision 0042)")
+	flag.IntVar(&c.SignupsPerHour, "signups-per-hour", envInt("SIGNUPS_PER_HOUR", 5), "how many accounts one network may make in an hour; raise it for a campus or office signing up together (env SIGNUPS_PER_HOUR; 0 = any number; needs -client-ip-header behind a proxy)")
 	// The web app's analytics and bot check (site.go): all off when empty.
 	flag.StringVar(&c.GoogleAnalytics, "google-analytics", envOr("GOOGLE_ANALYTICS", ""), "a Google Analytics 4 measurement ID (G-…) the web app reports visits to (env GOOGLE_ANALYTICS; empty = none)")
 	flag.StringVar(&c.PostHogKey, "posthog-key", envOr("POSTHOG_KEY", ""), "a PostHog project key: the web app sends PostHog visits, clicks and session replays, with signed-in pages' text masked (env POSTHOG_KEY; empty = none)")

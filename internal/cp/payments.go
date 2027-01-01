@@ -143,7 +143,7 @@ type paymentRow struct {
 }
 
 const paymentCols = `p.id, p.user_id, p.method, p.state, p.currency, p.reference, p.their_ref, p.provider_ref, p.note,
-  p.credits, p.amount_minor, COALESCE(p.receipt_no, 0), p.created_at, p.claimed_at, p.paid_at, p.ended_at, u.email, u.name`
+  p.credits, p.amount_minor, COALESCE(p.receipt_no, 0), p.created_at, p.claimed_at, p.paid_at, p.ended_at, COALESCE(u.email, ''), COALESCE(u.name, 'Deleted account')`
 
 func scanPayment(row interface{ Scan(...any) error }) (paymentRow, error) {
 	var p paymentRow
@@ -192,7 +192,7 @@ func (p paymentRow) view(withWho bool) paymentView {
 }
 
 func (s *Server) payment(id string) (paymentRow, error) {
-	return scanPayment(s.db.QueryRow(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id WHERE p.id = ?`, id))
+	return scanPayment(s.db.QueryRow(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ?`, id))
 }
 
 // bankLines is the platform's account as people should see it, one line each:
@@ -229,7 +229,7 @@ func (s *Server) payMethods() []string {
 // handlePayments: what can be bought, how, and the person's payments.
 // GET /api/v1/payments
 func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, u account) {
-	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id
+	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id
 WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, u.ID)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -420,7 +420,7 @@ func (s *Server) handleAdminPayments(w http.ResponseWriter, r *http.Request, _ a
 	if st := r.URL.Query().Get("state"); st != "" && st != "all" {
 		q, args = ` WHERE p.state = ?`, append(args, st)
 	}
-	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id`+q+`
+	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id`+q+`
 ORDER BY p.state = 'waiting' DESC, p.claimed_at > 0 DESC, p.created_at DESC LIMIT 500`, args...)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -510,7 +510,7 @@ func (s *Server) markPaid(id, by, note, ref string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
+	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
 	if err != nil {
 		return false, err
 	}
@@ -548,7 +548,7 @@ func (s *Server) refundPayment(id, by, note string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
+	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
 	if err != nil {
 		return false, err
 	}

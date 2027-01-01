@@ -65,10 +65,10 @@ type bought struct {
 func TestBuyCreditsByBankTransfer(t *testing.T) {
 	s, base, mails := withMail(t, payConfig)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	carol, dave := newWeb(t, base), newWeb(t, base)
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
-	signup(t, dave, "dave@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
+	welcomed(t, s, dave, "dave@example.com", roleConsumer)
 
 	var ps payments
 	if code := carol.do("GET", "/api/v1/payments", nil, &ps); code != 200 || len(ps.Packs) != 2 || len(ps.Methods) != 1 || ps.Methods[0] != "bank" ||
@@ -230,9 +230,9 @@ func TestPaymentProviderWebhooks(t *testing.T) {
 	s, base, mails := withMail(t, payConfig)
 	s.providers = map[string]paymentProvider{"testpay": testPay{secret: "whsec"}}
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	carol := newWeb(t, base)
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
 
 	var b bought
 	if code := carol.do("POST", "/api/v1/payments", map[string]string{"pack": "pkr-5000", "method": "testpay"}, &b); code != 201 ||

@@ -1138,6 +1138,10 @@ func (s *Server) handleVPSPower(w http.ResponseWriter, r *http.Request, u accoun
 		fail(w, 409, "this VPS is "+v.state)
 		return
 	}
+	if req.Action == "start" && s.isSuspended(v.createdBy) {
+		fail(w, 409, "this VPS can't start: "+suspendedNote)
+		return
+	}
 	if req.Action == "start" && v.orgID == "" && s.refuseRunway(w, v.createdBy, int64(v.units)*rateVPSMC, "this VPS can't start") {
 		return
 	}
@@ -1204,23 +1208,31 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 409, v.name+" has delete protection on: turn it off in its settings first")
 		return
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
+	if err := s.deleteVPS(v, u.Email); err != nil {
 		fail(w, 500, err.Error())
 		return
+	}
+	log.Printf("vps: %s deleted by %s", v.name, u.Email)
+	writeJSON(w, 200, map[string]string{"deleted": v.name})
+}
+
+// deleteVPS deletes a VPS, for by, whom its events name.
+func (s *Server) deleteVPS(v vpsRow, by string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
 	defer tx.Rollback()
 	now := nowMS()
 	if v.machineID == "" || v.state == vpsWaiting || v.state == vpsLost || v.machineStatus == "removed" || v.machineStatus == "" {
 		tx.Exec(`UPDATE vps SET state = 'deleted', power = 'off', deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, v.id)
-		vpsEvent(tx, v.id, "deleted by "+u.Email, now)
+		vpsEvent(tx, v.id, "deleted by "+by, now)
 	} else {
 		tx.Exec(`UPDATE vps SET state = 'deleting', power = 'off', move_to = '', move_precopy = FALSE, updated_at = ? WHERE id = ?`, now, v.id)
 		tx.Exec(`UPDATE leases SET end_at = ? WHERE instance_id = ? AND end_at = 0`, now, v.id)
-		vpsEvent(tx, v.id, "deleted by "+u.Email+": waiting for "+v.machineName+" to remove it", now)
+		vpsEvent(tx, v.id, "deleted by "+by+": waiting for "+v.machineName+" to remove it", now)
 		if err := bumpVersion(tx, v.machineID); err != nil {
-			fail(w, 500, err.Error())
-			return
+			return err
 		}
 	}
 	// Its links and custom domains go with it (decision 0036), and its
@@ -1229,12 +1241,10 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 	gateway := leaveNetwork(tx, v.id, now)
 	hosts, err := deleteVPSClaims(tx, v.id, 0)
 	if err != nil {
-		fail(w, 500, err.Error())
-		return
+		return err
 	}
 	if err := tx.Commit(); err != nil {
-		fail(w, 500, err.Error())
-		return
+		return err
 	}
 	s.domainsFreed(hosts)
 	if v.machineID != "" {
@@ -1244,8 +1254,7 @@ func (s *Server) handleDeleteVPS(w http.ResponseWriter, r *http.Request, u accou
 		s.waits.wake(gatewayWait(gateway))
 	}
 	s.kickAssigner()
-	log.Printf("vps: %s deleted by %s", v.name, u.Email)
-	writeJSON(w, 200, map[string]string{"deleted": v.name})
+	return nil
 }
 
 // --- SSH keys
