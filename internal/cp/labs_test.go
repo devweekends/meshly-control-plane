@@ -349,8 +349,8 @@ VALUES ('m-org', 'other-server', 'x2', 'u-pay', 'o-other', 4000, 4096, 'online',
 		t.Fatalf("an organization's session should go to its own server first, went to %q", m)
 	}
 
-	// Ready: billing starts. A minute later the owner has earned 2 credits
-	// (512 MB is 2 units) and the payer has paid them.
+	// Ready: billing starts. A minute later the owner has earned 0.3
+	// credits (512 MB is 2 units, at 9 an hour) and the payer has paid them.
 	sync("m-lap", proto.SyncRequest{Host: proto.HostReport{LabsShare: true},
 		Labs: []proto.LabReport{{ID: sess.ID, Generation: 1, State: proto.LabReady}}})
 	var lease struct {
@@ -366,7 +366,7 @@ VALUES ('m-org', 'other-server', 'x2', 'u-pay', 'o-other', 4000, 4096, 'online',
 	if lease.consumer != "u-pay" || lease.provider != "u-prov" || lease.role != "lab" || lease.org.Valid || lease.units != 2 {
 		t.Fatalf("lease: %+v", lease)
 	}
-	if c := s.creditsOf("u-prov"); c.EarnPerHour != 120 {
+	if c := s.creditsOf("u-prov"); c.EarnPerHour != 18 {
 		t.Fatalf("earning an hour: %+v", c)
 	}
 	if err := s.meterOnce(lease.start + 60_000); err != nil {
@@ -376,10 +376,10 @@ VALUES ('m-org', 'other-server', 'x2', 'u-pay', 'o-other', 4000, 4096, 'online',
 		s.db.QueryRow(`SELECT COALESCE(SUM(delta_mc), 0), COALESCE(string_agg(reason, '; '), '') FROM credit_ledger WHERE user_id = ? AND lease_id != ''`, user).Scan(&sum, &reasons)
 		return
 	}
-	if mc, why := ledger("u-prov"); mc != 2000 || why != "hosted linux-basics (lab)" {
+	if mc, why := ledger("u-prov"); mc != 300 || why != "hosted linux-basics (lab)" {
 		t.Fatalf("the owner's ledger: %d %q", mc, why)
 	}
-	if mc, why := ledger("u-pay"); mc != -2000 || why != "ran linux-basics (lab)" {
+	if mc, why := ledger("u-pay"); mc != -300 || why != "ran linux-basics (lab)" {
 		t.Fatalf("the payer's ledger: %d %q", mc, why)
 	}
 

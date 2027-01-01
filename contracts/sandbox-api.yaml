@@ -26,7 +26,7 @@ info:
     sandboxes (PUT /api/v1/admin/machines/{id}/sandboxes) and whose guest
     agent has the sandbox calls. A person in an organization runs on its own
     trusted servers first (free), then on community ones; never on another
-    organization's. On a community machine a sandbox costs 1 credit a minute
+    organization's. On a community machine a sandbox costs 9 credits an hour
     per 256 MB of its memory or quarter core of its CPUs, whichever is more,
     from the report that it runs until it ends. Creating one holds credits
     for its whole time limit, on top of the time left on the caller's other

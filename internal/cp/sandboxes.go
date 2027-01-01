@@ -938,7 +938,7 @@ ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 // quarter core, whichever is more, as its lease will bill it.
 func sandboxCost(mem, cpu, secs int) int64 {
 	units := max(1, (mem+unitMem-1)/unitMem, (cpu+unitCPU-1)/unitCPU)
-	return int64(units) * rateMC("lab") * int64(secs) / 60
+	return int64(units) * rateMC("lab") * int64(secs) / 3600
 }
 
 // sandboxHold checks, in tx, that user's credits cover a sandbox of mem MB and
@@ -981,8 +981,8 @@ WHERE kind = 'sandbox' AND payer_id = ? AND id != ? AND state IN ('starting','re
 	if balance-held >= need {
 		return true
 	}
-	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s a minute), and your account has %s",
-		creditWords(need), roughly(time.Duration(secs)*time.Second), creditWords(need*60/int64(max(secs, 1))), creditWords(max(balance-held, 0)))
+	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s an hour), and your account has %s",
+		costWords(need), roughly(time.Duration(secs)*time.Second), costWords(need*3600/int64(max(secs, 1))), leftWords(max(balance-held, 0)))
 	if others > 0 {
 		msg += fmt.Sprintf(" once the time left on your %d other sandbox(es) is set aside", others)
 	}
