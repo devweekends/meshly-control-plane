@@ -491,6 +491,16 @@ func (s *Server) sandboxOf(w http.ResponseWriter, owner, id string) (sandboxRow,
 	return b, true
 }
 
+// keySandbox is the sandbox a request with a sandbox key names in its path,
+// if the key's owner has it; otherwise it has answered itself.
+func (s *Server) keySandbox(w http.ResponseWriter, r *http.Request) (sandboxRow, bool) {
+	c, ok := s.sandboxAuth(w, r)
+	if !ok {
+		return sandboxRow{}, false
+	}
+	return s.sandboxOf(w, c.user, r.PathValue("id"))
+}
+
 // sandboxRunning answers 410 or 409 itself unless the sandbox is running.
 func sandboxRunning(w http.ResponseWriter, b sandboxRow) bool {
 	switch {
@@ -1050,14 +1060,20 @@ func (s *Server) handleSandboxDelete(w http.ResponseWriter, r *http.Request) {
 // handleSandboxTimeout gives a running sandbox timeout_seconds more from now
 // (or, while it starts, once it is ready).
 func (s *Server) handleSandboxTimeout(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.sandboxAuth(w, r)
-	if !ok {
-		return
+	if b, ok := s.keySandbox(w, r); ok {
+		s.sandboxTimeout(w, r, b)
 	}
-	b, ok := s.sandboxOf(w, c.user, r.PathValue("id"))
-	if !ok {
-		return
+}
+
+// handleMySandboxTimeout is the same for the dashboard: the person whose key
+// made the sandbox, signed in.
+func (s *Server) handleMySandboxTimeout(w http.ResponseWriter, r *http.Request, u account) {
+	if b, ok := s.mySandbox(w, r, u); ok {
+		s.sandboxTimeout(w, r, b)
 	}
+}
+
+func (s *Server) sandboxTimeout(w http.ResponseWriter, r *http.Request, b sandboxRow) {
 	var req struct {
 		TimeoutSeconds int `json:"timeout_seconds"`
 	}
@@ -1109,14 +1125,20 @@ FROM lab_sessions s LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = ?`,
 // sandboxes the internet: one placed on a machine that doesn't is told to
 // start a new sandbox instead.
 func (s *Server) handleSandboxInternet(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.sandboxAuth(w, r)
-	if !ok {
-		return
+	if b, ok := s.keySandbox(w, r); ok {
+		s.sandboxInternet(w, r, b)
 	}
-	b, ok := s.sandboxOf(w, c.user, r.PathValue("id"))
-	if !ok {
-		return
+}
+
+// handleMySandboxInternet is the same for the dashboard: the person whose key
+// made the sandbox, signed in.
+func (s *Server) handleMySandboxInternet(w http.ResponseWriter, r *http.Request, u account) {
+	if b, ok := s.mySandbox(w, r, u); ok {
+		s.sandboxInternet(w, r, b)
 	}
+}
+
+func (s *Server) sandboxInternet(w http.ResponseWriter, r *http.Request, b sandboxRow) {
 	var req sandboxInternet
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	dec.DisallowUnknownFields()
@@ -1524,12 +1546,13 @@ func (s *Server) handleSandboxExec(w http.ResponseWriter, r *http.Request) {
 // --- files
 
 func (s *Server) handleSandboxPutFile(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.sandboxAuth(w, r)
-	if !ok {
-		return
+	if b, ok := s.keySandbox(w, r); ok {
+		s.sandboxPutFile(w, r, b)
 	}
-	b, ok := s.sandboxOf(w, c.user, r.PathValue("id"))
-	if !ok || !sandboxRunning(w, b) {
+}
+
+func (s *Server) sandboxPutFile(w http.ResponseWriter, r *http.Request, b sandboxRow) {
+	if !sandboxRunning(w, b) {
 		return
 	}
 	p, ok := sandboxPath(r.URL.Query().Get("path"))
@@ -1568,12 +1591,21 @@ func (s *Server) handleSandboxPutFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSandboxGetFile(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.sandboxAuth(w, r)
-	if !ok {
-		return
+	if b, ok := s.keySandbox(w, r); ok {
+		s.sandboxGetFile(w, r, b)
 	}
-	b, ok := s.sandboxOf(w, c.user, r.PathValue("id"))
-	if !ok || !sandboxRunning(w, b) {
+}
+
+// handleMySandboxGetFile is the same for the dashboard: the person whose key
+// made the sandbox, signed in.
+func (s *Server) handleMySandboxGetFile(w http.ResponseWriter, r *http.Request, u account) {
+	if b, ok := s.mySandbox(w, r, u); ok {
+		s.sandboxGetFile(w, r, b)
+	}
+}
+
+func (s *Server) sandboxGetFile(w http.ResponseWriter, r *http.Request, b sandboxRow) {
+	if !sandboxRunning(w, b) {
 		return
 	}
 	p, ok := sandboxPath(r.URL.Query().Get("path"))
@@ -1603,12 +1635,21 @@ func (s *Server) handleSandboxGetFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSandboxListFiles(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.sandboxAuth(w, r)
-	if !ok {
-		return
+	if b, ok := s.keySandbox(w, r); ok {
+		s.sandboxListFiles(w, r, b)
 	}
-	b, ok := s.sandboxOf(w, c.user, r.PathValue("id"))
-	if !ok || !sandboxRunning(w, b) {
+}
+
+// handleMySandboxListFiles is the same for the dashboard: the person whose key
+// made the sandbox, signed in.
+func (s *Server) handleMySandboxListFiles(w http.ResponseWriter, r *http.Request, u account) {
+	if b, ok := s.mySandbox(w, r, u); ok {
+		s.sandboxListFiles(w, r, b)
+	}
+}
+
+func (s *Server) sandboxListFiles(w http.ResponseWriter, r *http.Request, b sandboxRow) {
+	if !sandboxRunning(w, b) {
 		return
 	}
 	q := r.URL.Query().Get("path")
