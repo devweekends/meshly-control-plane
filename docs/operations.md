@@ -884,11 +884,18 @@ On your own computer, with OpenSSL 3 or later and PostgreSQL 16 or later install
 bash scripts/ops/restore.sh test meshly-….tar.cms ~/meshly-backup-key/backup-key.pem
 ```
 
+On a Mac, `openssl` is often LibreSSL, which can't open a backup, and PostgreSQL's programs aren't there. Install both and put them first, in the same terminal:
+
+```bash
+brew install openssl@3 postgresql@17
+export PATH="$(brew --prefix openssl@3)/bin:$(brew --prefix postgresql@17)/bin:$PATH"
+```
+
 It restores into a PostgreSQL of its own, prints how many users, organizations, machines and apps came back, and deletes it all. Compare the numbers with the admin pages.
 
 ### After losing the server
 
-Not yet rehearsed on a new server.
+Rehearsed on 2027-01-01 on a test machine, with PostgreSQL 17 and a stand-in bucket: the scripts made a key, uploaded a backup and turned the timer on; then the database and the settings were deleted, the steps below put them back, and a person could log in again. Not yet rehearsed with the real bucket, a new AWS server, nginx and DNS.
 
 1. Set up a new one ([Set up from scratch](#set-up-from-scratch)), and leave `meshly-cp` stopped.
 2. On your own computer: `bash scripts/ops/restore.sh open FILE KEY opened`. That folder holds the live secrets: copy it to the new server over SSH, and delete it in both places afterwards.
