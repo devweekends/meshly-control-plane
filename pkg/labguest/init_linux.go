@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ func RunInit() {
 		}
 	}
 	applyNames(kernelArgs())
+	skipDiskFlushes("/sys")
 	if err := loopbackUp(); err != nil {
 		log.Printf("loopback: %v", err)
 	}
@@ -99,8 +101,28 @@ var devLinks = map[string]string{
 // them, as on a real server.
 func PrepareService() {
 	log.SetPrefix("labguest: ")
+	skipDiskFlushes("/sys")
 	if args := kernelArgs(); args["labs.hostname"] != "" {
 		applyNames(args)
+	}
+}
+
+// skipDiskFlushes tells the kernel the machine's disks (sys is where sysfs
+// is mounted) keep no writes of their own to flush, so it sends them no
+// flushes. Firecracker's disks already say so: they don't offer flushes
+// (cache_type Unsafe, its default). Cloud Hypervisor's do, and it turns each
+// one into an fsync of the disk's file on the host. On a cloud server's disk
+// those took about 100 ms each, and the Kubernetes labs' etcd, which flushes
+// on every write, was then too slow for the API server to finish starting:
+// the labs' setup timed out. The writes still reach the disk's file on the
+// host, where snapshots and the disk store read them; only a crash of the
+// host itself could lose them, and lab sessions don't outlive that anyway.
+func skipDiskFlushes(sys string) {
+	files, _ := filepath.Glob(filepath.Join(sys, "block", "vd*", "queue", "write_cache"))
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("write through"), 0o644); err != nil {
+			log.Printf("%s: %v", f, err)
+		}
 	}
 }
 

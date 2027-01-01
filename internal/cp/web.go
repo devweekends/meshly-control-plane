@@ -60,6 +60,8 @@ var downloads = map[string]string{
 	// app's VM downloads the ARM ones.
 	"labs-linux-amd64.tar.gz": "the lab tools for x86-64 machines",
 	"labs-linux-arm64.tar.gz": "the lab tools for ARM machines",
+	// x86-64 servers without hardware virtualization (meshly labs pvm).
+	"labs-pvm-linux-amd64.tar.gz": "the lab tools for x86-64 servers with PVM",
 }
 
 // unameNames are the Linux CLI under the CPU names uname -m gives, so one
@@ -299,6 +301,11 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/payments/webhook/{provider}", s.handlePaymentWebhook)
 	api("GET /api/v1/admin/payments", s.adminOnly(s.handleAdminPayments))
 	api("POST /api/v1/admin/payments/{id}/{action}", s.adminOnly(s.handlePaymentAction))
+	// Use case requests from the front page's form (usecases.go).
+	api("POST /api/v1/use-cases", jsonWrites(s.handleAskUseCase))
+	api("GET /api/v1/admin/use-cases", s.adminOnly(s.handleUseCaseRequests))
+	api("PUT /api/v1/admin/use-cases/{id}", s.adminOnly(s.handleSetUseCaseRequest))
+	api("DELETE /api/v1/admin/use-cases/{id}", s.adminOnly(s.handleDeleteUseCaseRequest))
 }
 
 // spa serves the dashboard: a file if there is one, otherwise index.html, so
