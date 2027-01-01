@@ -115,6 +115,22 @@ type Config struct {
 	// then can a VPS link be limited to some addresses (decision 0042);
 	// empty: off.
 	ClientIPHeader string
+	// SignupsPerHour is how many accounts one network (an IPv4 address, an
+	// IPv6 /64) may make in an hour; 0: any number. It needs a visitor
+	// address to go by (ClientIPHeader, behind a proxy).
+	SignupsPerHour int
+	// The web app's analytics and bot check (site.go); all empty, as a
+	// self-hosted control plane starts: none. GoogleAnalytics is a Google
+	// Analytics 4 measurement ID (G-…); PostHogKey a PostHog project key, its
+	// events sent to PostHogHost (empty: https://us.i.posthog.com).
+	// TurnstileSiteKey and TurnstileSecret are a Cloudflare Turnstile widget's
+	// keys: with both, sign-up, a forgotten password and the use case form
+	// need a token from the widget.
+	GoogleAnalytics  string
+	PostHogKey       string
+	PostHogHost      string
+	TurnstileSiteKey string
+	TurnstileSecret  string
 	// VPSEgress says whose VPSs send all their internet traffic through a
 	// gateway, leaving from its address instead of the provider's home
 	// (decision 0044): optin (or empty), those whose owners turn it on;
@@ -130,11 +146,11 @@ type Config struct {
 	// empty: no door. SSHDoorHost is what people type to reach it, e.g.
 	// ssh.meshlycloud.com:2222 (empty: PublicURL's host and SSHDoor's port).
 	SSHDoor, SSHDoorHost string
-	// SandboxEgress is the same for sandboxes with the internet (decision
-	// 0064): optin (or empty), those made with internet.fixed_address;
-	// community, every community-cloud sandbox as well; all, every sandbox.
-	// It applies once a gateway runs.
-	SandboxEgress string
+	// VPSForwards lets people open a VPS's ports at ports of its gateway's
+	// shared address (decision 0071). Off by default: it
+	// needs the gateway's firewall to let 20000-32767 in and a gateway
+	// binary that knows forwards, which an operator sets up first.
+	VPSForwards bool
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration
@@ -159,7 +175,7 @@ type Server struct {
 	// billingKick runs the stop at zero now (billing.go): after a purchase or a gift.
 	billingKick chan struct{}
 	// packs are what people can buy; providers, the card and wallet checkouts set
-	// up (payments.go). None is built in yet.
+	// up (payments.go): polar, with its token.
 	packs     []pack
 	providers map[string]paymentProvider
 	vault     *vault // nil without SECRETS_KEY
@@ -211,6 +227,10 @@ type Server struct {
 	// breached says whether a password is known from data breaches
 	// (throttle.go); tests put a fake here.
 	breached func(ctx context.Context, pw string) bool
+	// site is what GET /api/v1/site answers; botCheck redeems a Turnstile
+	// token, nil when the platform doesn't check for bots (site.go).
+	siteInfo siteInfo
+	botCheck func(ctx context.Context, token, ip string) error
 	// githubLimit keeps one person from asking for their repositories non-stop.
 	githubLimit *egressLimiter
 	// defaultBranchOf and repoOf read a repository before it is built
@@ -268,6 +288,15 @@ func New(cfg Config) (*Server, error) {
 	packs, err := parsePacks(cfg.Billing.Packs)
 	if err != nil {
 		return nil, fmt.Errorf("BILLING_PACKS: %w", err)
+	}
+	providers := map[string]paymentProvider{}
+	if cfg.Billing.Polar.Token != "" {
+		if providers["polar"], err = newPolar(cfg.Billing.Polar, packs); err != nil {
+			return nil, err
+		}
+		if api := cfg.Billing.Polar.API; api != "" && strings.TrimSuffix(api, "/") != PolarAPI {
+			log.Printf("payments: Polar is %s: TEST payments give real credits here", api)
+		}
 	}
 	if cfg.CopyEvery <= 0 {
 		cfg.CopyEvery = time.Minute
@@ -328,7 +357,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	resolver := newResolver(cfg.DomainsResolver)
 	rc := newRegistryClient(cfg.PrivateRegistries)
-	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, stopping: make(chan struct{}), vault: vault,
+	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, providers: providers, stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get, builtInfoOf: builtInfoReader(cfg.RegistryURL),
 		imageLimit: &egressLimiter{rate: imageLookRate, burst: imageLookBurst, buckets: map[string]*bucket{}},
@@ -341,6 +370,10 @@ func New(cfg Config) (*Server, error) {
 		lookupTXT:   resolver.LookupTXT,
 		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },
 		copies:      copies}
+	s.siteInfo = siteSettings(cfg)
+	if s.siteInfo.Turnstile != "" && strings.TrimSpace(cfg.TurnstileSecret) != "" {
+		s.botCheck = turnstileCheck(&http.Client{Timeout: 10 * time.Second}, strings.TrimSpace(cfg.TurnstileSecret), turnstileVerifyURL)
+	}
 	s.setupDomains()
 	if err := s.setupLinks(); err != nil {
 		return nil, err
@@ -377,6 +410,7 @@ func (s *Server) Handler() http.Handler {
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /agent/v1/sync", s.handleSync)
+	mux.HandleFunc("POST /agent/v1/leave", s.handleAgentLeave)         // meshly leave --everything (decision 0077)
 	mux.HandleFunc("POST "+proto.GatewaySyncPath, s.handleGatewaySync) // gateways (gateways.go, decision 0044)
 	mux.HandleFunc("GET "+proto.TunnelPath, s.handleAgentTunnel)
 	// VPS copies (vpscopies.go): packs up, copies kept, and what a restore downloads.
@@ -498,6 +532,27 @@ func (s *Server) member(h http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"mode": proto.ModeMeshly})
+}
+
+// handleAgentLeave takes a machine out of the pool when its owner runs
+// meshly leave --everything on it (decision 0077): the same as an admin
+// removing it, asked by the machine itself with its own token. Its apps and
+// VPSs go elsewhere as after any removal, and it is listed nowhere after.
+// Its token stops working, so a second ask answers 401, which the CLI reads
+// as gone already.
+func (s *Server) handleAgentLeave(w http.ResponseWriter, r *http.Request) {
+	machineID, err := s.machineByToken(r)
+	if err != nil {
+		fail(w, http.StatusUnauthorized, "unknown machine token")
+		return
+	}
+	id, err := s.removeMachine(machineID)
+	if err != nil {
+		fail(w, http.StatusNotFound, err.Error())
+		return
+	}
+	log.Printf("api: machine %s left for good (meshly leave --everything)", id)
+	writeJSON(w, http.StatusOK, map[string]string{"removed": id})
 }
 
 // --- sync: status in, full desired state out, held up to cfg.Hold.

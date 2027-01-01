@@ -101,6 +101,10 @@ func (s *Server) handleDesktopToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "this sign-in code is not valid any more: sign in again from the app")
 		return
 	}
+	if u.Suspended > 0 {
+		fail(w, 403, s.suspendedMsg(u))
+		return
+	}
 	s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSignin, Method: "desktop", Client: "desktop"})
-	writeJSON(w, 200, sessionReply{User: u, Token: s.newSession(u.ID, "desktop")})
+	writeJSON(w, 200, sessionReply{User: u, Token: s.newSession(r, u.ID, "desktop")})
 }

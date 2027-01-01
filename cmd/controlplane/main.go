@@ -23,6 +23,12 @@ func envOr(k, d string) string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "polar-setup" {
+		if err := cp.PolarSetup(context.Background(), os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			log.Fatal("polar-setup: ", err)
+		}
+		return
+	}
 	var c cp.Config
 	flag.StringVar(&c.Addr, "addr", ":8080", "listen address")
 	flag.StringVar(&c.DatabaseURL, "database-url", envOr("DATABASE_URL", "postgres://cc:cc@127.0.0.1:5433/cc"), "PostgreSQL URL (env DATABASE_URL)")
@@ -57,12 +63,16 @@ func main() {
 	flag.DurationVar(&c.TokenTTL, "token-ttl", 10*time.Minute, "lifetime of Piko tokens (renewed on every sync)")
 	flag.DurationVar(&c.MeterEvery, "meter-every", time.Minute, "how often leases are billed")
 	flag.DurationVar(&c.Billing.Grace, "billing-grace", envDuration("BILLING_GRACE", time.Hour), "how long a person may stay at zero credits before their apps pause and VPSs power off; sandboxes end at once (env BILLING_GRACE)")
-	flag.StringVar(&c.Billing.Packs, "billing-packs", envOr("BILLING_PACKS", ""), `what people can buy, a price and the credits it buys, e.g. "PKR 1000=40000,PKR 5000=220000" (env BILLING_PACKS; empty = nobody can buy credits)`)
+	flag.StringVar(&c.Billing.Packs, "billing-packs", envOr("BILLING_PACKS", ""), `what people can buy, a price and the credits it buys, e.g. "USD 5=5000,USD 10=10000" (env BILLING_PACKS; empty = nobody can buy credits)`)
 	flag.StringVar(&c.Billing.Bank, "billing-bank", envOr("BILLING_BANK", ""), `the account people pay into by bank transfer, as they should see it, lines between |, e.g. "Meezan Bank|Title: Meshly|IBAN: PK00 MEZN 0000 0000 0000 0000|Raast ID: 0300 0000000" (env BILLING_BANK; empty = no bank transfers)`)
+	flag.StringVar(&c.Billing.Polar.Token, "polar-token", envOr("POLAR_ACCESS_TOKEN", ""), "a Polar organization access token: people can then buy the packs by card (env POLAR_ACCESS_TOKEN; empty = no cards). \"controlplane polar-setup\" fills this and the next three in")
+	flag.StringVar(&c.Billing.Polar.WebhookSecret, "polar-webhook-secret", envOr("POLAR_WEBHOOK_SECRET", ""), "what Polar signs its webhooks with (env POLAR_WEBHOOK_SECRET)")
+	flag.StringVar(&c.Billing.Polar.Products, "polar-products", envOr("POLAR_PRODUCTS", ""), `each pack's product on Polar, e.g. "usd-5=<id>,usd-10=<id>" (env POLAR_PRODUCTS)`)
+	flag.StringVar(&c.Billing.Polar.API, "polar-api", envOr("POLAR_API", ""), "Polar's address (env POLAR_API; empty = "+cp.PolarAPI+"). "+cp.PolarSandboxAPI+" takes test cards, which would give real credits: for development only")
 	flag.StringVar(&c.Billing.Seller, "billing-seller", envOr("BILLING_SELLER", ""), "who sells credits, as receipts say it (env BILLING_SELLER; empty = Meshly)")
-	flag.Float64Var(&c.Billing.DiskRate, "billing-disk-rate", envCredits("BILLING_DISK_RATE", 1), "credits an hour for each GB of a VPS's disk, while it is kept, on or off (env BILLING_DISK_RATE; 0 = free)")
-	flag.Float64Var(&c.Billing.SnapshotRate, "billing-snapshot-rate", envCredits("BILLING_SNAPSHOT_RATE", 0.5), "credits an hour for each GB a VPS snapshot holds (env BILLING_SNAPSHOT_RATE; 0 = free)")
-	flag.Float64Var(&c.Billing.IPRate, "billing-ip-rate", envCredits("BILLING_IP_RATE", 60), "credits an hour for a public address given to a VPS, like a small app; set it to cover what an address costs you (env BILLING_IP_RATE; 0 = free)")
+	flag.Float64Var(&c.Billing.DiskRate, "billing-disk-rate", envCredits("BILLING_DISK_RATE", 0.088), "credits an hour for each GB of a VPS's disk, while it is kept, on or off (env BILLING_DISK_RATE; 0 = free)")
+	flag.Float64Var(&c.Billing.SnapshotRate, "billing-snapshot-rate", envCredits("BILLING_SNAPSHOT_RATE", 0.055), "credits an hour for each GB a VPS snapshot holds (env BILLING_SNAPSHOT_RATE; 0 = free)")
+	flag.Float64Var(&c.Billing.IPRate, "billing-ip-rate", envCredits("BILLING_IP_RATE", 4), "credits an hour for a public address given to a VPS; set it to cover what an address costs you (env BILLING_IP_RATE; 0 = free)")
 	flag.StringVar(&c.AppURL, "app-url", envOr("APP_URL", "http://{name}.localhost:8000/"), "public address of an app; {name} becomes its name (env APP_URL)")
 	flag.StringVar(&c.DownloadDir, "download-dir", "", "folder with Meshly.zip, meshly-linux-amd64 and agent-linux-amd64 (empty = none)")
 	flag.StringVar(&c.SecretsKey, "secrets-key", envOr("SECRETS_KEY", ""), "32 random bytes in base64 that encrypt apps' secrets, e.g. openssl rand -base64 32 (env SECRETS_KEY; empty = apps cannot have secrets)")
@@ -72,11 +82,18 @@ func main() {
 	// Custom domains: people point their own names at -domains-target, prove
 	// them with a TXT record, and the listeners below serve them over HTTPS.
 	flag.StringVar(&c.ClientIPHeader, "client-ip-header", envOr("CLIENT_IP_HEADER", ""), "the header the proxy in front sets to a visitor's address, replacing any the visitor sent, e.g. X-Real-IP (env CLIENT_IP_HEADER; empty = VPS links can't be limited to some addresses, decision 0042)")
+	flag.IntVar(&c.SignupsPerHour, "signups-per-hour", envInt("SIGNUPS_PER_HOUR", 5), "how many accounts one network may make in an hour; raise it for a campus or office signing up together (env SIGNUPS_PER_HOUR; 0 = any number; needs -client-ip-header behind a proxy)")
+	// The web app's analytics and bot check (site.go): all off when empty.
+	flag.StringVar(&c.GoogleAnalytics, "google-analytics", envOr("GOOGLE_ANALYTICS", ""), "a Google Analytics 4 measurement ID (G-…) the web app reports visits to (env GOOGLE_ANALYTICS; empty = none)")
+	flag.StringVar(&c.PostHogKey, "posthog-key", envOr("POSTHOG_KEY", ""), "a PostHog project key: the web app sends PostHog visits, clicks and session replays, with signed-in pages' text masked (env POSTHOG_KEY; empty = none)")
+	flag.StringVar(&c.PostHogHost, "posthog-host", envOr("POSTHOG_HOST", ""), "where PostHog events go, e.g. https://eu.i.posthog.com (env POSTHOG_HOST; empty = https://us.i.posthog.com)")
+	flag.StringVar(&c.TurnstileSiteKey, "turnstile-site-key", envOr("TURNSTILE_SITE_KEY", ""), "a Cloudflare Turnstile widget's site key, for the bot check on sign-up, password resets and the use case form (env TURNSTILE_SITE_KEY; empty = no bot check)")
+	flag.StringVar(&c.TurnstileSecret, "turnstile-secret", envOr("TURNSTILE_SECRET", ""), "that widget's secret key, which checks its tokens (env TURNSTILE_SECRET; a secret: set it in the env file, not on the command line)")
 	flag.StringVar(&c.VPSLinkURL, "vps-link-url", envOr("VPS_LINK_URL", ""), "a shared VPS port's link, with {port} and {name} in its host, e.g. https://{port}-{name}.meshlycloud.com/ (env VPS_LINK_URL; empty = no links, decision 0036)")
-	flag.StringVar(&c.SandboxEgress, "sandbox-egress", envOr("SANDBOX_EGRESS", "optin"), "whose sandboxes with the internet leave from a gateway's fixed address once one runs: optin (those made with internet.fixed_address), community (every community-cloud sandbox too) or all (env SANDBOX_EGRESS, decision 0064)")
 	flag.StringVar(&c.VPSEgress, "vps-egress", envOr("VPS_EGRESS", "optin"), "whose VPSs send all their internet traffic through a gateway once one is set up: optin (their owners choose), community (every community-cloud VPS too) or all (env VPS_EGRESS, decision 0044)")
 	flag.IntVar(&c.VPSPublicIPs, "vps-public-ips", envInt("VPS_PUBLIC_IPS", 0), "how many public addresses of their own one person's VPSs may hold at once (env VPS_PUBLIC_IPS; 0 = give out none: VPSs are reached through links, the SSH door and forwarded ports, decision 0071)")
 	flag.StringVar(&c.SSHDoor, "ssh-door", envOr("SSH_DOOR", ""), "where the SSH door listens, e.g. :2222: ssh -J reaches any VPS through it with no address of its own (env SSH_DOOR; empty = no door, decision 0071)")
+	flag.BoolVar(&c.VPSForwards, "vps-forwards", envOr("VPS_FORWARDS", "") == "on", "let people open VPS ports at ports of the gateway's shared address (env VPS_FORWARDS=on; needs the gateway's firewall to let TCP and UDP 20000-32767 in, decision 0071)")
 	flag.StringVar(&c.SSHDoorHost, "ssh-door-host", envOr("SSH_DOOR_HOST", ""), "what people type to reach the SSH door, e.g. ssh.meshlycloud.com:2222, a name not behind Cloudflare's proxy (env SSH_DOOR_HOST; empty = -public-url's host and -ssh-door's port)")
 	flag.StringVar(&c.DomainsTarget, "domains-target", envOr("DOMAINS_TARGET", ""), "the name people point a custom domain's CNAME at, e.g. custom.meshlycloud.com (env DOMAINS_TARGET; empty = custom domains off)")
 	flag.StringVar(&c.DomainsHTTPS, "domains-https", envOr("DOMAINS_HTTPS", ""), "the HTTPS listener for custom domains, e.g. :443 (env DOMAINS_HTTPS; empty = none)")

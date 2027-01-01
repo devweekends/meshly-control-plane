@@ -151,10 +151,10 @@ func TestAdminGivesAndTakesCredits(t *testing.T) {
 		t.Fatalf("nobody: %d", c)
 	}
 	var cr credits
-	if c := admin.do("POST", path, map[string]any{"credits": 1000, "reason": "sorry about Tuesday's outage"}, &cr); c != 200 || cr.Balance != 1500 {
+	if c := admin.do("POST", path, map[string]any{"credits": 1000, "reason": "sorry about Tuesday's outage"}, &cr); c != 200 || cr.Balance != 2000 {
 		t.Fatalf("give: %d %+v", c, cr)
 	}
-	if c := admin.do("POST", path, map[string]any{"credits": -200.5, "reason": "a refund paid twice"}, &cr); c != 200 || cr.Balance != 1299.5 {
+	if c := admin.do("POST", path, map[string]any{"credits": -200.5, "reason": "a refund paid twice"}, &cr); c != 200 || cr.Balance != 1799.5 {
 		t.Fatalf("take back: %d %+v", c, cr)
 	}
 	// Alice sees both, and why; the ledger keeps who.
@@ -172,7 +172,7 @@ func TestAdminGivesAndTakesCredits(t *testing.T) {
 	if by != ad.ID {
 		t.Fatalf("given by %q, want the admin %q", by, ad.ID)
 	}
-	if kept, sum := balances(t, s, a.ID); kept != sum || kept != 1_299_500 {
+	if kept, sum := balances(t, s, a.ID); kept != sum || kept != 1_799_500 {
 		t.Fatalf("kept %d, ledger %d", kept, sum)
 	}
 }
@@ -193,25 +193,26 @@ func TestStartNeedsAnHourOfCredits(t *testing.T) {
 		return body
 	}
 
-	// 500 welcome credits. Three medium copies cost 720 an hour.
+	// 100 credits. Three medium copies cost 108 an hour.
+	give(t, admin, c.ID, -900)
 	var e map[string]string
 	if code := carol.do("POST", "/api/v1/deployments", app("big", "medium", map[string]any{"mode": "active", "replicas": 3}), &e); code != 402 ||
-		e["code"] != "no_credits" || !strings.Contains(e["error"], "costs 720 credits an hour and you have 500") {
+		e["code"] != "no_credits" || !strings.Contains(e["error"], "costs 108 credits an hour and you have 100") {
 		t.Fatalf("three medium copies: %d %v", code, e)
 	}
-	// A medium app with a warm standby: 4 units at 1 + 0.25 a minute, 300 an hour.
+	// A medium app with a warm standby: 4 units at 9 + 2.25, 45 an hour.
 	if code := carol.do("POST", "/api/v1/deployments", app("big", "medium", map[string]any{"mode": "standby"}), nil); code != 200 {
 		t.Fatalf("a medium app with a standby: %d", code)
 	}
 
-	// 50 credits: not an hour of a small app or a small VPS (120 each).
-	give(t, admin, c.ID, -450)
-	if code := carol.do("POST", "/api/v1/deployments", app("small", "small", nil), &e); code != 402 || !strings.Contains(e["error"], "costs 120 credits an hour and you have 50") {
-		t.Fatalf("a small app with 50 credits: %d %v", code, e)
+	// 3.5 credits: not an hour of a small app (18) or a small VPS (4.2).
+	give(t, admin, c.ID, -96.5)
+	if code := carol.do("POST", "/api/v1/deployments", app("small", "small", nil), &e); code != 402 || !strings.Contains(e["error"], "costs 18 credits an hour and you have 3.5") {
+		t.Fatalf("a small app with 3.5 credits: %d %v", code, e)
 	}
 	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, &e); code != 402 ||
-		!strings.Contains(e["error"], "costs 120 credits an hour and you have 50") {
-		t.Fatalf("a VPS with 50 credits: %d %v", code, e)
+		!strings.Contains(e["error"], "costs 4.2 credits an hour and you have 3.5") {
+		t.Fatalf("a VPS with 3.5 credits: %d %v", code, e)
 	}
 	// None at all: refused before anything else is weighed.
 	give(t, admin, c.ID, -60)
@@ -233,14 +234,14 @@ func TestStartNeedsAnHourOfCredits(t *testing.T) {
 func TestStopAtZero(t *testing.T) {
 	s, base, mails := withMail(t, nil)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	bob := newDesktop(t, base)
-	signup(t, bob, "bob@example.com", roleProvider, "")
+	welcomed(t, s, bob, "bob@example.com", roleProvider)
 	_, key := promise(t, bob, "bob-laptop")
 	m := enroll(t, base, key, "bob-laptop")
 	m.sync(proto.SyncRequest{})
 	carol := newWeb(t, base)
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
 
 	// An app, a VPS and a job run, all on Bob's machine and paid by Carol.
 	if code := carol.do("POST", "/api/v1/deployments", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80, "size": "small"}, nil); code != 200 {
@@ -274,14 +275,15 @@ func TestStopAtZero(t *testing.T) {
 		t.Fatalf("%d open leases, want 3", open)
 	}
 
-	// 500 credits at 6 a minute (2 units each): gone within a day, so a
-	// warning, and only one a day.
+	// 50 credits at 40.2 an hour (an app of 2 units at 9, a VPS of 2 at 2.1, a
+	// run of 2 at 9): gone within a day, so a warning, and only one a day.
+	give(t, admin, c.ID, -950)
 	t0 := nowMS()
 	if err := s.billingOnce(t0); err != nil {
 		t.Fatal(err)
 	}
 	low := mails.next(t, "billing-low")
-	if low.To != "carol@example.com" || !strings.Contains(low.Subject, "about an hour") || !strings.Contains(low.Text, "360 an hour") {
+	if low.To != "carol@example.com" || !strings.Contains(low.Subject, "about an hour") || !strings.Contains(low.Text, "40.2 an hour") {
 		t.Fatalf("the warning: %s / %s", low.Subject, low.Text)
 	}
 	s.billingOnce(t0 + 60_000)
@@ -392,9 +394,9 @@ func TestStopAtZero(t *testing.T) {
 func TestOwnMachineIsNotSpending(t *testing.T) {
 	s, base, mails := withMail(t, nil)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	bob := newDesktop(t, base)
-	b := signup(t, bob, "bob@example.com", roleProvider, "")
+	b := welcomed(t, s, bob, "bob@example.com", roleProvider)
 	_, key := promise(t, bob, "bob-laptop")
 	m := enroll(t, base, key, "bob-laptop")
 	m.sync(proto.SyncRequest{})
@@ -405,7 +407,7 @@ func TestOwnMachineIsNotSpending(t *testing.T) {
 	d, _ := m.sync(proto.SyncRequest{})
 	sp, _ := findSpec(d, "mine")
 	m.sync(running(sp.ID))
-	give(t, admin, b.ID, -600)
+	give(t, admin, b.ID, -1100)
 	start := nowMS()
 	s.billingOnce(start)
 	s.billingOnce(start + 2*time.Hour.Milliseconds())
@@ -433,7 +435,7 @@ func TestJobRunsSkippedAtZero(t *testing.T) {
 		t.Fatalf("job: %d", code)
 	}
 	due := time.UnixMilli(j.NextRun)
-	give(t, admin, a.ID, -500)
+	give(t, admin, a.ID, -1000)
 	s.cronOnce(due)
 	if r := getJob(t, alice, "report").Last; r == nil || r.State != runSkipped || r.Note != noCreditsNote {
 		t.Fatalf("a run due at zero: %+v", r)
@@ -451,9 +453,9 @@ func TestSandboxesAtZero(t *testing.T) {
 	s, base, mails := withMail(t, nil)
 	sandboxRegistry(t, s)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	alice := newWeb(t, base)
-	a := signup(t, alice, "alice@example.com", roleConsumer, "")
+	a := welcomed(t, s, alice, "alice@example.com", roleConsumer)
 	var k sandboxKeyView
 	alice.do("POST", "/api/v1/sandbox-keys", map[string]string{"name": "x"}, &k)
 	if _, err := s.db.Exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, status, last_seen, synced_at, created_at, role, labs, sandboxes, sandbox_trusted)
@@ -479,7 +481,7 @@ VALUES ('m-com', 'm-com', 'x', 8000, 8192, 'online', ?, ?, ?, 'labs', TRUE, TRUE
 		t.Fatalf("units: %d and %d, want 4 and 8", u1, u2)
 	}
 
-	give(t, admin, a.ID, -600)
+	give(t, admin, a.ID, -1000)
 	if err := s.billingOnce(nowMS()); err != nil {
 		t.Fatal(err)
 	}
@@ -511,9 +513,9 @@ func TestStorageIsCharged(t *testing.T) {
 		c.Billing.DiskRate, c.Billing.SnapshotRate, c.Billing.IPRate = 1, 0.5, 140
 	})
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	amy := newWeb(t, base)
-	a := signup(t, amy, "amy@example.com", roleConsumer, "")
+	a := welcomed(t, s, amy, "amy@example.com", roleConsumer)
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := s.db.Exec(q, args...); err != nil {
@@ -543,12 +545,12 @@ VALUES (?, ?, 'ubuntu', 500, 512, 2, ?, ?, 'off', ?, ?, ?, ?)`, id, id, a.ID, or
 	}
 	hour := time.Hour.Milliseconds()
 
-	// The first round starts the clock and warns her: 500 credits, at 150.5
-	// an hour, last about 3 hours.
+	// The first round starts the clock and warns her: 1,000 credits, at 150.5
+	// an hour, last about 6 hours.
 	if err := s.billingOnce(now); err != nil {
 		t.Fatal(err)
 	}
-	if low := mails.next(t, "billing-low"); !strings.Contains(low.Text, "what you keep costs now (150 an hour)") || !strings.Contains(low.Text, "about 3 hours") ||
+	if low := mails.next(t, "billing-low"); !strings.Contains(low.Text, "what you keep costs now (150 an hour)") || !strings.Contains(low.Text, "about 6 hours") ||
 		strings.Contains(low.Text, "apps pause") {
 		t.Fatalf("low credits for keeping things:\n%s", low.Text)
 	}
@@ -576,7 +578,7 @@ VALUES (?, ?, 'ubuntu', 500, 512, 2, ?, ?, 'off', ?, ?, ?, ?)`, id, id, a.ID, or
 
 	// Out of credits: she is told, and nothing of hers stops.
 	s.billingOnce(now + 31*hour + 60_000)
-	if out := mails.next(t, "billing-out"); !strings.Contains(out.Text, "VPS disks, snapshots, public addresses and sandbox volumes, 150 an hour") ||
+	if out := mails.next(t, "billing-out"); !strings.Contains(out.Text, "VPS disks, snapshots, public addresses and sandbox volumes, 150 credits an hour") ||
 		strings.Contains(out.Text, "power off") {
 		t.Fatalf("out of credits for keeping things:\n%s", out.Text)
 	}
@@ -616,9 +618,9 @@ func TestSandboxesHoldTheirTime(t *testing.T) {
 VALUES ('m-com', 'm-com', 'x', 16000, 16384, 'online', ?, ?, ?, 'labs', TRUE, TRUE, TRUE)`, nowMS(), nowMS(), nowMS()); err != nil {
 		t.Fatal(err)
 	}
-	give(t, admin, a.ID, -400) // 100 credits left
+	give(t, admin, a.ID, -985) // 15 credits left
 
-	// python is 4 units: an hour is 240 credits, ten minutes 40.
+	// python is 4 units: an hour is 36 credits, ten minutes 6.
 	var no struct {
 		labErr
 		Balance float64 `json:"balance"`
@@ -626,14 +628,14 @@ VALUES ('m-com', 'm-com', 'x', 16000, 16384, 'online', ?, ?, ?, 'labs', TRUE, TR
 		URL     string  `json:"add_credits_url"`
 	}
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"template": "python", "timeout_seconds": 3600}, &no); c != 402 ||
-		no.Code != "no_credits" || no.Balance != 100 || no.Needed != 240 || !strings.HasSuffix(no.URL, "/credits") || !strings.Contains(no.Error, "up to 240 credits (an hour at 4 a minute)") {
-		t.Fatalf("an hour on 100 credits: %d %+v", c, no)
+		no.Code != "no_credits" || no.Balance != 15 || no.Needed != 36 || !strings.HasSuffix(no.URL, "/credits") || !strings.Contains(no.Error, "up to 36 credits (an hour at 36 an hour)") {
+		t.Fatalf("an hour on 15 credits: %d %+v", c, no)
 	}
 	var first sandboxView
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", map[string]any{"template": "python", "timeout_seconds": 600}, &first); c != 201 {
 		t.Fatalf("ten minutes: %d", c)
 	}
-	// 60 credits are left once its 40 are held: of five more at once, one starts.
+	// 9 credits are left once its 6 are held: of five more at once, one starts.
 	var wg sync.WaitGroup
 	codes := make(chan int, 5)
 	for range 5 {
@@ -650,14 +652,77 @@ VALUES ('m-com', 'm-com', 'x', 16000, 16384, 'online', ?, ?, ?, 'labs', TRUE, TR
 		got[c]++
 	}
 	if got[201] != 1 || got[402] != 4 {
-		t.Fatalf("five at once on 60 credits: %v", got)
+		t.Fatalf("five at once on 9 credits: %v", got)
 	}
-	// More time holds more: the other sandbox's 40 are set aside.
+	// More time holds more: the other sandbox's 6 are set aside.
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+first.ID+"/timeout", map[string]any{"timeout_seconds": 3600}, &no); c != 402 ||
 		!strings.Contains(no.Error, "1 other sandbox") {
 		t.Fatalf("an hour for the first: %d %+v", c, no)
 	}
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+first.ID+"/timeout", map[string]any{"timeout_seconds": 900}, nil); c != 200 {
-		t.Fatalf("fifteen minutes (60 credits) for the first: %d", c)
+		t.Fatalf("fifteen minutes (9 credits) for the first: %d", c)
+	}
+}
+
+// Each kind of lease has its own price for a unit: a VPS less than an app, a
+// warm standby a quarter. What someone is told they spend (the rate in SQL) is
+// what the meter then takes, and what the machine's owner earns.
+func TestUnitPrices(t *testing.T) {
+	s, base := newTestServer(t)
+	cl := newWeb(t, base)
+	payer := signup(t, cl, "payer@example.com", roleConsumer, "")
+	owner := signup(t, newWeb(t, base), "owner@example.com", roleProvider, "")
+	start := nowMS()
+	for _, c := range []struct {
+		role string
+		want float64 // credits an hour for 4 units
+	}{{"primary", 36}, {"lab", 36}, {"standby", 9}, {"vps", 8.4}} {
+		if _, err := s.db.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, units, role, start_at, billed_until)
+VALUES (?, ?, 'x', 'm', ?, ?, 4, ?, ?, ?)`, "l-"+c.role, "i-"+c.role, payer.ID, owner.ID, c.role, start, start); err != nil {
+			t.Fatal(err)
+		}
+		if p, o := s.creditsOf(payer.ID), s.creditsOf(owner.ID); p.SpendPerHour != c.want || o.EarnPerHour != c.want {
+			t.Fatalf("%s: costs %v and earns %v an hour, want %v", c.role, p.SpendPerHour, o.EarnPerHour, c.want)
+		}
+		// The bills of an hour, a third of a minute at a time, sum to its price.
+		b := leaseBill{id: "l-" + c.role, consumer: payer.ID, provider: owner.ID, units: 4, role: c.role, app: "x", start: start, from: start}
+		for b.from < start+hourMS {
+			b.to = min(b.from+20_005, start+hourMS)
+			if err := s.billLease(b, b.to); err != nil {
+				t.Fatal(err)
+			}
+			b.from = b.to
+		}
+		var paid, earned int64
+		s.db.QueryRow(`SELECT COALESCE(SUM(delta_mc) FILTER (WHERE user_id = ?), 0), COALESCE(SUM(delta_mc) FILTER (WHERE user_id = ?), 0) FROM credit_ledger WHERE lease_id = ?`,
+			payer.ID, owner.ID, b.id).Scan(&paid, &earned)
+		if want := int64(c.want * 1000); paid != -want || earned != want {
+			t.Fatalf("%s: an hour took %d and gave %d mc, want %d", c.role, paid, earned, want)
+		}
+		s.db.Exec(`UPDATE leases SET end_at = ? WHERE id = ?`, start+hourMS, b.id)
+	}
+	// The dashboard gets the same prices.
+	var r struct {
+		Rates struct {
+			Unit    float64 `json:"per_unit_hour"`
+			Standby float64 `json:"standby_per_unit_hour"`
+			VPS     float64 `json:"vps_per_unit_hour"`
+		} `json:"rates"`
+	}
+	if c := cl.do("GET", "/api/v1/credits", nil, &r); c != 200 || r.Rates.Unit != 9 || r.Rates.Standby != 2.25 || r.Rates.VPS != 2.1 {
+		t.Fatalf("the dashboard's prices: %d %+v", c, r.Rates)
+	}
+}
+
+// Small prices keep their part of a credit and round up; a balance beside one
+// rounds down, so nobody reads that they have enough when they don't.
+func TestPricesInWords(t *testing.T) {
+	for mc, want := range map[int64][2]string{
+		0: {"0", "0"}, 4200: {"4.2", "4.2"}, 9000: {"9", "9"}, 880: {"0.88", "0.88"}, 2250: {"2.25", "2.25"},
+		8996: {"9", "8.99"}, 3: {"0.01", "0"}, 1_234_567: {"1,234", "1,234"},
+	} {
+		if c, l := costWords(mc), leftWords(mc); c != want[0] || l != want[1] {
+			t.Errorf("%d mc: a price of %q and a balance of %q, want %q and %q", mc, c, l, want[0], want[1])
+		}
 	}
 }

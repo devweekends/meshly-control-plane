@@ -36,6 +36,13 @@ const (
 	evAdminGranted    = "admin_granted"
 	evAdminRevoked    = "admin_revoked"
 	evRoleChanged     = "role_changed"
+	evEmailConfirmed  = "email_confirmed"
+	evEmailAsked      = "email_change_asked"
+	evEmailChanged    = "email_changed"
+	evSessionsEnded   = "sessions_ended" // from Account > Devices
+	evSuspended       = "suspended"
+	evRestored        = "restored"
+	evDeleted         = "account_deleted" // the only row left of a deleted account; it names nobody
 )
 
 const methodPassword = "password"

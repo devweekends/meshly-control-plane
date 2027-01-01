@@ -25,7 +25,12 @@ type doorWorld struct {
 func newDoorWorld(t *testing.T, edit func(*Config)) *doorWorld {
 	t.Helper()
 	w := &doorWorld{}
-	w.s, w.base = newTestServerWith(t, edit)
+	w.s, w.base = newTestServerWith(t, func(c *Config) {
+		c.VPSForwards = true
+		if edit != nil {
+			edit(c)
+		}
+	})
 	w.admin = newWeb(t, w.base)
 	signup(t, w.admin, "admin@example.com", roleConsumer, "")
 	bob := newDesktop(t, w.base)
@@ -87,6 +92,9 @@ func TestVPSForwards(t *testing.T) {
 	if code := w.carol.do("POST", "/api/v1/vps/db/forwards", map[string]any{"to_port": 5432, "note": "postgres"}, freshView(&v)); code != 200 ||
 		v.Network == nil || len(v.Network.Forwards) != 1 || v.Network.Mode != netEgress || v.Network.Door != "5.161.10.20" {
 		t.Fatalf("open 5432: %d %+v", code, v.Network)
+	}
+	if v.Firewall == nil || !v.Firewall.Applies {
+		t.Fatalf("its firewall should count for its open port: %+v", v.Firewall)
 	}
 	f := v.Network.Forwards[0]
 	if f.Proto != "tcp" || f.ToPort != 5432 || f.Port < proto.ForwardPortLo || f.Port > proto.ForwardPortHi ||
@@ -188,5 +196,21 @@ func TestNoPublicIPs(t *testing.T) {
 	v, _ := vpsOf(t, w.carol, "db")
 	if v.Network == nil || v.Network.IPsOffered || v.Network.FreeIPs != 0 || v.Network.SSHDoor != "ssh.cc.test:2222" || v.Network.Door != "5.161.10.20" {
 		t.Fatalf("its page: %+v", v.Network)
+	}
+}
+
+// TestForwardsOff: without VPS_FORWARDS=on, nobody can open a port (the
+// gateway's firewall may not let them in yet), and the page says so.
+func TestForwardsOff(t *testing.T) {
+	w := newDoorWorld(t, func(c *Config) { c.VPSForwards = false })
+	var e struct {
+		Error string `json:"error"`
+	}
+	if code := w.carol.do("POST", "/api/v1/vps/db/forwards", map[string]any{"to_port": 22}, &e); code != 409 || !strings.Contains(e.Error, "switched on") {
+		t.Fatalf("open with forwards off: %d %q", code, e.Error)
+	}
+	var v vpsView
+	if code := w.carol.do("GET", "/api/v1/vps/db", nil, &v); code != 200 || v.Network == nil || v.Network.ForwardsOn || len(v.Network.Forwards) != 0 {
+		t.Fatalf("its network: %d %+v", code, v.Network)
 	}
 }

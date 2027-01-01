@@ -81,6 +81,68 @@ func (s *Server) forgive(prefix string) {
 	s.db.Exec(`DELETE FROM auth_failures WHERE key LIKE ?`, prefix+"%")
 }
 
+// takeSignup takes a place in the last hour's sign-ups from the visitor's
+// network (SIGNUPS_PER_HOUR; 0: no limit), or says how long until one is
+// free. release gives the place back. The lock keeps sign-ups sent at the
+// same moment from all finding the last place free.
+func (s *Server) takeSignup(r *http.Request) (release func(), wait time.Duration) {
+	release = func() {}
+	ip := s.trustedIP(r)
+	if s.cfg.SignupsPerHour <= 0 || ip == "" {
+		return release, 0
+	}
+	key, now := "signup:i:"+homeNetOf(ip), time.Now()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return release, 0
+	}
+	defer tx.Rollback()
+	tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?))`, key)
+	var n int
+	var nth int64 // the one that has to fall out of the window to leave a place
+	tx.QueryRow(`SELECT COUNT(*) FROM auth_failures WHERE key = ? AND at > ?`, key, now.Add(-failWindow).UnixMilli()).Scan(&n)
+	if n >= s.cfg.SignupsPerHour {
+		tx.QueryRow(`SELECT at FROM auth_failures WHERE key = ? ORDER BY at DESC OFFSET ? LIMIT 1`, key, s.cfg.SignupsPerHour-1).Scan(&nth)
+		return release, max(time.UnixMilli(nth).Add(failWindow).Sub(now), time.Second)
+	}
+	tx.Exec(`INSERT INTO auth_failures(key, at) VALUES(?,?)`, key, now.UnixMilli())
+	if tx.Commit() != nil {
+		return release, 0
+	}
+	return func() {
+		s.db.Exec(`DELETE FROM auth_failures WHERE ctid = (SELECT ctid FROM auth_failures WHERE key = ? AND at = ? LIMIT 1)`, key, now.UnixMilli())
+	}, 0
+}
+
+// homeNetOf is what one household or server usually has: an IPv4 address, or
+// an IPv6 /64, whose 2^64 addresses are all its own.
+func homeNetOf(ip string) string {
+	a := net.ParseIP(ip)
+	if a == nil || a.To4() != nil {
+		return ip
+	}
+	return a.Mask(net.CIDRMask(64, 128)).String()
+}
+
+// provedPassword checks the password a signed-in person gives again before a
+// change that matters, under the same limits as signing in. It answers the
+// request itself when the password is wrong.
+func (s *Server) provedPassword(w http.ResponseWriter, r *http.Request, u account, hash, given, doing string) bool {
+	now := time.Now()
+	keys := signinKeys("login", s.emailKey(u.Email), s.trustedIP(r))
+	if wait := s.waitFor(keys, now); wait > 0 {
+		tooMany(w, wait, "too many wrong passwords")
+		return false
+	}
+	if !passwordMatches(hash, given) {
+		s.failed(keys, now)
+		s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: methodPassword, Detail: "wrong current password, " + doing})
+		fail(w, 403, "your current password is not right")
+		return false
+	}
+	return true
+}
+
 // tooMany answers 429 with how long to wait.
 func tooMany(w http.ResponseWriter, wait time.Duration, what string) {
 	w.Header().Set("Retry-After", fmt.Sprint(int(upToSecond(wait)/time.Second)))

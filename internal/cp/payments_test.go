@@ -24,7 +24,7 @@ func TestParsePacks(t *testing.T) {
 	want := []pack{
 		{ID: "pkr-1000", Credits: 100_000, Minor: 100_000, Currency: "PKR", Label: "PKR 1,000"},
 		{ID: "pkr-5000", Credits: 550_000, Minor: 500_000, Currency: "PKR", Label: "PKR 5,000"},
-		{ID: "usd-4-99", Credits: 2000, Minor: 499, Currency: "USD", Label: "USD 4.99"},
+		{ID: "usd-4-99", Credits: 2000, Minor: 499, Currency: "USD", Label: "$4.99"},
 	}
 	if len(ps) != len(want) {
 		t.Fatalf("packs: %+v", ps)
@@ -65,10 +65,10 @@ type bought struct {
 func TestBuyCreditsByBankTransfer(t *testing.T) {
 	s, base, mails := withMail(t, payConfig)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	carol, dave := newWeb(t, base), newWeb(t, base)
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
-	signup(t, dave, "dave@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
+	welcomed(t, s, dave, "dave@example.com", roleConsumer)
 
 	var ps payments
 	if code := carol.do("GET", "/api/v1/payments", nil, &ps); code != 200 || len(ps.Packs) != 2 || len(ps.Methods) != 1 || ps.Methods[0] != "bank" ||
@@ -216,20 +216,23 @@ func (p testPay) event(h http.Header, body []byte) (providerEvent, error) {
 	if !hmac.Equal([]byte(h.Get("X-Test-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) {
 		return providerEvent{}, errors.New("bad signature")
 	}
-	var ev struct{ ID, Type, Payment, Ref string }
+	var ev struct {
+		ID, Type, Payment, Ref, Currency string
+		Minor                            int64 `json:",string"`
+	}
 	if err := json.Unmarshal(body, &ev); err != nil {
 		return providerEvent{}, err
 	}
-	return providerEvent{ID: ev.ID, Kind: ev.Type, Payment: ev.Payment, Ref: ev.Ref}, nil
+	return providerEvent{ID: ev.ID, Kind: ev.Type, Payment: ev.Payment, Ref: ev.Ref, Minor: ev.Minor, Currency: ev.Currency}, nil
 }
 
 func TestPaymentProviderWebhooks(t *testing.T) {
 	s, base, mails := withMail(t, payConfig)
 	s.providers = map[string]paymentProvider{"testpay": testPay{secret: "whsec"}}
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	carol := newWeb(t, base)
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
 
 	var b bought
 	if code := carol.do("POST", "/api/v1/payments", map[string]string{"pack": "pkr-5000", "method": "testpay"}, &b); code != 201 ||
@@ -253,7 +256,7 @@ func TestPaymentProviderWebhooks(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	paidEv := map[string]string{"id": "evt_1", "type": "paid", "payment": b.Payment.ID, "ref": "ch_x"}
+	paidEv := map[string]string{"id": "evt_1", "type": "paid", "payment": b.Payment.ID, "ref": "ch_x", "minor": "500000", "currency": "PKR"}
 	if code := hook("testpay", paidEv, "wrong"); code != 401 {
 		t.Fatalf("a forged webhook: %d", code)
 	}
@@ -269,7 +272,7 @@ func TestPaymentProviderWebhooks(t *testing.T) {
 			t.Fatalf("the paid webhook: %d", code)
 		}
 	}
-	if code := hook("testpay", map[string]string{"id": "evt_2", "type": "paid", "payment": b.Payment.ID}, "whsec"); code != 200 {
+	if code := hook("testpay", map[string]string{"id": "evt_2", "type": "paid", "payment": b.Payment.ID, "minor": "500000", "currency": "PKR"}, "whsec"); code != 200 {
 		t.Fatalf("another event for the same payment: %d", code)
 	}
 	if kept, sum := balances(t, s, c.ID); kept != sum || kept != welcomeMC+550_000_000 {

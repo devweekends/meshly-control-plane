@@ -6,9 +6,10 @@ package cp
 // for each connection over TLS (gateway/proxy.go); the gateway knows the
 // sandbox by its token.
 //
-//   - Asked for with "fixed_address": true when it is made, or for every
-//     sandbox with the internet that Config.SandboxEgress covers once a
-//     gateway runs.
+//   - Every sandbox with the internet has one (decision 0081): a sandbox
+//     has the internet by default, and it reaches it only through its
+//     owner's gateway. With no gateway running, a sandbox made without
+//     saying has no internet, and one that asks for it is refused.
 //   - The gateway is its owner's private network's (an organization's, or a
 //     person's in the community cloud): the same one, and the same address,
 //     as their VPSs'.
@@ -32,19 +33,6 @@ import (
 // queries FROM lab_sessions.
 const labNetOwner = `CASE WHEN COALESCE(lab_sessions.org_id, '') <> '' THEN 'org:' || lab_sessions.org_id ELSE 'user:' || lab_sessions.owner_id END`
 
-// sandboxForcedEgress: this platform sends the internet of every sandbox in
-// organization orgID ("" for the community cloud) through a gateway
-// (Config.SandboxEgress).
-func (s *Server) sandboxForcedEgress(orgID string) bool {
-	switch s.cfg.SandboxEgress {
-	case "all":
-		return true
-	case "community":
-		return orgID == ""
-	}
-	return false
-}
-
 func newEgressToken() string {
 	b := make([]byte, 24)
 	rand.Read(b)
@@ -62,6 +50,24 @@ func (s *Server) egressGateway(orgID, userID string) (id, address string) {
 	}
 	if id = pickGateway(s.db, ""); id != "" {
 		s.db.QueryRow(`SELECT egress_ip FROM gateways WHERE id = ?`, id).Scan(&address)
+	}
+	return id, address
+}
+
+// readyGateway is egressGateway's gateway if it takes sandboxes'
+// connections (it reported its proxy's port and pin), else "": a gateway
+// added but not updated to one with the proxy, or with TCP 443 closed,
+// carries no sandbox's internet, so sandboxes mustn't be told they have it.
+func (s *Server) readyGateway(orgID, userID string) (id, address string) {
+	id, address = s.egressGateway(orgID, userID)
+	if id == "" {
+		return "", address
+	}
+	var port int
+	var pin string
+	s.db.QueryRow(`SELECT proxy_port, proxy_pin FROM gateways WHERE id = ?`, id).Scan(&port, &pin)
+	if port <= 0 || pin == "" {
+		return "", address
 	}
 	return id, address
 }
@@ -85,15 +91,15 @@ func giveEgress(tx *sql.Tx, id, orgID, userID string, now int64) (string, error)
 	return gw, nil
 }
 
-// giveEgressNow gives sandbox b, made without the internet on a platform
-// whose sandboxes' internet leaves from a gateway, its token as it gets the
-// internet; or answers why it can't have it.
+// giveEgressNow gives sandbox b, made without the internet, its token as it
+// gets the internet (every sandbox's internet leaves from a gateway); or
+// answers why it can't have it.
 func (s *Server) giveEgressNow(w http.ResponseWriter, b sandboxRow) bool {
 	if b.machine != "" {
 		var can bool
 		s.db.QueryRow(`SELECT sandbox_egress FROM machines WHERE id = ?`, b.machine).Scan(&can)
 		if !can {
-			labFail(w, http.StatusConflict, "conflict", "on this platform sandboxes' internet leaves from a gateway, and this sandbox's machine can't send it there: start a new sandbox with internet")
+			labFail(w, http.StatusConflict, "conflict", "sandboxes reach the internet only through Meshly's gateway, and this sandbox's machine can't send it there (its agent needs an update): start a new sandbox, and it goes to one that can")
 			return false
 		}
 	}
@@ -192,6 +198,6 @@ func (s *Server) egressMachines(org string) int {
 	return n
 }
 
-// errEgressNotYet: a sandbox asked for a fixed address on a platform with no
-// gateway running.
-var errEgressNotYet = errors.New("this platform has no gateway running yet, so no fixed outgoing address: start this sandbox without fixed_address")
+// errEgressNotYet: a sandbox asked for the internet on a platform with no
+// gateway running: sandboxes reach the internet only through one.
+var errEgressNotYet = errors.New(`sandboxes reach the internet only through Meshly's gateway, and none takes their connections yet (the platform's admin runs an up-to-date meshly-gateway with TCP 443 open: Admin, Gateways): start this sandbox with "internet": false`)

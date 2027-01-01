@@ -33,9 +33,25 @@ var webFiles embed.FS
 // appNameRe is an app's name, and so the first part of its address.
 var appNameRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
 
-// reservedNames are addresses the platform uses itself, or that would confuse visitors.
-var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "admin": true, "meshly": true,
-	"cp": true, "piko": true, "mail": true, "app": true, "apps": true, "status": true, "registry": true}
+// reservedNames are addresses the platform uses itself, or that visitors would
+// take for Meshly's own: login.meshlycloud.com asking for a password must never
+// be someone's app. Only new apps are checked; one that has such a name keeps it.
+var reservedNames = nameSet(
+	"admin api app apps cp mail meshly piko registry status tunnel www",
+	"auth forgot login logout oauth password register reset signin signup sign-in sign-up sso verify",
+	"account accounts billing checkout credits invoice invoices pay payment payments refund refunds wallet",
+	"docs download downloads help legal privacy security support terms",
+	"console dashboard email gateway root staff system webmail")
+
+func nameSet(lists ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, l := range lists {
+		for _, n := range strings.Fields(l) {
+			m[n] = true
+		}
+	}
+	return m
+}
 
 // downloads are the files the control plane hands out from DownloadDir.
 var downloads = map[string]string{
@@ -94,6 +110,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
+			safeHeaders(w, r)
 			h(w, r)
 		})
 	}
@@ -122,6 +139,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	// Signing in with Google or GitHub (signin.go). GitHub comes back through
 	// the GitHub App's callback, /api/v1/github/callback.
 	api("GET /api/v1/auth/providers", s.handleProviders)
+	api("GET /api/v1/site", s.handleSite) // analytics and the bot check (site.go)
 	api("GET /api/v1/auth/{provider}/start", s.handleSigninStart)
 	api("GET /api/v1/auth/google/callback", s.handleGoogleCallback)
 	api("GET /api/v1/auth/pending", s.handlePending)
@@ -131,6 +149,16 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/me/sign-in", s.signedIn(s.handleMySignins))
 	api("DELETE /api/v1/me/sign-in/{provider}", s.signedIn(s.handleUnlink))
 	api("PUT /api/v1/me/password", s.signedIn(s.handleSetPassword))
+	api("PUT /api/v1/me/name", s.signedIn(s.handleSetName)) // sessions.go
+	api("GET /api/v1/me/sessions", s.signedIn(s.handleSessions))
+	api("DELETE /api/v1/me/sessions/{id}", s.signedIn(s.handleEndSession))
+	api("PUT /api/v1/me/email", s.signedIn(s.handleChangeEmail)) // emailconfirm.go, decision 0078
+	api("DELETE /api/v1/me/email", s.signedIn(s.handleCancelEmail))
+	api("POST /api/v1/me/email/confirm", s.signedIn(s.handleResendConfirm))
+	api("POST /api/v1/email/look", jsonWrites(s.handleEmailLook))
+	api("POST /api/v1/email/confirm", jsonWrites(s.handleEmailConfirm))
+	api("GET /api/v1/me/data", s.signedIn(s.handleMyData)) // accountdata.go, decision 0080
+	api("DELETE /api/v1/me", s.signedIn(s.handleDeleteMe))
 	api("GET /api/v1/credits", s.signedIn(s.handleCredits))
 	// Consumers: deploy
 	api("GET /api/v1/pool", s.signedIn(s.handlePool))
@@ -292,6 +320,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("GET /api/v1/admin/users", s.adminOnly(s.handleUsers))
 	api("PUT /api/v1/admin/users", s.adminOnly(s.handleSetRole))
 	api("GET /api/v1/admin/security", s.adminOnly(s.handleSecurityLog))
+	api("POST /api/v1/admin/users/{id}/suspend", s.adminOnly(s.handleSuspend)) // suspend.go, decision 0079
+	api("DELETE /api/v1/admin/users/{id}/suspend", s.adminOnly(s.handleRestore))
 	api("POST /api/v1/admin/users/{id}/credits", s.adminOnly(s.handleGrantCredits)) // billing.go
 	// Buying credits (payments.go, decision 0052).
 	api("GET /api/v1/payments", s.signedIn(s.handlePayments))
@@ -309,11 +339,13 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 }
 
 // spa serves the dashboard: a file if there is one, otherwise index.html, so
-// the React router's paths (/deploy, /admin/capacity, …) load on refresh.
+// the React router's paths (/deploy, /admin/capacity, …) load on refresh. An
+// address that is no page (pages.go) gets the same file, which says so, with 404.
 func (s *Server) spa() http.Handler {
 	ui, _ := fs.Sub(webFiles, "ui")
 	files := http.FileServer(http.FS(ui))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		safeHeaders(w, r)
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if strings.HasPrefix(p, "api/") {
 			fail(w, 404, "no such API")
@@ -328,6 +360,13 @@ func (s *Server) spa() http.Handler {
 				return
 			}
 		}
+		// A script of an older build, asked for by a tab opened before an
+		// update: a page in its place would only confuse the browser.
+		if strings.HasPrefix(p, "assets/") {
+			w.Header().Set("Cache-Control", "no-store")
+			fail(w, 404, "no such file")
+			return
+		}
 		// When the dashboard is served from another host (DASHBOARD_URL, such
 		// as Vercel), its pages open there. The files above (scripts, icons)
 		// still load, for tabs opened before the move.
@@ -337,6 +376,13 @@ func (s *Server) spa() http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")
+		if !isPage(uiPages(), p) {
+			page, _ := fs.ReadFile(ui, "index.html")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			w.Write(page)
+			return
+		}
 		http.ServeFileFS(w, r, ui, "index.html")
 	})
 }
@@ -490,7 +536,7 @@ type deploymentView struct {
 
 type workloadRec struct {
 	id, name, kind, image, cmd, env, size, mode, state, owner, createdBy, orgID, orgName string
-	digest, rolloutError, source, project, health                                        string
+	digest, rolloutError, source, project, health, held                                  string
 	port, cpu, mem, units, replicas                                                      int
 	created, leaseUntil, digestAt, rolloutAt, rolloutErrorAt, configRev                  int64
 	configChanging                                                                       bool
@@ -499,7 +545,7 @@ type workloadRec struct {
 const workloadCols = `w.id, w.name, w.kind, w.image, w.cmd, w.env, w.size, w.mode, w.state, COALESCE(x.email, ''), w.created_by,
   COALESCE(w.org_id, ''), COALESCE(o.name, ''), w.port, w.cpu_milli, w.mem_mb, w.units, w.replicas, w.created_at, w.lease_until,
   w.digest, w.digest_at, w.rollout_at, w.rollout_error, w.source, w.project, w.rollout_error_at, w.config_rev, w.rollout_config <> '',
-  w.health`
+  w.health, w.held`
 
 const workloadFrom = ` FROM workloads w LEFT JOIN users x ON x.id = w.created_by LEFT JOIN orgs o ON o.id = w.org_id`
 
@@ -507,7 +553,7 @@ func scanWorkload(sc interface{ Scan(...any) error }) (workloadRec, error) {
 	var w workloadRec
 	err := sc.Scan(&w.id, &w.name, &w.kind, &w.image, &w.cmd, &w.env, &w.size, &w.mode, &w.state, &w.owner, &w.createdBy,
 		&w.orgID, &w.orgName, &w.port, &w.cpu, &w.mem, &w.units, &w.replicas, &w.created, &w.leaseUntil,
-		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging, &w.health)
+		&w.digest, &w.digestAt, &w.rolloutAt, &w.rolloutError, &w.source, &w.project, &w.rolloutErrorAt, &w.configRev, &w.configChanging, &w.health, &w.held)
 	return w, err
 }
 
@@ -609,6 +655,8 @@ FROM instances i LEFT JOIN machines m ON m.id = i.machine_id WHERE i.workload_id
 		}
 	case rec.state == "expired":
 		v.Status, v.Detail = "expired", "its organization's lease ended"
+	case rec.state == "paused" && rec.held == heldSuspended:
+		v.Status, v.Detail = "paused", suspendedNote
 	case rec.state == "paused": // the stop at zero (billing.go)
 		v.Status, v.Detail = "paused", "its account ran out of credits: add credits and it starts again by itself"
 	case rec.state == "done":
@@ -874,7 +922,7 @@ func (s *Server) appSpec(ctx context.Context, req *appRequest, u account, org st
 	case !appNameRe.MatchString(req.Name):
 		return none, 400, errors.New("the name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
 	case reservedNames[req.Name], req.Name == s.targetName():
-		return none, 409, errors.New("that name is taken: pick another")
+		return none, 409, errors.New("that name is reserved: pick another")
 	case appSizes[req.Size] == 0 && req.Size != "custom":
 		return none, 400, errors.New("size must be small, medium, large or custom")
 	case cpu < customMinCPU || cpu > customMaxCPU || mem < customMinMem || mem > customMaxMem:

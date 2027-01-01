@@ -31,7 +31,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", AgentVersion: "v0.2.1", Sandboxes: true, SandboxInternet: internet, SandboxSecrets: secrets}}
+		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", AgentVersion: "v0.2.1", Sandboxes: true, SandboxInternet: internet, SandboxSecrets: secrets, SandboxEgress: internet}}
 		if _, _, err := recordCheckIn(tx, "m-sb", req, "", nowMS()); err != nil {
 			t.Fatal(err)
 		}
@@ -113,6 +113,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("bob deletes alice's key: %d", c)
 	}
 
+	sandboxGateway(t, base, alice) // a sandbox's internet goes through one (decision 0081)
 	// A sandbox with a key nobody kept, then with one, before any machine adds keys.
 	create := func(key string, body map[string]any, out any) int {
 		t.Helper()
@@ -137,7 +138,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 	}
 
 	var sb, sb2 sandboxView
-	if c := create(k.Key, map[string]any{"secrets": []string{"OPENAI_API_KEY", "OPENAI_API_KEY"}}, &sb); c != 201 ||
+	if c := create(k.Key, map[string]any{"secrets": []string{"OPENAI_API_KEY", "OPENAI_API_KEY"}, "internet": false}, &sb); c != 201 ||
 		!slices.Equal(sb.Secrets, []string{"OPENAI_API_KEY"}) || sb.Internet != nil {
 		t.Fatalf("create with a key: %d %+v", c, sb)
 	}

@@ -535,6 +535,10 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
 	}
+	if key.payer != "" && s.isSuspended(key.payer) {
+		labFail(w, http.StatusForbidden, "suspended", "the account that pays for this key's lab sessions is suspended")
+		return
+	}
 	if key.payer != "" { // on a community machine the key's payer pays: none left, no session (billing.go)
 		var machineOrg string
 		s.db.QueryRow(`SELECT COALESCE(org_id, '') FROM machines WHERE id = ?`, where).Scan(&machineOrg)

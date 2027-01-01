@@ -114,7 +114,9 @@ Request (`SyncRequest`):
 - `offer_cpu_milli`, `offer_mem_mb`: the owner's current offer.
 - `runtime_error`: set after 3 failed checks of Podman (about 9 s): the machine
   becomes unhealthy and its apps move.
-- `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
+- `leaving`: a goodbye (pause, `meshly leave`, the service stopped, shutdown): offline at once, apps move at once.
+  An agent that only restarts doesn't send it: its apps keep running and the new
+  agent takes them over (agents from before 2027-01-01 did send it).
 - `samples[]`: metrics every 5 s: device, the platform's share (`*`), each app container (by instance id) and each running VPS (by VPS id).
   A copy that serves a tunnel adds `traffic` when visitors asked it anything since
   the last reading: `{requests, errors, client_errors, ms_sum, timed, buckets}`,
@@ -601,7 +603,7 @@ machine's owner needed the memory"). Lab machines run at nice 19 with
 
 A session earns like an app copy: from the report that makes it `ready`
 until it stops, ends or fails, it holds a lease with role `lab`, billed
-every minute at 1 credit per 256 MB of its machines' memory. The machine's
+every minute at 9 credits an hour per 256 MB of its machines' memory. The machine's
 owner earns it; the session's payer (its key's, `payer` on `POST
 /v1/lab-keys`) pays, or nobody when the key has none. On an organization's
 own server the lease carries the organization and nobody pays.
@@ -678,7 +680,7 @@ The control plane speaks these calls to the guest through the lab stream above (
 |---|---|
 | `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`, lab sessions as `kind: lab`), and `labs`: `{share, possible, problem?, running, mem_mb, internet?, internet_problem?}` |
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
-| `POST /local/pause` / `resume` | stop and start sharing |
+| `POST /local/pause` / `resume` | stop and start sharing. A pause lasts until a resume, restarts included: the agent keeps it in `owner.json` and then starts without syncing ([decision 0076](../docs/decisions/0076-a-pause-outlives-a-restart.md)). Joining again ends it |
 | `POST /local/labs` | `{share}`: run lab sessions here and no apps, or stop; `share: true` is refused (409, with why) when the machine can't run labs |
 | `POST /local/labs/internet` | `{internet}`: let agent sandboxes here reach the websites they list, through the filter, or not (`meshly labs internet on\|off`); `internet: true` is refused (409, with why) when the machine can't give it |
 | `POST /local/device` | the whole computer's CPU and memory (Windows, Macs), and the free space on its own disk (`disk_free_mb`, Macs) |

@@ -283,7 +283,7 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 	var me struct {
 		Credits credits `json:"credits"`
 	}
-	if alice.do("GET", "/api/v1/me", nil, &me); me.Credits.Balance != 500 {
+	if alice.do("GET", "/api/v1/me", nil, &me); me.Credits.Balance != 1000 {
 		t.Fatalf("welcome credits: %+v", me.Credits)
 	}
 	if dave.do("GET", "/api/v1/me", nil, &me); me.Credits.Balance != 0 {
@@ -397,15 +397,15 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 		Credits credits `json:"credits"`
 	}
 	bob.do("GET", "/api/v1/credits", nil, &cr)
-	if cr.Credits.Earned < 1.99 || cr.Credits.Earned > 2.1 { // a medium app is 2 units
+	if cr.Credits.Earned < 0.29 || cr.Credits.Earned > 0.32 { // a medium app is 2 units
 		t.Fatalf("bob earned %+v", cr.Credits)
 	}
 	// What the open lease earns and costs an hour, for how long a balance lasts.
-	if cr.Credits.EarnPerHour != 120 || cr.Credits.SpendPerHour != 0 {
+	if cr.Credits.EarnPerHour != 18 || cr.Credits.SpendPerHour != 0 {
 		t.Fatalf("bob's rates: %+v", cr.Credits)
 	}
 	alice.do("GET", "/api/v1/credits", nil, &cr)
-	if cr.Credits.Spent < 1.99 || cr.Credits.Balance > 498.01 || cr.Credits.SpendPerHour != 120 || cr.Credits.EarnPerHour != 0 {
+	if cr.Credits.Spent < 0.29 || cr.Credits.Balance > 999.71 || cr.Credits.SpendPerHour != 18 || cr.Credits.EarnPerHour != 0 {
 		t.Fatalf("alice spent %+v", cr.Credits)
 	}
 	// Inside an organization nobody pays; the usage is still recorded.

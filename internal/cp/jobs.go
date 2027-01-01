@@ -190,6 +190,8 @@ func (s *Server) launch(tx *sql.Tx, j jobRow, trigger string, due int64, digest 
 	var wake []string
 	name := newID(j.name)
 	switch {
+	case s.isSuspended(j.createdBy):
+		out.state, out.note = runSkipped, suspendedNote
 	case j.orgID == "" && s.outOfCredits(j.createdBy):
 		out.state, out.note = runSkipped, noCreditsNote // the stop at zero (billing.go)
 	case len(going) > 0 && j.overlap == overlapSkip:
@@ -695,30 +697,36 @@ func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 404, err.Error())
 		return
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
+	if err := s.removeJob(j.id); err != nil {
 		fail(w, 500, err.Error())
 		return
+	}
+	log.Printf("web: %s removed job %s", u.Email, j.name)
+	writeJSON(w, 200, map[string]string{"removed": j.name})
+}
+
+// removeJob cancels a job's runs and removes it.
+func (s *Server) removeJob(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
 	defer tx.Rollback()
 	now := nowMS()
 	var wake []string
-	for _, id := range s.ids(`SELECT id FROM workloads WHERE job_id = ? AND state IN `+runActive, j.id) {
-		ms, err := endRun(tx, id, runCancelled, "the job was removed", now)
+	for _, run := range s.ids(`SELECT id FROM workloads WHERE job_id = ? AND state IN `+runActive, id) {
+		ms, err := endRun(tx, run, runCancelled, "the job was removed", now)
 		if err != nil {
-			fail(w, 500, err.Error())
-			return
+			return err
 		}
 		wake = append(wake, ms...)
 	}
-	tx.Exec(`UPDATE jobs SET state = 'removed', name = name || '~' || ?, next_run_at = 0 WHERE id = ?`, strconv.FormatInt(now, 10), j.id)
+	tx.Exec(`UPDATE jobs SET state = 'removed', name = name || '~' || ?, next_run_at = 0 WHERE id = ?`, strconv.FormatInt(now, 10), id)
 	if err := tx.Commit(); err != nil {
-		fail(w, 500, err.Error())
-		return
+		return err
 	}
 	s.wakeAll(wake)
-	log.Printf("web: %s removed job %s", u.Email, j.name)
-	writeJSON(w, 200, map[string]string{"removed": j.name})
+	return nil
 }
 
 // handleRunJob starts a run now. The overlap rule applies as it does to a

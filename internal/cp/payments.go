@@ -24,10 +24,10 @@ import (
 //     person says when they sent it, which emails the admins; an admin
 //     confirms once the money is in. Nothing to sign up for, and it works in
 //     Pakistan today.
-//   - through a payment provider's checkout (cards, wallets), once one is set
-//     up (paymentProvider): its webhook is checked against the provider's
-//     signature on the raw body, each event counts once, and a payment that
-//     went through is fulfilled the same way.
+//   - through a payment provider's checkout (paymentProvider; cards through
+//     Polar, polar.go), once one is set up: its webhook is checked against the
+//     provider's signature on the raw body, each event counts once, and a
+//     payment that went through is fulfilled the same way.
 //
 // Paid: the pack's credits go to the person's ledger (kind purchase, with the
 // payment's id, so no payment is credited twice) with the next receipt
@@ -38,9 +38,14 @@ import (
 const (
 	// paymentExpiry: a payment nobody paid is cancelled after this long.
 	paymentExpiry = 14 * 24 * time.Hour
+	// checkoutExpiry is the same for a provider's page, which closes after a
+	// day (Polar's).
+	checkoutExpiry = 25 * time.Hour
 	// maxWaitingPayments a person may have at once: enough to pick another
 	// pack, too few to flood the admins' list.
 	maxWaitingPayments = 3
+	// maxCheckouts is how many times an hour a person may open a provider's page.
+	maxCheckouts = 10
 	// maxPackCredits is the largest pack an admin may sell.
 	maxPackCredits = 100_000_000
 )
@@ -77,7 +82,7 @@ func parsePacks(s string) ([]pack, error) {
 			return nil, fmt.Errorf("%q: the price must be above zero and the credits 1 to %d", part, maxPackCredits)
 		}
 		p := pack{Credits: credits, Minor: int64(math.Round(price * 100)), Currency: m[1]}
-		p.ID = strings.ToLower(p.Currency) + "-" + strings.ReplaceAll(strings.TrimSuffix(strings.TrimSuffix(fmt.Sprintf("%.2f", price), "00"), "."), ".", "-")
+		p.ID = packID(p.Currency, p.Minor)
 		p.Label = money(p.Currency, p.Minor)
 		if seen[p.ID] {
 			return nil, fmt.Errorf("two packs cost %s", p.Label)
@@ -88,17 +93,29 @@ func parsePacks(s string) ([]pack, error) {
 	return out, nil
 }
 
-// money is an amount as people read it: "PKR 1,000", "USD 4.99".
-func money(currency string, minor int64) string {
-	whole := creditWords(minor / 100 * 1000)
+// packID names a pack by its price: "pkr-1000", "usd-4-99".
+func packID(currency string, minor int64) string {
+	id := fmt.Sprintf("%s-%d", strings.ToLower(currency), minor/100)
 	if cents := minor % 100; cents != 0 {
-		return fmt.Sprintf("%s %s.%02d", currency, whole, cents)
+		id += fmt.Sprintf("-%02d", cents)
 	}
-	return currency + " " + whole
+	return id
 }
 
-// paymentProvider is a card or wallet checkout. None is built in yet: one is
-// added with its account's keys, and registered in Server.providers by name.
+// money is an amount as people read it: "PKR 1,000", "$4.99".
+func money(currency string, minor int64) string {
+	amount := creditWords(minor / 100 * 1000)
+	if cents := minor % 100; cents != 0 {
+		amount += fmt.Sprintf(".%02d", cents)
+	}
+	if currency == "USD" {
+		return "$" + amount
+	}
+	return currency + " " + amount
+}
+
+// paymentProvider is a card or wallet checkout, registered in Server.providers
+// by name once its account's keys are set: polar (polar.go).
 type paymentProvider interface {
 	// checkout starts paying for p and answers where to send the person, and
 	// the provider's own id for the payment.
@@ -114,6 +131,9 @@ type providerEvent struct {
 	Kind    string // paid, refunded (a refund or a chargeback), or "" for anything else
 	Payment string // our payment's id, sent with the checkout
 	Ref     string // the provider's id for the payment
+	// Minor and Currency are what was paid in all, tax included.
+	Minor    int64
+	Currency string
 }
 
 type paymentRow struct {
@@ -123,7 +143,7 @@ type paymentRow struct {
 }
 
 const paymentCols = `p.id, p.user_id, p.method, p.state, p.currency, p.reference, p.their_ref, p.provider_ref, p.note,
-  p.credits, p.amount_minor, COALESCE(p.receipt_no, 0), p.created_at, p.claimed_at, p.paid_at, p.ended_at, u.email, u.name`
+  p.credits, p.amount_minor, COALESCE(p.receipt_no, 0), p.created_at, p.claimed_at, p.paid_at, p.ended_at, COALESCE(u.email, ''), COALESCE(u.name, 'Deleted account')`
 
 func scanPayment(row interface{ Scan(...any) error }) (paymentRow, error) {
 	var p paymentRow
@@ -172,7 +192,7 @@ func (p paymentRow) view(withWho bool) paymentView {
 }
 
 func (s *Server) payment(id string) (paymentRow, error) {
-	return scanPayment(s.db.QueryRow(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id WHERE p.id = ?`, id))
+	return scanPayment(s.db.QueryRow(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ?`, id))
 }
 
 // bankLines is the platform's account as people should see it, one line each:
@@ -209,7 +229,7 @@ func (s *Server) payMethods() []string {
 // handlePayments: what can be bought, how, and the person's payments.
 // GET /api/v1/payments
 func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, u account) {
-	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id
+	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id
 WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT 100`, u.ID)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -259,13 +279,23 @@ func (s *Server) handleBuy(w http.ResponseWriter, r *http.Request, u account) {
 		fail(w, 400, "that way to pay isn't set up here")
 		return
 	}
-	var waiting int
-	s.db.QueryRow(`SELECT COUNT(*) FROM payments WHERE user_id = ? AND state = 'waiting'`, u.ID).Scan(&waiting)
-	if waiting >= maxWaitingPayments {
+	now := nowMS()
+	var waiting, opened int
+	s.db.QueryRow(`SELECT COUNT(*) FILTER (WHERE method = 'bank' AND state = 'waiting'), COUNT(*) FILTER (WHERE method != 'bank' AND created_at > ?)
+FROM payments WHERE user_id = ?`, now-time.Hour.Milliseconds(), u.ID).Scan(&waiting, &opened)
+	switch {
+	case provider == nil && waiting >= maxWaitingPayments:
 		fail(w, 409, fmt.Sprintf("you have %d payments waiting: finish or cancel one first", waiting))
 		return
+	case provider != nil && opened >= maxCheckouts:
+		fail(w, 429, "you opened the payment page many times this hour: try again later")
+		return
+	case provider != nil:
+		// They left the page opened before this one. If they pay there after
+		// all, it still counts.
+		s.db.Exec(`UPDATE payments SET state = 'cancelled', ended_at = ?, note = 'another payment was started' WHERE user_id = ? AND method = ? AND state = 'waiting'`,
+			now, u.ID, req.Method)
 	}
-	now := nowMS()
 	id := newID("pay")
 	var ref string
 	for try := 0; ; try++ {
@@ -390,7 +420,7 @@ func (s *Server) handleAdminPayments(w http.ResponseWriter, r *http.Request, _ a
 	if st := r.URL.Query().Get("state"); st != "" && st != "all" {
 		q, args = ` WHERE p.state = ?`, append(args, st)
 	}
-	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id`+q+`
+	rows, err := s.db.Query(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id`+q+`
 ORDER BY p.state = 'waiting' DESC, p.claimed_at > 0 DESC, p.created_at DESC LIMIT 500`, args...)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -439,6 +469,12 @@ func (s *Server) handlePaymentAction(w http.ResponseWriter, r *http.Request, u a
 			fail(w, 400, "say why: the person sees it")
 			return
 		}
+		// Only the provider can send the money back; its webhook then takes the
+		// credits. Taking them here would leave the buyer with neither.
+		if p, err := s.payment(id); err == nil && p.method != "bank" {
+			fail(w, 400, "refund it on "+methodWords(p.method)+"'s site: the credits go back by themselves once it has")
+			return
+		}
 		_, err = s.refundPayment(id, u.ID, note)
 	default:
 		fail(w, 404, "no such action")
@@ -474,7 +510,7 @@ func (s *Server) markPaid(id, by, note, ref string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
+	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
 	if err != nil {
 		return false, err
 	}
@@ -512,7 +548,7 @@ func (s *Server) refundPayment(id, by, note string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
+	p, err := scanPayment(tx.QueryRow(`SELECT `+paymentCols+` FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ? FOR UPDATE OF p`, id))
 	if err != nil {
 		return false, err
 	}
@@ -547,17 +583,27 @@ func (s *Server) refundPayment(id, by, note string) (bool, error) {
 	return true, nil
 }
 
+// methodWords is a way to pay as a sentence has it.
+func methodWords(method string) string {
+	if method == "" {
+		return ""
+	}
+	return strings.ToUpper(method[:1]) + method[1:]
+}
+
 func (s *Server) receiptMail(p paymentRow) mail {
-	how := "bank transfer, reference " + p.reference
+	seller, price, how := s.seller(), money(p.currency, p.minor), "bank transfer, reference "+p.reference
 	if p.method != "bank" {
-		how = p.method
+		// The provider is the seller: it adds the tax and sends its own receipt.
+		name := methodWords(p.method)
+		seller, price, how = name+", for "+seller, price+" before tax", "card. "+name+" emails you its own receipt, with the tax if there was any"
 	}
 	lines := []string{greeting(p.name), "Thanks for your payment: your credits are in your account now. This is your receipt.",
 		"Receipt: " + receiptNo(p.receipt),
 		"Date: " + time.UnixMilli(p.paid).UTC().Format("2 January 2006"),
-		"Sold by: " + s.seller(),
+		"Sold by: " + seller,
 		fmt.Sprintf("Bought by: %s (%s)", p.name, p.email),
-		fmt.Sprintf("%s credits: %s", creditWords(p.credits*1000), money(p.currency, p.minor)),
+		fmt.Sprintf("%s credits: %s", creditWords(p.credits*1000), price),
 		"Paid by: " + how}
 	parts := mailParts{Heading: "Your receipt", Lines: lines, Button: "Open Credits", Link: s.dashboardURL() + "/credits", Site: s.site(),
 		Small: []string{"Credits pay for apps, VPSs and sandboxes on Meshly by the minute."}}
@@ -582,9 +628,10 @@ func (s *Server) mailAdmins(parts func(name string) mailParts, kind, subject str
 	}
 }
 
-// expirePayments cancels payments nobody made within paymentExpiry.
+// expirePayments ends payments nobody made in time.
 func (s *Server) expirePayments(now int64) {
-	s.db.Exec(`UPDATE payments SET state = 'expired', ended_at = ? WHERE state = 'waiting' AND created_at < ?`, now, now-paymentExpiry.Milliseconds())
+	s.db.Exec(`UPDATE payments SET state = 'expired', ended_at = ? WHERE state = 'waiting' AND created_at < CASE WHEN method = 'bank' THEN ?::bigint ELSE ?::bigint END`,
+		now, now-paymentExpiry.Milliseconds(), now-checkoutExpiry.Milliseconds())
 }
 
 // handlePaymentWebhook: a payment provider says what happened. The body is
@@ -617,9 +664,25 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	switch ev.Kind {
 	case "paid":
+		var p paymentRow
+		if p, err = s.payment(ev.Payment); err != nil {
+			break
+		}
+		if ev.Minor < p.minor || ev.Currency != p.currency {
+			// Not the price asked: no credits, and someone has to look.
+			s.oddPayment(p, name, ev)
+			break
+		}
 		_, err = s.markPaid(ev.Payment, "", "", ev.Ref)
 	case "refunded":
-		_, err = s.refundPayment(ev.Payment, "", "refunded through "+name)
+		if _, err = s.refundPayment(ev.Payment, "", "refunded through "+methodWords(name)); errors.Is(err, errPaymentState) {
+			// Told before the payment itself was: taking this one as done would
+			// let that one give credits for money that went back.
+			if p, perr := s.payment(ev.Payment); perr == nil && p.state != "refunded" {
+				fail(w, 503, "that payment isn't known as paid yet: send this again")
+				return
+			}
+		}
 	}
 	switch {
 	case errors.Is(err, errPaymentState), errors.Is(err, sql.ErrNoRows):
@@ -630,4 +693,17 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	s.db.Exec(`INSERT INTO payment_events(provider, event_id, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, name, ev.ID, nowMS())
 	w.WriteHeader(200)
+}
+
+// oddPayment tells the admins of a provider's payment that isn't the price
+// asked. Its credits wait for them: Confirm on the Payments page gives them.
+func (s *Server) oddPayment(p paymentRow, provider string, ev providerEvent) {
+	got, want := money(ev.Currency, ev.Minor), money(p.currency, p.minor)
+	log.Printf("payments: %s says %s was paid for %s, which costs %s: no credits given", provider, got, p.id, want)
+	s.mailAdmins(func(name string) mailParts {
+		return mailParts{Heading: "A payment to check", Lines: []string{greeting(name),
+			fmt.Sprintf("%s says %s (%s) paid %s for %s credits, which cost %s. No credits were given.", methodWords(provider), p.name, p.email, got, creditWords(p.credits*1000), want),
+			"Its order there is " + ev.Ref + ". Refund it there, or confirm it on the Payments page to give the credits."},
+			Button: "Open Payments", Link: s.dashboardURL() + "/admin/payments"}
+	}, "payment-odd", "A Meshly payment to check: "+p.reference)
 }

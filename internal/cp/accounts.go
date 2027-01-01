@@ -70,6 +70,13 @@ type account struct {
 	OrgName string `json:"org_name,omitempty"`
 	OrgRole string `json:"org_role,omitempty"` // admin, maintainer or member, in an organization
 	IsAdmin bool   `json:"is_admin"`
+	// CreditsHeld: the welcome credits wait for the email to be confirmed
+	// (emailconfirm.go).
+	CreditsHeld bool `json:"credits_held,omitempty"`
+	// Suspended is since when a platform admin has the account suspended, and
+	// why (suspend.go).
+	Suspended    int64  `json:"suspended_at,omitempty"`
+	SuspendedWhy string `json:"suspended_why,omitempty"`
 }
 
 // runsOrg: an organization's admin.
@@ -87,11 +94,13 @@ func (u account) manages(orgID string) bool {
 	return u.IsAdmin || (orgID != "" && orgID == u.OrgID && u.OrgRole == orgAdmin)
 }
 
-const accountCols = `u.id, u.email, u.name, u.role, COALESCE(u.org_id, ''), COALESCE(o.name, ''), u.org_role, u.is_admin`
+const accountCols = `u.id, u.email, u.name, u.role, COALESCE(u.org_id, ''), COALESCE(o.name, ''), u.org_role, u.is_admin,
+  u.welcome_held, u.suspended_at, u.suspended_why`
 
 func scanAccount(sc interface{ Scan(...any) error }, extra ...any) (account, error) {
 	var u account
-	err := sc.Scan(append([]any{&u.ID, &u.Email, &u.Name, &u.Role, &u.OrgID, &u.OrgName, &u.OrgRole, &u.IsAdmin}, extra...)...)
+	err := sc.Scan(append([]any{&u.ID, &u.Email, &u.Name, &u.Role, &u.OrgID, &u.OrgName, &u.OrgRole, &u.IsAdmin,
+		&u.CreditsHeld, &u.Suspended, &u.SuspendedWhy}, extra...)...)
 	return u, err
 }
 
@@ -154,6 +163,8 @@ type credentials struct {
 		Name   string `json:"name"`   // create: the organization's name
 		Invite string `json:"invite"` // invite: the code from an invite link
 	} `json:"org"`
+	// Turnstile: sign-up only, the bot check's token when the platform has one (site.go).
+	Turnstile string `json:"turnstile"`
 }
 
 // sessionReply is what sign-up and log-in answer: the person, and for the
@@ -201,6 +212,22 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "role must be provider or consumer")
 		return
 	}
+	// A place in this hour's sign-ups from this address (throttle.go), given
+	// back if no account comes of it.
+	release, wait := s.takeSignup(r)
+	if wait > 0 {
+		tooMany(w, wait, "too many accounts were made from your network in the last hour")
+		return
+	}
+	made := false
+	defer func() {
+		if !made {
+			release()
+		}
+	}()
+	if !s.passedBotCheck(w, r, c.Turnstile, "a sign-up", "/signup") {
+		return
+	}
 	// In an organization everyone deploys (its servers join with their
 	// people's keys), so the role is consumer; credits are for the community
 	// cloud only. The invite link says whether they bring servers.
@@ -235,8 +262,8 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	}
 	// The first person to sign up runs this platform: they become its admin.
 	id, now := newID("u"), nowMS()
-	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, role, org_id, org_role, created_at, email_verified, is_admin)
-VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Name, hash, c.Role, nullStr(orgID), orgRole, now, viaProvider); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO users(id, email, name, pass_hash, role, org_id, org_role, created_at, email_verified, welcome_held, is_admin)
+VALUES(?,?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Name, hash, c.Role, nullStr(orgID), orgRole, now, viaProvider, orgID == ""); err != nil {
 		if isUnique(err) {
 			fail(w, 409, "an account with this email already exists: log in instead")
 			return
@@ -244,6 +271,7 @@ VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Nam
 		fail(w, 500, err.Error())
 		return
 	}
+	made = true
 	method, joined := methodPassword, ""
 	if viaProvider {
 		s.addSignin(id, pending.identity())
@@ -257,8 +285,13 @@ VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Nam
 		joined = "made an organization"
 	}
 	s.logSecurity(r, secEvent{UserID: id, Kind: evSignup, Method: method, Detail: joined})
-	if orgID == "" {
-		s.db.Exec(`INSERT INTO credit_ledger(user_id, delta_mc, reason, kind, at) VALUES(?,?,'welcome credits','welcome',?)`, id, welcomeMC, now)
+	// The welcome credits: at once when Google or GitHub vouched for the
+	// email, or when this server can't send one to confirm it; otherwise once
+	// the emailed link is used (emailconfirm.go).
+	if viaProvider || s.mailer == nil {
+		if _, err := s.grantWelcome(s.db, id); err != nil {
+			log.Printf("accounts: welcome credits for %s: %v", id, err)
+		}
 	}
 	u, err := s.accountByID(id)
 	if err != nil {
@@ -266,6 +299,9 @@ VALUES(?,?,?,?,?,?,?,?,?, NOT EXISTS (SELECT 1 FROM users))`, id, c.Email, c.Nam
 		return
 	}
 	log.Printf("accounts: %s signed up as %s%s in %q (platform admin: %v)", u.Email, u.Role, u.OrgRole, u.OrgName, u.IsAdmin)
+	if u.CreditsHeld {
+		s.sendEmailLink(r, u, emailConfirm, u.Email)
+	}
 	s.replySession(w, r, u)
 }
 
@@ -307,6 +343,11 @@ WHERE u.email = ?`, normEmail(c.Email)), &hash)
 		return
 	}
 	s.forgive(keys[0].key) // this address's own failures; the others' stay
+	if u.Suspended > 0 {
+		s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: methodPassword, Detail: "suspended"})
+		fail(w, 403, s.suspendedMsg(u))
+		return
+	}
 	// The password step of a Google or GitHub sign-in (signin.go): with the
 	// account's password given, the provider that vouched for its email joins it.
 	if p, ok := s.pendingOf(r); ok && p.Email == u.Email {
@@ -335,19 +376,11 @@ func (s *Server) signinNames(userID string) string {
 	return strings.Join(names, " or ")
 }
 
-// newSession records a session and returns its token, which only the person holds.
-func (s *Server) newSession(userID, client string) string {
-	token := newSecret()
-	s.db.Exec(`INSERT INTO sessions(token_hash, user_id, client, expires_at) VALUES(?,?,?,?)`,
-		hashToken(token), userID, client, time.Now().Add(sessionTTL).UnixMilli())
-	return token
-}
-
 // replySession starts a session: a cookie for the web app, the token itself
 // for the desktop app.
 func (s *Server) replySession(w http.ResponseWriter, r *http.Request, u account) {
 	client := clientOf(r)
-	token := s.newSession(u.ID, client)
+	token := s.newSession(r, u.ID, client)
 	reply := sessionReply{User: u}
 	if client != "web" {
 		reply.Token = token
@@ -540,8 +573,13 @@ func (s *Server) currentUser(r *http.Request) (account, bool) {
 	if t == "" {
 		return account{}, false
 	}
-	u, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+` FROM sessions s JOIN users u ON u.id = s.user_id
-LEFT JOIN orgs o ON o.id = u.org_id WHERE s.token_hash = ? AND s.expires_at > ?`, hashToken(t), nowMS()))
+	var seen int64
+	now := nowMS()
+	u, err := scanAccount(s.db.QueryRow(`SELECT `+accountCols+`, s.seen_at FROM sessions s JOIN users u ON u.id = s.user_id
+LEFT JOIN orgs o ON o.id = u.org_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.suspended_at = 0`, hashToken(t), now), &seen)
+	if err == nil && now-seen > sessionSeenEvery.Milliseconds() {
+		s.db.Exec(`UPDATE sessions SET seen_at = ?, ip = ?, user_agent = ? WHERE token_hash = ?`, now, s.trustedIP(r), clip(r.UserAgent(), maxUserAgent), hashToken(t))
+	}
 	return u, err == nil
 }
 

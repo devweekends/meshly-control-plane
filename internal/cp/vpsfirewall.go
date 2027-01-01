@@ -29,7 +29,7 @@ type firewallInfo struct {
 	On      bool                 `json:"on"`
 	Rules   []proto.FirewallRule `json:"rules"`
 	Max     int                  `json:"max"`
-	Applies bool                 `json:"applies"` // it has a public address for the rules to guard
+	Applies bool                 `json:"applies"` // it has a public address, or ports open on the shared one, for the rules to guard
 }
 
 // firewallRules reads a VPS's stored rules ("" or bad JSON: none).
@@ -45,7 +45,7 @@ func firewallRules(stored string) []proto.FirewallRule {
 func (s *Server) firewallOf(v vpsRow) *firewallInfo {
 	var stored string
 	s.db.QueryRow(`SELECT firewall FROM vps WHERE id = ?`, v.id).Scan(&stored)
-	return &firewallInfo{On: v.firewallOn, Rules: firewallRules(stored), Max: proto.FirewallMax, Applies: v.publicIP != ""}
+	return &firewallInfo{On: v.firewallOn, Rules: firewallRules(stored), Max: proto.FirewallMax, Applies: v.publicIP != "" || s.hasForwards(v.id)}
 }
 
 // gatewayFirewall is what a gateway gets of a VPS's firewall: nil when it
