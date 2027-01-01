@@ -210,9 +210,7 @@ DNS is at Cloudflare, proxied, and a domain admin controls it. The origin certif
 
 ## Automatic deploys
 
-**Paused since 2026-12-28, until the main server is moved to this repository.** It still follows the earlier one, `Taimoo-r/meshly-atrium-mvp`. Don't run `sudo meshly-deploy resume` before the steps in [Set it up](#set-it-up): they move it here ([0070](decisions/0070-the-live-site-deploys-from-devweekends.md)). Until then, update the site [by hand](#update-the-control-plane-and-downloads).
-
-Once it is moved and resumed, every push to `main` that passes CI goes live within a few minutes, and nobody builds or uploads anything. `dev` is the staging branch: a staging server, once there is one, is set up the same way with `sudo bash cd-setup.sh dev`.
+**On since 2027-01-01.** Every push to `main` that passes CI goes live within a few minutes, and nobody builds or uploads anything. `dev` is the staging branch: a staging server, once there is one, is set up the same way with `sudo bash cd-setup.sh dev`.
 
 How it works:
 
@@ -223,7 +221,18 @@ How it works:
 
 GitHub holds nothing that reaches the server: the server fetches, with a read-only token. So the security group needs no change, and nobody with write access to the repository can take the server through a workflow. Whoever can push to `main` decides what goes live, so protect it (a pull request, a review and CI) before turning deploys on.
 
-**A new agent** goes live by a pull request here. After its release in meshly-agent, put its name and the output of `curl -fsSL https://github.com/devweekends/meshly-agent/releases/download/vX.Y.Z/SHA256SUMS.txt | sha256sum` in `scripts/ops/agent-release`. **A dashboard change** goes live when its build is committed in `internal/cp/ui`.
+### The dashboard and the agent
+
+Both reach the live site through a commit on `main` here, made by the workflow [`follow.yml`](../.github/workflows/follow.yml) ([0074](decisions/0074-the-dashboard-and-the-agent-go-live-by-themselves.md)). It looks every few minutes; GitHub may start it some minutes late. Then CI runs here and the server deploys as above, so allow about half an hour. To look at once: Actions > Follow meshly-frontend and meshly-agent > Run workflow.
+
+| Repository | What goes live |
+|---|---|
+| meshly-frontend | Every commit on `main`, once its CI passed. Don't commit a build to `internal/cp/ui` by hand any more: the next one replaces it |
+| meshly-agent | A published release: tag `main` there with `vX.Y.Z` and CI builds and publishes it. A merge alone reaches nobody, because laptops install a new release by themselves |
+
+**To undo a dashboard change,** revert it in meshly-frontend. **To undo an agent release,** publish a newer one with the fix. To hand out the older one meanwhile, first mark the bad release as a pre-release on GitHub, or the workflow brings it back; then put the older name and the output of `curl -fsSL https://github.com/devweekends/meshly-agent/releases/download/vX.Y.Z/SHA256SUMS.txt | sha256sum` in `scripts/ops/agent-release` by pull request. Machines that already updated stay on the newer one.
+
+**To stop it,** disable the workflow on its page under Actions.
 
 ### Set it up
 
@@ -281,7 +290,7 @@ sudo systemctl start meshly-cp
 
 ## Update the control plane and downloads
 
-Since 2026-12-28 this is how the site is updated ([automatic deploys](#automatic-deploys) are paused). Check `sudo meshly-deploy status` says `paused` first: otherwise its next deploy replaces yours.
+Only when [automatic deploys](#automatic-deploys) can't do it. Run `sudo meshly-deploy pause` first: otherwise its next deploy replaces yours.
 
 - **The control plane** comes from meshly-control-plane's `main`, after its CI passed. It serves the dashboard from `internal/cp/ui`, which must be meshly-frontend's build: when the frontend changed, build it (`npx vite build --outDir ../meshly-control-plane/internal/cp/ui --emptyOutDir`) and commit the result to meshly-control-plane first.
 - **The downloads** come from a meshly-agent release: its GitHub release has every file below and a `SHA256SUMS.txt`, or build them from the tag with `package-provider.sh` as below. Add a file `VERSION` holding the release's name (such as `v0.1.1`), so the control plane can tell machines on an older release to update ([0057](decisions/0057-machines-show-their-agent-version.md)).

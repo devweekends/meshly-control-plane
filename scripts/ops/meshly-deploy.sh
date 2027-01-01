@@ -278,14 +278,22 @@ check() {
     return 0
   fi
 
-  if ! api "actions/workflows/$DEPLOY_WORKFLOW/runs?branch=$DEPLOY_BRANCH&event=push&per_page=1" >"$T/runs.json" 2>"$T/err"; then
-    note "can't ask GitHub for CI runs: $(tail -1 "$T/err")"
-    return 0
-  fi
-  local r
-  mapfile -t r < <(jget "$T/runs.json" workflow_runs.0.id workflow_runs.0.head_sha workflow_runs.0.status workflow_runs.0.conclusion)
-  local run_id=${r[0]:-} run_sha=${r[1]:-} run_status=${r[2]:-} run_conclusion=${r[3]:-}
-  if [ "$run_sha" != "$tip" ]; then
+  # CI runs on a push, or started by someone who can write to the repository:
+  # follow.yml does that for its own commits (decision 0074). Never a pull
+  # request's run: a fork can name its branch $DEPLOY_BRANCH too.
+  local r event run_id=0 run_status="" run_conclusion=""
+  for event in push workflow_dispatch; do
+    if ! api "actions/workflows/$DEPLOY_WORKFLOW/runs?branch=$DEPLOY_BRANCH&event=$event&head_sha=$tip&per_page=1" >"$T/runs.json" 2>"$T/err"; then
+      note "can't ask GitHub for CI runs: $(tail -1 "$T/err")"
+      return 0
+    fi
+    mapfile -t r < <(jget "$T/runs.json" workflow_runs.0.id workflow_runs.0.head_sha workflow_runs.0.status workflow_runs.0.conclusion workflow_runs.0.event)
+    [[ ${r[0]:-} =~ ^[0-9]+$ && ${r[1]:-} = "$tip" && ${r[4]:-} = "$event" ]] || continue
+    if [ "${r[0]}" -gt "$run_id" ]; then
+      run_id=${r[0]} run_status=${r[2]:-} run_conclusion=${r[3]:-}
+    fi
+  done
+  if [ "$run_id" = 0 ]; then
     note "waiting: CI hasn't started on ${tip:0:7}, the tip of $DEPLOY_BRANCH"
     return 0
   fi
