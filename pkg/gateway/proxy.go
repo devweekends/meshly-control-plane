@@ -14,9 +14,12 @@ package gateway
 // a port other than 80 and 443, an address instead of a name, a name with
 // only private, shared, loopback, link-local or reserved addresses, or one
 // of the gateway's own (403), more than proxyPerSandbox connections of one
-// sandbox at once (429). Each connection it makes is logged (prefix
-// "meshly-out: sandbox", at most 200 a second), with the sandbox and its
-// owner, for abuse reports.
+// sandbox at once (429), and, once one person's sandboxes carried
+// DayLimit bytes through it today (UTC, both ways), their connections until
+// tomorrow (429; decision 0081: every sandbox has the internet by default,
+// through the gateway, so no one person may run up its bill or its name).
+// Each connection it makes is logged (prefix "meshly-out: sandbox", at most
+// 200 a second), with the sandbox and its owner, for abuse reports.
 //
 // Its certificate is its own, made on its first start (proxy.key, 0600, and
 // proxy.crt in its state folder): machines check its key's hash (Pin), which
@@ -65,6 +68,9 @@ const (
 	proxyDial = 10 * time.Second
 	// proxyIdle: a connection quiet both ways this long ends.
 	proxyIdle = 10 * time.Minute
+	// ProxyDayGB: what one person's sandboxes may carry through a gateway
+	// each day, in GB, unless its -owner-gb-day says.
+	ProxyDayGB = 50
 )
 
 // Proxy takes sandboxes' connections at a gateway.
@@ -83,6 +89,13 @@ type Proxy struct {
 	open  map[string]int                  // connections open, by sandbox
 	total int
 	logs  logLimit
+
+	// DayLimit: bytes one person's sandboxes may carry through it each UTC
+	// day; 0: no limit. used counts them for day.
+	DayLimit int64
+	used     map[string]int64
+	day      string
+	now      func() time.Time
 }
 
 // LoadProxy loads the proxy's certificate from dir, making it on the first
@@ -103,7 +116,7 @@ func LoadProxy(dir string) (*Proxy, error) {
 		},
 		dial:  func(ctx context.Context, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp", addr) },
 		known: map[string]proto.GatewaySandbox{}, held: map[netip.Addr]bool{}, open: map[string]int{},
-		logs: logLimit{rate: 200, burst: 400}}
+		logs: logLimit{rate: 200, burst: 400}, DayLimit: ProxyDayGB << 30, used: map[string]int64{}, now: time.Now}
 	p.allowed = p.publicAndNotOurs
 	return p, nil
 }
@@ -191,6 +204,10 @@ func (p *Proxy) handle(c net.Conn) {
 		refuse(c, *refused)
 		return
 	}
+	if !p.spend(sb.Owner, 0) {
+		refuse(c, proxyRefusal{http.StatusTooManyRequests, "data", fmt.Sprintf("this account's sandboxes carried %d GB through Meshly's gateway today, the most a day: more tomorrow (UTC)", p.DayLimit>>30)})
+		return
+	}
 	if !p.take(sb.ID) {
 		refuse(c, proxyRefusal{http.StatusTooManyRequests, "busy", "too many connections at once"})
 		return
@@ -217,7 +234,22 @@ func (p *Proxy) handle(c net.Conn) {
 			return
 		}
 	}
-	splice(c, up)
+	splice(c, up, func(n int) bool { return p.spend(sb.Owner, n) })
+}
+
+// spend counts n bytes for owner's sandboxes today, and reports whether they
+// are still within the day's limit.
+func (p *Proxy) spend(owner string, n int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.DayLimit <= 0 {
+		return true
+	}
+	if day := p.now().UTC().Format(time.DateOnly); day != p.day {
+		p.day, p.used = day, map[string]int64{}
+	}
+	p.used[owner] += int64(n)
+	return p.used[owner] <= p.DayLimit
 }
 
 // check reads what the machine asked for: whose sandbox, which name and port.
@@ -359,8 +391,9 @@ func validName(h string) bool {
 }
 
 // splice copies both ways until both are done; quiet both ways for
-// proxyIdle, it ends.
-func splice(a, b net.Conn) {
+// proxyIdle, it ends. count is told each chunk's size, and ends both ways
+// when it says no.
+func splice(a, b net.Conn, count func(n int) bool) {
 	extend := func() {
 		t := time.Now().Add(proxyIdle)
 		a.SetDeadline(t)
@@ -376,6 +409,11 @@ func splice(a, b net.Conn) {
 			if n > 0 {
 				extend()
 				if _, werr := dst.Write(buf[:n]); werr != nil {
+					break
+				}
+				if !count(n) {
+					a.Close()
+					b.Close()
 					break
 				}
 			}
