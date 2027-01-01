@@ -576,6 +576,7 @@ The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to 
 | `builder-setup.sh` (with `origin.pem`, `agent-linux-amd64`, `join-builder.sh`) | Prepares the builder: private route to the registry, certificate trust, agent |
 | `join-builder.sh` | Joins the builder with a key from Admin > Builders. Reads the key without showing it |
 | `cd-setup.sh` (with `meshly-deploy.sh`) | [Automatic deploys](#automatic-deploys): `meshly-deploy`, its timer, and the GitHub token |
+| `backup-setup.sh` (with `meshly-backup.sh`) | [Backups](#backups): `meshly-backup`, its timer, and the bucket's login |
 
 The builder also needs Docker, Railpack and a `buildkit` container; `meshly join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
 
@@ -771,7 +772,72 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 | Certificates in `/etc/nginx/meshlycloud/` and `/etc/letsencrypt` | HTTPS down until replaced |
 | VictoriaMetrics and VictoriaLogs data | History only |
 
-**There are no automatic backups on this server** (checked 2026-11-08). This is in [Phase 0](roadmap.md#phase-0-safe-for-strangers). Until then, take an EBS snapshot before any risky change. Automatic deploys dump the database before each deploy, but those dumps sit on the same disk, so they don't protect against losing the server.
+**Automatic backups are off until someone runs the setup below** (none ran on 2026-11-08). Until then, take an EBS snapshot before any risky change. Automatic deploys dump the database before each deploy, but those dumps sit on the same disk, so they don't protect against losing the server.
+
+## Backups
+
+Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encrypted file to an S3-style bucket: the database, `/etc/meshly`, and nginx's and Let's Encrypt's files ([0073](decisions/0073-off-server-backups.md)). App images aren't in it: build the apps again.
+
+### Turn them on
+
+1. **A key, on your own computer,** never on the server. It asks for a passphrase. Two people should each keep `backup-key.pem` and the passphrase:
+
+   ```bash
+   bash scripts/ops/restore.sh keygen ~/meshly-backup-key
+   ```
+
+2. **A bucket,** private and used for nothing else, outside the main server's AWS account. **Cloudflare R2** is free up to 10 GB for the whole Cloudflare account, and bills what is over rather than stopping. Set, on the bucket:
+   - **a lock rule** of 7 days on the prefix `live/`: until then nobody holding the server's login can delete or overwrite a backup. R2 has no login that can only upload, so without this rule someone who takes the server can delete them all;
+   - **a lifecycle rule** that deletes objects under `live/` after 15 days;
+   - a token with **Object Read & Write** on this bucket only.
+
+   On AWS S3 instead: an IAM user allowed only `s3:PutObject` on `arn:aws:s3:::BUCKET/live/*`, versioning, the same lifecycle rule for files and old versions, and `BACKUP_MAX_MB=0`, as that login can't delete.
+3. **On the main server,** with `meshly-backup.sh`, `backup-setup.sh` and `backup-cert.pem` in one folder:
+
+   ```bash
+   sudo bash backup-setup.sh
+   ```
+
+   It asks for the bucket and the login, makes a first backup, and turns the timer on only if that worked. The monitor's address is optional: a service that alerts when it isn't asked for 7 hours, such as healthchecks.io.
+4. **Test that first backup** (below). Until one has restored, there are no backups.
+
+**It stays inside R2's free plan** (10 GB stored, 1 million writes and 10 million reads a month; deletes and downloads are free). R2 bills what is over instead of refusing it, so the script keeps to it:
+
+| Limit | How |
+|---|---|
+| Storage | At most 9 GB (`BACKUP_MAX_MB=9000` in `/etc/meshly/backup.env`). When a new backup wouldn't fit, the oldest are deleted first. The last 7 days are locked and never deleted |
+| Writes | At most 250 uploads in 31 days, failed ones included: under 1 million writes even at the biggest size. Usual: 124 |
+| Reads | None: it never lists or reads the bucket |
+
+At 6 hours apart, the locked 7 days leave room for about 320 MB a backup. Bigger ones are uploaded less often, and the log says so. Once they are more than 13 hours apart, `status` fails: then raise the limit and pay for the rest, or accept fewer. The limits count only this script: anything else in the same Cloudflare account shares the free plan.
+
+`sudo meshly-backup status` says when the last one worked, and fails if that is over 13 hours ago. `journalctl -u meshly-backup` has each run.
+
+### Test one, every month
+
+On your own computer, with OpenSSL 3 or later and PostgreSQL 16 or later installed. Download a file from the bucket with a login that can read it, then:
+
+```bash
+bash scripts/ops/restore.sh test meshly-….tar.cms ~/meshly-backup-key/backup-key.pem
+```
+
+It restores into a PostgreSQL of its own, prints how many users, organizations, machines and apps came back, and deletes it all. Compare the numbers with the admin pages.
+
+### After losing the server
+
+Not yet rehearsed on a new server.
+
+1. Set up a new one ([Set up from scratch](#set-up-from-scratch)), and leave `meshly-cp` stopped.
+2. On your own computer: `bash scripts/ops/restore.sh open FILE KEY opened`. That folder holds the live secrets: copy it to the new server over SSH, and delete it in both places afterwards.
+3. On the new server, from that folder, put the files back, then the database into an empty `cc` owned by the role `cc`:
+
+   ```bash
+   sudo tar -C / -xpf files.tar
+   sudo cat db.dump | sudo -u postgres pg_restore --exit-on-error -d cc
+   sudo systemctl restart nginx && sudo systemctl start meshly-cp
+   ```
+
+4. Point the DNS records at the new server.
 
 ## Local development
 
