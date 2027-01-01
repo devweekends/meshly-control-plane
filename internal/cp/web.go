@@ -215,6 +215,12 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api("POST /api/v1/sandboxes/{id}/pause", s.signedIn(s.handlePauseMySandbox))        // decision 0061
 	api("POST /api/v1/sandboxes/{id}/resume", s.signedIn(s.handleResumeMySandbox))      // decision 0061
 	api("POST /api/v1/sandboxes/{id}/terminals", s.signedIn(s.handleMySandboxTerminal)) // decision 0053
+	// The sandbox's own page: more time, its internet list, and its files to
+	// look at and download.
+	api("POST /api/v1/sandboxes/{id}/timeout", s.signedIn(s.handleMySandboxTimeout))
+	api("POST /api/v1/sandboxes/{id}/internet", s.signedIn(s.handleMySandboxInternet))
+	api("GET /api/v1/sandboxes/{id}/files/list", s.signedIn(s.handleMySandboxListFiles))
+	api("GET /api/v1/sandboxes/{id}/files", s.signedIn(s.handleMySandboxGetFile))
 	// Preview links (decision 0062, sandboxpreview.go).
 	api("POST /api/v1/sandboxes/{id}/previews", s.signedIn(s.handleShareMySandboxPort))
 	api("DELETE /api/v1/sandboxes/{id}/previews/{port}", s.signedIn(s.handleCloseMySandboxPort))

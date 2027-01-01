@@ -52,6 +52,9 @@ type labCounts struct {
 	Connected    int   `json:"machines_connected"` // online, with the agent's tunnel up
 	Sharers      int   `json:"sharers"`            // people whose machines share
 	MemFreeMB    int   `json:"mem_free_mb"`        // room for new sessions, online machines
+	// Downloading: online machines that share but take no session yet: they
+	// are still downloading the labs (labprefetch.go).
+	Downloading int `json:"machines_downloading"`
 }
 
 type labMachineInfo struct {
@@ -72,6 +75,9 @@ type labMachineInfo struct {
 	UsedMB      int    `json:"used_mb"`
 	Sessions    int    `json:"sessions"`
 	Sandboxes   bool   `json:"sandboxes"`
+	// Downloads: how far it is with the labs' downloads (labprefetch.go);
+	// nil when its agent doesn't download them ahead.
+	Downloads *labsFetch `json:"downloads,omitempty"`
 }
 
 type labKeyInfo struct {
@@ -177,7 +183,8 @@ FROM lab_sessions WHERE `+cond, with(day, day)...).Scan(&p.Counts.StartedDay, &p
   COALESCE(NULLIF(m.arch, ''), 'amd64'), m.status, m.last_seen, m.online_since, m.role = ?, m.labs,
   CASE WHEN m.runtime_error <> '' THEN m.runtime_error ELSE m.labs_error END, m.mem_mb, m.sandboxes AND m.sandbox_trusted,
   COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0),
-  (SELECT COUNT(*) FROM lab_sessions l WHERE l.machine_id = m.id AND l.state IN ('starting','ready','stopped'))
+  (SELECT COUNT(*) FROM lab_sessions l WHERE l.machine_id = m.id AND l.state IN ('starting','ready','stopped')),
+  m.labs_prefetch, m.labs_ready, m.labs_fetch
 FROM machines m LEFT JOIN users u ON u.id = m.owner_id LEFT JOIN orgs o ON o.id = m.org_id
 WHERE (m.role = ? OR m.labs) AND m.status <> 'removed' AND `+mcond+`
 ORDER BY m.role = ? DESC, m.status = 'online' DESC, m.name`, append([]any{proto.RoleLabs, proto.RoleLabs, proto.RoleLabs}, margs...)...)
@@ -189,9 +196,17 @@ ORDER BY m.role = ? DESC, m.status = 'online' DESC, m.name`, append([]any{proto.
 	broken := 0
 	for rows.Next() {
 		var m labMachineInfo
+		var prefetch, ready bool
+		var fetch string
 		rows.Scan(&m.ID, &m.Name, &m.Owner, &m.OwnerEmail, &m.OS, &m.Arch, &m.Status, &m.LastSeen, &m.OnlineSince, &m.Sharing,
-			&m.Able, &m.Error, &m.MemMB, &m.Sandboxes, &m.UsedMB, &m.Sessions)
+			&m.Able, &m.Error, &m.MemMB, &m.Sandboxes, &m.UsedMB, &m.Sessions, &prefetch, &ready, &fetch)
 		m.Connected = s.agentTunnels().Connected(m.ID)
+		if prefetch {
+			f := labsFetch{}
+			json.Unmarshal([]byte(fetch), &f)
+			f.Ready = ready
+			m.Downloads = &f
+		}
 		p.Machines = append(p.Machines, m)
 		if !m.Sharing {
 			continue
@@ -209,6 +224,10 @@ ORDER BY m.role = ? DESC, m.status = 'online' DESC, m.name`, append([]any{proto.
 		}
 		if !m.Able || m.Error != "" {
 			broken++
+			continue
+		}
+		if m.Downloads != nil && !m.Downloads.Ready {
+			p.Counts.Downloading++ // no session comes to it yet
 			continue
 		}
 		p.Counts.MemFreeMB += max(0, m.MemMB-m.UsedMB)
@@ -342,10 +361,15 @@ func labChecks(in labCheckInput) []labCheck {
 		machines.Status, machines.Detail = "bad", fmt.Sprintf("None of the %s is online, so no session can start", plural(c.Machines, "machine", "machines"))
 	case in.broken > 0:
 		machines.Status, machines.Detail = "warn", fmt.Sprintf("%d of %d online, and %s can't run labs: see its error below", c.Online, c.Machines, plural(in.broken, "machine", "machines"))
+	case c.Downloading > 0 && c.Downloading == c.Online:
+		machines.Status, machines.Detail = "warn", fmt.Sprintf("%d of %d online, all still downloading the labs: sessions start once one has them", c.Online, c.Machines)
 	case c.MemFreeMB < 512:
 		machines.Status, machines.Detail = "warn", fmt.Sprintf("%d of %d online, but only %d MB free for new sessions", c.Online, c.Machines, c.MemFreeMB)
 	default:
 		machines.Status, machines.Detail = "ok", fmt.Sprintf("%d of %d online, %s free for new sessions", c.Online, c.Machines, gb(c.MemFreeMB))
+		if c.Downloading > 0 {
+			machines.Detail += fmt.Sprintf(", and %s the labs", plural(c.Downloading, "is still downloading", "are still downloading"))
+		}
 	}
 
 	conns := labCheck{ID: "connections", Title: "Machine connections"}
