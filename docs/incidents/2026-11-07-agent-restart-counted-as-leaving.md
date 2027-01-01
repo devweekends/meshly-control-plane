@@ -1,6 +1,6 @@
 # Restarting an agent moved its apps
 
-2026-11-07 · Status: Open
+2026-11-07 · Status: Fixed in the agent, not yet released
 
 ## What happened
 
@@ -12,8 +12,10 @@ When systemd restarts the agent, it stops cleanly and sends `leaving` on its way
 
 ## Fix
 
-Not fixed yet ([Phase 0](../roadmap.md#phase-0-safe-for-strangers)). Only `ccloud leave` and a real shutdown should say goodbye. A restart should leave the containers running and reconnect.
+Fixed in meshly-agent on 2027-01-01 (`internal/agent/stopping.go`), from the first release that has it. When the agent stops, it asks systemd why. Only a stop of the service (`meshly leave`, `systemctl stop`) and the computer shutting down say `leaving`. On a restart or an update it says nothing, leaves the apps' containers running, and the new agent takes them over. Lab sessions still end with the agent: their VMs are its children.
+
+**The first update to that release still moves apps once**, because the old agent is the one that stops.
 
 ## What we learned
 
-Every agent upgrade currently costs each app on that machine a failover. Until this is fixed, upgrade machines one at a time, and expect the failovers.
+An agent from before the fix costs each app on its machine a failover at every upgrade: upgrade those one at a time, and expect the failovers.

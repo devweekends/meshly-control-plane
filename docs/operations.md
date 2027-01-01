@@ -130,6 +130,56 @@ The control plane emails people who forgot their password, through Resend ([0043
 
 Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
 
+## Analytics and the bot check
+
+The web app can report visits to Google Analytics and PostHog, record sessions in PostHog, and check for bots with Cloudflare Turnstile on sign-up, password resets and the front page's use case form. **All of it is off until the values below are set**, so a self-hosted control plane sends nothing to Google, PostHog or Cloudflare. The web app asks `GET /api/v1/site` what is on, so the same build serves every server. The code is `internal/cp/site.go` and, in the web app, `src/lib/analytics.ts` and `src/components/bot-check.tsx`.
+
+What the web app sends:
+- **Page addresses without their hash or query**, except `utm_` tags. Device codes, sign-in state and reset tokens ride in queries and hashes.
+- **Session recordings with every input masked.** While someone is signed in, and on every page but `/`, `/login`, `/signup`, `/forgot`, `/privacy`, `/terms` and `/download`, all text is masked too. A recording of the dashboard shows the layout and the clicks, not apps, variables, keys or commands.
+
+The privacy page (`src/pages/legal.tsx` in the web app) names all three services. Change it if you turn any of them off for good.
+
+**Google Analytics**
+1. Make a GA4 property and a **web** data stream for `meshlycloud.com`. Its measurement ID starts with `G-`.
+2. In the stream, open **Enhanced measurement**, then **Page views**, **Show advanced settings**, and turn off **Page changes based on browser history events**. The web app sends each page view itself, with the cleaned address. Left on, Google counts every page twice, the second time with its query.
+3. Under **Admin > Data collection and modification**, set **Data retention** to 14 months, as the privacy page says. Leave **Google signals** off, and don't link the property to Google Ads.
+
+**PostHog**
+1. Make a project in the US or EU cloud. Its **project API key** starts with `phc_`. It is public: browsers send it with every event.
+2. In the project's settings: turn **Session replay** on, list `meshlycloud.com` under **Authorized domains** (and any other name the dashboard is served from), and consider **Discard client IP data**. The privacy page says recordings are kept 30 days at most. Check the plan's retention matches (UNVERIFIED as of 2027-01-01: PostHog's free plan keeps recordings 30 days).
+
+**Cloudflare Turnstile**
+1. In the Cloudflare dashboard, **Turnstile > Add widget**: hostnames `meshlycloud.com` and any other name the dashboard is served from, mode **Managed**. It gives a site key, which is public, and a secret key.
+2. The widget is invisible unless Cloudflare wants a click. A token works once, for 5 minutes, and the control plane redeems it with Cloudflare before it makes the account, sends the reset or stores the request.
+
+**Put them on the main server.** The IDs and the site key aren't secret; the Turnstile secret is, so type it without showing it:
+
+```bash
+sudo bash -c 'read -rp "GA measurement ID (G-..., empty = none): " ga; read -rp "PostHog project key (phc_..., empty = none): " ph; read -rp "PostHog host (empty = https://us.i.posthog.com): " phh; read -rp "Turnstile site key (empty = none): " tk; read -rsp "Turnstile secret key: " ts; echo; { [ -n "$ga" ] && echo "GOOGLE_ANALYTICS=$ga"; [ -n "$ph" ] && echo "POSTHOG_KEY=$ph"; [ -n "$phh" ] && echo "POSTHOG_HOST=$phh"; [ -n "$tk" ] && echo "TURNSTILE_SITE_KEY=$tk"; [ -n "$ts" ] && echo "TURNSTILE_SECRET=$ts"; } >> /etc/meshly/meshly.env'
+```
+
+```bash
+sudo systemctl restart meshly-cp
+```
+
+**Check it.**
+- `curl -s https://meshlycloud.com/api/v1/site` lists what is on. It never holds the secret. Browsers keep the answer 5 minutes.
+- The log names any value it left out because it looked wrong, and every refused form, never the secret or the token:
+
+  ```bash
+  sudo journalctl -u meshly-cp -n 500 --no-pager | grep "site:"
+  ```
+
+- Sign up with a new address in a private window. The account appears in **Admin > People**, the visit in GA's **Realtime** report and in PostHog's **Activity**.
+
+**When it goes wrong.**
+- A token Cloudflare refuses: the form says to reload the page and try again (400). A request with no token at all, from a script, a page opened before the check was on, or the desktop app's own sign-up form, is told to reload or use the website's page (400). The desktop app's **Forgot password** already opens the website.
+- Cloudflare unreachable, or a wrong secret: forms answer 503 and nobody can sign up, because a check that lets everything through when it fails protects nothing. The log says `couldn't check for a bot`. To turn the check off, remove `TURNSTILE_SECRET` and `TURNSTILE_SITE_KEY` from the env file and restart.
+- Sign-in asks for no token. It keeps its own limits on guessing ([0043](decisions/0043-reset-a-forgotten-password.md)).
+- **Don't turn on Cloudflare's Bot Fight Mode** for the zone. It challenges every client that isn't a browser, which includes agents, the CLI, the desktop app and API callers. Turnstile is aimed at the forms only.
+- The site sends no Content-Security-Policy today. If one is added, it must allow `www.googletagmanager.com`, `*.google-analytics.com`, the PostHog host and its `-assets` host, and `challenges.cloudflare.com` (scripts and frames).
+
 ## Visitors' addresses and the security log
 
 The control plane believes a visitor's address only from a header nginx writes ([0055](decisions/0055-security-log.md)). Without it:
@@ -383,7 +433,7 @@ location ~ ^/(agent/v1/tunnel|api/v1/vps/[a-z0-9-]+/(terminal|ssh)|labs/v1/termi
 
    Cloudflare's Free plan takes bodies up to 100 MB.
 4. **Providers need xfsprogs** (`apt install xfsprogs` / `dnf install xfsprogs`) for their VPS disk store; a machine without it reports `vps_store_error` and gets no VPSs. The agent makes `vps-store.xfs` (sparse, `-vps-store-gb`, default 200) in its state folder when that folder isn't on XFS.
-   They also need `nftables` for the guardrails around VPS networks: without `nft`, VPSs still run, and the agent logs `the guardrails around VPS networks aren't in place`. To see them: `sudo nft list table inet meshly_vps_<machine id, with _ for ->`. And a range of user ids for VPSs' own user namespaces: `meshly join` and the laptop installer add `containers:2147483647:2147483648` to `/etc/subuid` and `/etc/subgid`; on a machine that joined before 2026-11-30, add the line to both files by hand, then restart the agent. VPSs made after that get a user namespace; running ones keep theirs until they are made again. Agents from before 2026-12-11 couldn't start VPSs with the line (`creating /etc/mtab symlink: value too large for defined data type`, or `Permission denied` on `vps-root`): update the agent first ([incident](incidents/2026-12-11-vps-userns-mtab-eoverflow.md)). Where the runtime still refuses user namespaces, the agent logs `vps: no user namespaces for containers here` and runs VPSs without one.
+   They also need `nftables` for the guardrails around VPS networks: without `nft`, VPSs still run, and the agent logs `the guardrails around VPS networks aren't in place`. To see them: `sudo nft list table inet meshly_vps_<machine id, with _ for ->`. Agents from 2027-01-01 put the same kind of guardrail around the apps and jobs of a community machine (`meshly_apps_<machine id>`): they reach the internet, but not the owner's home network, the machine itself or mail servers on port 25. An app that was running gets it at its next start. Organizations' own servers don't have it, since their apps may need the office network. And a range of user ids for VPSs' own user namespaces: `meshly join` and the laptop installer add `containers:2147483647:2147483648` to `/etc/subuid` and `/etc/subgid`; on a machine that joined before 2026-11-30, add the line to both files by hand, then restart the agent. VPSs made after that get a user namespace; running ones keep theirs until they are made again. Agents from before 2026-12-11 couldn't start VPSs with the line (`creating /etc/mtab symlink: value too large for defined data type`, or `Permission denied` on `vps-root`): update the agent first ([incident](incidents/2026-12-11-vps-userns-mtab-eoverflow.md)). Where the runtime still refuses user namespaces, the agent logs `vps: no user namespaces for containers here` and runs VPSs without one.
 
 5. **The write log** ([0022](decisions/0022-vps-write-log.md)) needs nothing on the server beyond 3. On providers the agent serves VPS disks through NBD where it can (root and the `nbd` module, which it loads; WSL2's kernel has it); `-vps-write-log=false` keeps the photos-only way. Its log says `VPS disks are served through NBD` or why not.
 
@@ -489,7 +539,9 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 2. **The machine's authority** is made by the agent the first time it checks: `sandbox-ca.key` (0600) and `sandbox-ca.crt` in its labs folder. Only that machine's sandboxes trust it. Keep the key as private as the agent's other files; deleting both makes a new one, which new sandboxes get (running ones keep the old until they start again).
 3. **Try it:** on the Sandboxes page, **Secrets**: variable `TEST_KEY`, key `hello-from-the-filter`, websites `httpbin.org`. Start a sandbox with it, then run `echo $TEST_KEY` (a `meshly-secret-…` placeholder) and `curl -s https://httpbin.org/headers -H "Authorization: Bearer $TEST_KEY"`: the answer's body shows `Bearer hello-from-the-filter`, because httpbin writes what it got back, which is why a key should only go to the API it belongs to. The agent's log says `labs: sandbox …: added its key TEST_KEY to a call to httpbin.org`.
 
-**Before a fixed outgoing address for sandboxes** (2026-12-30, [0064](decisions/0064-sandbox-fixed-outgoing-address.md)). It needs a gateway ([Gateways](#gateways)); without one, nothing changes and asking for it answers 409.
+**Sandboxes have the internet by default, through the gateway** (2027-01-01, [0081](decisions/0081-sandboxes-have-the-internet-through-the-gateway.md)). `SANDBOX_EGRESS` is gone: delete it from `meshly.env` (it is ignored). Every sandbox's internet now leaves from a gateway, so without one running, sandboxes start with no internet and asking for it answers 409. Check in **Admin → Gateways** that one runs and that **TCP 443** is open in its AWS security group. Update each gateway ([Update one](#update-one)) for the daily limit per person: `OWNER_GB_DAY` in its environment (default 50 GB; `-1` for none); past it, that person's sandboxes get 429 `data` until the next UTC day. Lab machines need nothing from their owners: their agents update themselves (0077) and then give sandboxes the internet unless the owner ran `sudo meshly labs internet off`.
+
+**Before a fixed outgoing address for sandboxes** (2026-12-30, [0064](decisions/0064-sandbox-fixed-outgoing-address.md)); since 0081 every sandbox's internet goes this way, and step 3 below no longer applies. It needs a gateway ([Gateways](#gateways)); without one, nothing changes and asking for it answers 409.
 
 1. **Update each gateway** ([Update one](#update-one)). The new `meshly-gateway` also listens on **TCP 443**, where machines' filters ask it to make sandboxes' connections. The installer opens 443 in ufw; open **TCP 443 from anywhere** in the provider's firewall too (the AWS security group). Its card in **Admin → Gateways** is fine either way: an older gateway, or 443 closed, just means sandboxes asking for a fixed address get no internet. It makes its own certificate the first time (`proxy.key`, 0600, and `proxy.crt` in `/var/lib/meshly-gateway`); keep them, or machines pick up the new one at their next sync.
 2. **New agents on lab machines:** a machine reports `sandbox_egress` with the internet on (`sudo meshly labs internet on`) and the new agent. Until one does, asking for a fixed address answers 503.
@@ -755,15 +807,15 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 
 | Setting | What it does | Default |
 |---|---|---|
-| `BILLING_PACKS` | What people can buy: `PKR 1000=40000, PKR 5000=220000` (a price, and the credits it buys) | empty: nobody can buy |
+| `BILLING_PACKS` | What people can buy: `USD 10=10000, USD 25=26000` (a price, and the credits it buys) | empty: nobody can buy |
 | `BILLING_BANK` | The account for bank transfers, Raast and wallets, as people should see it, lines between `\|`: `Meezan Bank\|Title: Meshly\|IBAN: PK00 MEZN 0000 0000 0000 0000\|Raast ID: 0300 0000000` | empty: no bank transfers |
 | `BILLING_SELLER` | Who sells, on receipts | Meshly |
 | `BILLING_GRACE` | How long a person may stay at zero before apps pause and VPSs power off; sandboxes end at once | `1h` |
-| `BILLING_DISK_RATE` | Credits an hour per GB of a VPS's disk, on or off | `1` |
-| `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.5` |
-| `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `60` |
+| `BILLING_DISK_RATE` | Credits an hour per GB of a VPS's disk, on or off | `0.088` |
+| `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.055` |
+| `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `4` |
 
-**Pick the pack price and the address rate together.** A credit is worth what a pack sells it for. At `PKR 1000=40000`, an app unit (60 credits an hour) costs about PKR 1.50 an hour, a 2-CPU, 4 GB sandbox about half of what E2B charges, and an address at 60 credits an hour about what AWS charges for one ($3.65 a month). Sell credits cheaper and raise `BILLING_IP_RATE` with them, or the addresses cost more than they bring in.
+**A credit is worth what a pack sells it for.** The rates are set for 1,000 credits to the dollar, so price packs near that: `USD 10=10000`, with a little extra on bigger ones. At that price an app unit costs about 0.9 cents an hour, and a VPS unit 0.2. An address at 4 credits an hour brings in about $2.90 a month; raise `BILLING_IP_RATE` when one costs you more. A rate or a pack set in `meshly.env` wins over the default, so when the defaults change, check that file too.
 
 **Confirming a payment.** Someone picks a pack and pays by transfer with its `MSH-…` reference; when they press **I've sent it**, every platform admin gets an email. Find the money in the bank account, then open **Admin, Payments** and press **Confirm** on the payment with that reference. They get the credits and an emailed receipt (`R-000001` onwards), and anything stopped for want of credits starts again within a minute. Money that came after the payment expired (14 days) or was cancelled can still be confirmed. **Refund** takes the credits back with a note they see; send the money back yourself.
 
@@ -832,11 +884,18 @@ On your own computer, with OpenSSL 3 or later and PostgreSQL 16 or later install
 bash scripts/ops/restore.sh test meshly-….tar.cms ~/meshly-backup-key/backup-key.pem
 ```
 
+On a Mac, `openssl` is often LibreSSL, which can't open a backup, and PostgreSQL's programs aren't there. Install both and put them first, in the same terminal:
+
+```bash
+brew install openssl@3 postgresql@17
+export PATH="$(brew --prefix openssl@3)/bin:$(brew --prefix postgresql@17)/bin:$PATH"
+```
+
 It restores into a PostgreSQL of its own, prints how many users, organizations, machines and apps came back, and deletes it all. Compare the numbers with the admin pages.
 
 ### After losing the server
 
-Not yet rehearsed on a new server.
+Rehearsed on 2027-01-01 on a test machine, with PostgreSQL 17 and a stand-in bucket: the scripts made a key, uploaded a backup and turned the timer on; then the database and the settings were deleted, the steps below put them back, and a person could log in again. Not yet rehearsed with the real bucket, a new AWS server, nginx and DNS.
 
 1. Set up a new one ([Set up from scratch](#set-up-from-scratch)), and leave `meshly-cp` stopped.
 2. On your own computer: `bash scripts/ops/restore.sh open FILE KEY opened`. That folder holds the live secrets: copy it to the new server over SSH, and delete it in both places afterwards.

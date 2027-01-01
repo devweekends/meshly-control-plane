@@ -139,6 +139,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	// Signing in with Google or GitHub (signin.go). GitHub comes back through
 	// the GitHub App's callback, /api/v1/github/callback.
 	api("GET /api/v1/auth/providers", s.handleProviders)
+	api("GET /api/v1/site", s.handleSite) // analytics and the bot check (site.go)
 	api("GET /api/v1/auth/{provider}/start", s.handleSigninStart)
 	api("GET /api/v1/auth/google/callback", s.handleGoogleCallback)
 	api("GET /api/v1/auth/pending", s.handlePending)

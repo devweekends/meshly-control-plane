@@ -37,6 +37,7 @@ package cp
 //     own trusted servers, nobody pays.
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
@@ -540,10 +541,26 @@ type sandboxCreateReq struct {
 }
 
 // sandboxInternet is what a sandbox may reach on the internet (decision
-// 0049): websites by name (proto.CleanInternetAllow). An empty list, like no
-// internet at all, is none.
+// 0049): websites by name (proto.CleanInternetAllow). An empty list is none.
+// Left out when a sandbox is made, it is every website (decision 0081).
+// true and false stand for {"allow": ["*"]} and {"allow": []}.
 type sandboxInternet struct {
 	Allow []string `json:"allow"`
+}
+
+func (n *sandboxInternet) UnmarshalJSON(b []byte) error {
+	switch strings.TrimSpace(string(b)) {
+	case "true":
+		n.Allow = []string{"*"}
+		return nil
+	case "false":
+		n.Allow = []string{}
+		return nil
+	}
+	type plain sandboxInternet
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*plain)(n))
 }
 
 // sandboxPlan is a checked create: the sandbox's machine, its template's
@@ -557,6 +574,9 @@ type sandboxPlan struct {
 	allow     []string
 	secrets   []string // its API keys' names (decision 0063)
 	fixed     bool     // a fixed outgoing address (decision 0064)
+	// netDefault: it didn't say what it may reach, so it has every website
+	// (decision 0081), if a gateway can carry it.
+	netDefault bool
 	// One of the person's templates (decision 0065): its version's id, and
 	// the machines that have it (comma-separated), tried first.
 	templateID, prefer string
@@ -636,12 +656,15 @@ func (req *sandboxCreateReq) validate(own *sandboxTemplate) (p sandboxPlan, fiel
 			return p, "metadata", "a label's name is 1 to 64 letters, digits, _ . or -, and its value at most 512 characters"
 		}
 	}
+	// Every website unless it says (decision 0081): a sandbox is a small
+	// cloud machine, and its internet leaves only from its gateway.
+	p.allow, p.netDefault = []string{"*"}, true
 	if req.Internet != nil {
 		allow, err := proto.CleanInternetAllow(req.Internet.Allow)
 		if err != nil {
 			return p, "internet", "internet.allow: " + err.Error()
 		}
-		p.allow = allow
+		p.allow, p.netDefault = allow, false
 	}
 	p.fixed = req.FixedAddress
 	if msg := checkVolumeRefs(req.Volumes); msg != "" {
@@ -772,19 +795,32 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	keys := len(plan.secrets) > 0
 	internet, pause := plan.allow != nil || keys, plan.onTimeout == "pause"
-	// A fixed outgoing address (decision 0064): asked for, or this platform's
-	// rule for sandboxes with the internet once a gateway runs.
-	egress := plan.fixed || (internet && s.sandboxForcedEgress(c.org))
-	if egress {
-		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
-			if plan.fixed {
-				labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "fixed_address")
-				return
-			}
-			egress = false
+	// A sandbox's internet leaves only from its owner's gateway (decisions
+	// 0064 and 0081), never from its machine's connection. One that didn't
+	// ask for the internet starts without it while no gateway, or no machine
+	// that sends to one, can carry it; one that asked is refused.
+	egress := internet || plan.fixed
+	noNet := ""
+	if egress && plan.netDefault && !keys && !plan.fixed {
+		if gw, _ := s.readyGateway(c.org, c.user); gw == "" {
+			noNet = "no internet: no Meshly gateway takes sandboxes' connections yet"
+		} else if s.egressMachines(c.org) == 0 {
+			noNet = "no internet: no machine that runs sandboxes can send it through Meshly's gateway yet (their agents need an update)"
+		}
+		if noNet != "" {
+			plan.allow, internet, egress = nil, false, false
 		}
 	}
-	internet = internet || egress
+	if egress {
+		if gw, _ := s.readyGateway(c.org, c.user); gw == "" {
+			field := "internet"
+			if plan.fixed {
+				field = "fixed_address"
+			}
+			labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), field)
+			return
+		}
+	}
 	dockerfile := machine.Dockerfile != ""
 	// One that starts again elsewhere, or with a volume that moves and is
 	// made from its copies, needs a machine that can (decision 0067).
@@ -808,12 +844,8 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 			msg = "no machine can make templates from a Dockerfile yet (it runs sandboxes, and its agent is up to date): start this sandbox from a built-in template"
 		case keys && s.secretMachines(c.org) == 0:
 			msg = "no machine can add sandboxes' API keys yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without secrets"
-		case egress && s.egressMachines(c.org) == 0 && plan.fixed:
-			msg = "no machine can send sandboxes' internet through a gateway yet (it gives sandboxes the internet, and its agent is up to date): start this sandbox without fixed_address"
 		case egress && s.egressMachines(c.org) == 0:
-			msg = "on this platform sandboxes' internet leaves from a gateway, and no machine can send it there yet (its agent needs an update): start this sandbox without internet"
-		case internet && s.sandboxMachines(c.org, true, false) == 0:
-			msg = "no machine gives sandboxes the internet yet: a machine's owner allows it with meshly labs internet on; or start this sandbox without internet"
+			msg = `sandboxes reach the internet only through Meshly's gateway, and no machine that runs sandboxes can send it there yet (its agent needs an update): start this sandbox with "internet": false`
 		case pause && s.sandboxMachines(c.org, internet, true) == 0:
 			msg = `no machine that runs sandboxes can pause them yet (their agents need an update): start this sandbox with on_timeout "end"`
 		case keys:
@@ -893,6 +925,9 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?
 ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 	}
 	labSessionEvent(s.db, id, "session", "info", "Started: waiting for a machine that runs sandboxes")
+	if noNet != "" {
+		labSessionEvent(s.db, id, "session", "warn", "Started with "+noNet+`: it gets the internet with POST /internet once one can carry it`)
+	}
 	s.kickAssigner()
 	b, _ := scanSandbox(s.db.QueryRow(`SELECT `+sandboxCols+` FROM lab_sessions WHERE id = ?`, id))
 	writeJSON(w, 201, b.view())
@@ -903,7 +938,7 @@ ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 // quarter core, whichever is more, as its lease will bill it.
 func sandboxCost(mem, cpu, secs int) int64 {
 	units := max(1, (mem+unitMem-1)/unitMem, (cpu+unitCPU-1)/unitCPU)
-	return int64(units) * rateMC("lab") * int64(secs) / 60
+	return int64(units) * rateMC("lab") * int64(secs) / 3600
 }
 
 // sandboxHold checks, in tx, that user's credits cover a sandbox of mem MB and
@@ -946,8 +981,8 @@ WHERE kind = 'sandbox' AND payer_id = ? AND id != ? AND state IN ('starting','re
 	if balance-held >= need {
 		return true
 	}
-	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s a minute), and your account has %s",
-		creditWords(need), roughly(time.Duration(secs)*time.Second), creditWords(need*60/int64(max(secs, 1))), creditWords(max(balance-held, 0)))
+	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s an hour), and your account has %s",
+		costWords(need), roughly(time.Duration(secs)*time.Second), costWords(need*3600/int64(max(secs, 1))), leftWords(max(balance-held, 0)))
 	if others > 0 {
 		msg += fmt.Sprintf(" once the time left on your %d other sandbox(es) is set aside", others)
 	}
@@ -1143,7 +1178,7 @@ func (s *Server) sandboxInternet(w http.ResponseWriter, r *http.Request, b sandb
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		labFail(w, 400, "invalid_request", `the body is {"allow": ["example.com", "*.example.org"]}; an empty list takes the internet away`)
+		labFail(w, 400, "invalid_request", `the body is {"allow": ["example.com", "*.example.org"]} ({"allow": ["*"]} or true: every website); an empty list or false takes the internet away`)
 		return
 	}
 	allow, err := proto.CleanInternetAllow(req.Allow)
@@ -1163,10 +1198,14 @@ func (s *Server) sandboxInternet(w http.ResponseWriter, r *http.Request, b sandb
 			return
 		}
 	}
-	// On a platform whose sandboxes' internet leaves from a gateway (decision
-	// 0064), one made without the internet gets its token now.
-	if allow != nil && b.egress == "" && s.sandboxForcedEgress(b.org) {
-		if gw, _ := s.egressGateway(b.org, b.owner); gw != "" && !s.giveEgressNow(w, b) {
+	// A sandbox's internet leaves only from its gateway (decision 0081): one
+	// made without the internet gets its token now.
+	if allow != nil && b.egress == "" {
+		if gw, _ := s.readyGateway(b.org, b.owner); gw == "" {
+			labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "allow")
+			return
+		}
+		if !s.giveEgressNow(w, b) {
 			return
 		}
 	}
@@ -1693,7 +1732,7 @@ func (s *Server) sandboxListFiles(w http.ResponseWriter, r *http.Request, b sand
 // handleSandboxInfo: what the Sandboxes page shows: where the API is, the
 // templates and limits, and how many machines may run the person's sandboxes.
 func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u account) {
-	gateway, address := s.egressGateway(u.OrgID, u.ID)
+	gateway, address := s.readyGateway(u.OrgID, u.ID)
 	writeJSON(w, 200, map[string]any{
 		"api_url":                 s.publicURL() + "/sandbox/v1",
 		"templates":               sandboxTemplates,
@@ -1718,7 +1757,8 @@ func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u acc
 		"fixed_address":           gateway != "", // decision 0064
 		"outgoing_address":        address,
 		"egress_machines":         s.egressMachines(u.OrgID),
-		"egress_always":           s.sandboxForcedEgress(u.OrgID),
+		"egress_always":           true,                          // decision 0081: every sandbox's internet leaves from a gateway
+		"internet_default":        true,                          // a sandbox made without saying has every website
 		"dockerfile_machines":     s.dockerfileMachines(u.OrgID), // decision 0065
 		"max_templates":           sandboxMaxTemplates,
 		"volume_machines":         s.volumeMachines(u.OrgID), // decision 0066
@@ -1809,7 +1849,7 @@ type sandboxMachineView struct {
 	MemMB     int    `json:"mem_mb"`
 	CanRun    bool   `json:"can_run"` // its guest agent has the sandbox calls
 	Trusted   bool   `json:"trusted"`
-	Internet  bool   `json:"internet"` // its owner lets sandboxes reach the internet from it (decision 0049)
+	Internet  bool   `json:"internet"` // it gives sandboxes the internet, through Meshly's gateway (decisions 0049, 0081)
 	Live      int    `json:"live"`     // sandboxes on it now
 	LabsError string `json:"labs_error,omitempty"`
 }
