@@ -34,6 +34,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # main as it is now, not as it was when this run was started: the run
+          # before it may just have committed the same release.
+          ref: main
           persist-credentials: false
       - id: look
         env:
