@@ -381,6 +381,7 @@ func (s *Server) Handler() http.Handler {
 	// Agent API
 	mux.HandleFunc("POST /agent/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /agent/v1/sync", s.handleSync)
+	mux.HandleFunc("POST /agent/v1/leave", s.handleAgentLeave)         // meshly leave --everything (decision 0077)
 	mux.HandleFunc("POST "+proto.GatewaySyncPath, s.handleGatewaySync) // gateways (gateways.go, decision 0044)
 	mux.HandleFunc("GET "+proto.TunnelPath, s.handleAgentTunnel)
 	// VPS copies (vpscopies.go): packs up, copies kept, and what a restore downloads.
@@ -502,6 +503,27 @@ func (s *Server) member(h http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"mode": proto.ModeMeshly})
+}
+
+// handleAgentLeave takes a machine out of the pool when its owner runs
+// meshly leave --everything on it (decision 0077): the same as an admin
+// removing it, asked by the machine itself with its own token. Its apps and
+// VPSs go elsewhere as after any removal, and it is listed nowhere after.
+// Its token stops working, so a second ask answers 401, which the CLI reads
+// as gone already.
+func (s *Server) handleAgentLeave(w http.ResponseWriter, r *http.Request) {
+	machineID, err := s.machineByToken(r)
+	if err != nil {
+		fail(w, http.StatusUnauthorized, "unknown machine token")
+		return
+	}
+	id, err := s.removeMachine(machineID)
+	if err != nil {
+		fail(w, http.StatusNotFound, err.Error())
+		return
+	}
+	log.Printf("api: machine %s left for good (meshly leave --everything)", id)
+	writeJSON(w, http.StatusOK, map[string]string{"removed": id})
 }
 
 // --- sync: status in, full desired state out, held up to cfg.Hold.
