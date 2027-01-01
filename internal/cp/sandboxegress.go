@@ -6,9 +6,10 @@ package cp
 // for each connection over TLS (gateway/proxy.go); the gateway knows the
 // sandbox by its token.
 //
-//   - Asked for with "fixed_address": true when it is made, or for every
-//     sandbox with the internet that Config.SandboxEgress covers once a
-//     gateway runs.
+//   - Every sandbox with the internet has one (decision 0081): a sandbox
+//     has the internet by default, and it reaches it only through its
+//     owner's gateway. With no gateway running, a sandbox made without
+//     saying has no internet, and one that asks for it is refused.
 //   - The gateway is its owner's private network's (an organization's, or a
 //     person's in the community cloud): the same one, and the same address,
 //     as their VPSs'.
@@ -31,19 +32,6 @@ import (
 // labNetOwner is a lab_sessions row's network owner (netOwner) in SQL, for
 // queries FROM lab_sessions.
 const labNetOwner = `CASE WHEN COALESCE(lab_sessions.org_id, '') <> '' THEN 'org:' || lab_sessions.org_id ELSE 'user:' || lab_sessions.owner_id END`
-
-// sandboxForcedEgress: this platform sends the internet of every sandbox in
-// organization orgID ("" for the community cloud) through a gateway
-// (Config.SandboxEgress).
-func (s *Server) sandboxForcedEgress(orgID string) bool {
-	switch s.cfg.SandboxEgress {
-	case "all":
-		return true
-	case "community":
-		return orgID == ""
-	}
-	return false
-}
 
 func newEgressToken() string {
 	b := make([]byte, 24)
@@ -85,15 +73,15 @@ func giveEgress(tx *sql.Tx, id, orgID, userID string, now int64) (string, error)
 	return gw, nil
 }
 
-// giveEgressNow gives sandbox b, made without the internet on a platform
-// whose sandboxes' internet leaves from a gateway, its token as it gets the
-// internet; or answers why it can't have it.
+// giveEgressNow gives sandbox b, made without the internet, its token as it
+// gets the internet (every sandbox's internet leaves from a gateway); or
+// answers why it can't have it.
 func (s *Server) giveEgressNow(w http.ResponseWriter, b sandboxRow) bool {
 	if b.machine != "" {
 		var can bool
 		s.db.QueryRow(`SELECT sandbox_egress FROM machines WHERE id = ?`, b.machine).Scan(&can)
 		if !can {
-			labFail(w, http.StatusConflict, "conflict", "on this platform sandboxes' internet leaves from a gateway, and this sandbox's machine can't send it there: start a new sandbox with internet")
+			labFail(w, http.StatusConflict, "conflict", "sandboxes reach the internet only through Meshly's gateway, and this sandbox's machine can't send it there (its agent needs an update): start a new sandbox, and it goes to one that can")
 			return false
 		}
 	}
@@ -192,6 +180,6 @@ func (s *Server) egressMachines(org string) int {
 	return n
 }
 
-// errEgressNotYet: a sandbox asked for a fixed address on a platform with no
-// gateway running.
-var errEgressNotYet = errors.New("this platform has no gateway running yet, so no fixed outgoing address: start this sandbox without fixed_address")
+// errEgressNotYet: a sandbox asked for the internet on a platform with no
+// gateway running: sandboxes reach the internet only through one.
+var errEgressNotYet = errors.New(`sandboxes reach the internet only through Meshly's gateway, and none runs yet (the platform's admin starts one: Admin, Gateways): start this sandbox with "internet": false`)

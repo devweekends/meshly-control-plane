@@ -130,6 +130,7 @@ Date · Status: Fixed | Open
 | [0078](decisions/0078-confirm-an-email-before-the-welcome-credits.md) | Confirm an email before the welcome credits, a limit on sign-ups, and changing your name, email and devices | Accepted |
 | [0079](decisions/0079-suspend-an-account.md) | Suspend an account: signed out, everything it runs stopped, nothing deleted | Accepted |
 | [0080](decisions/0080-delete-your-account.md) | Delete your account, and download your data | Accepted |
+| [0081](decisions/0081-sandboxes-have-the-internet-through-the-gateway.md) | Sandboxes have the internet by default, only through Meshly's gateway: no owner "yes", and a daily limit per person | Accepted |
 
 ## Incidents
 

@@ -2,5 +2,5 @@
 # of its SHA256SUMS.txt, so files replaced on GitHub later are refused.
 # The workflow follow.yml changes both lines when meshly-agent publishes a newer
 # release. To go back to an older one, see docs/operations.md first.
-AGENT_RELEASE=v0.2.3
-AGENT_SUMS_SHA256=249a74c1ae377b3aa3fde78a866baa24ba476b802ac60ed7921dc8d1fb6f48ca
+AGENT_RELEASE=v0.2.4
+AGENT_SUMS_SHA256=b4e90150c157fa9d01cb5f461bf3001f62b80cdee920533a4505aa4ce479ffda
