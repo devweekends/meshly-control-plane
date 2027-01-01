@@ -54,3 +54,11 @@ Nobody else does it this way. Tailscale's Funnel, InstaBox, Fly.io, Railway and 
 - **More AWS traffic:** a VPS with a port open sends all its traffic through the gateway.
 - **Ports to another VPS's door from inside the gateway's network** (hairpin) aren't translated. VPSs reach each other on the private network instead.
 - **Not tested on a live gateway yet.** nftables accepted the rules (`nft -c`, as root), and the control plane's tests cover the rest.
+
+## Update (2027-01-01): forwards are off until an operator turns them on
+
+The first release showed **Ports from the internet** as soon as a gateway ran. On the live site the gateway's firewall didn't let 20000-32767 in yet, so a port opened there would look open and never be reached. Now:
+
+- **`VPS_FORWARDS=on`** (flag `-vps-forwards`) turns forwards on. Without it, opening a port is refused with a plain message, the card is hidden, and ports already open can still be closed.
+- **The firewall counts for forwarded ports too:** its page no longer says "it has no public address, these rules don't count" for a VPS whose ports are open on the shared address, because the gateway does check those visits against its rules.
+- **The dashboard stops offering "a public address"** where none is given out, and explains the three network choices with a small picture of each.

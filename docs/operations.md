@@ -696,7 +696,10 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
 
 Since [0071](decisions/0071-shared-doors-instead-of-an-address-each.md), VPSs need no address of their own. The internet reaches them through shared doors:
 
-- **Ports of the gateway's address.** An owner opens one of their VPS's ports on its **Networking** tab, and Meshly gives it a port of the gateway's own address, from 20000 to 32767. Open that range to the gateway in the provider's firewall (on AWS, its security group): **TCP and UDP 20000-32767 from anywhere**. Leave it out and visits never arrive.
+- **Ports of the gateway's address.** An owner opens one of their VPS's ports on its **Networking** tab, and Meshly gives it a port of the gateway's own address, from 20000 to 32767. It is **off until you turn it on**, so nobody opens a port that can't work yet. To turn it on:
+  1. Open that range to the gateway in the provider's firewall (on AWS, its security group): **TCP and UDP 20000-32767 from anywhere**.
+  2. Update the gateway's binary to one that knows forwards (the install command downloads the newest from the control plane), and check it is **Online**.
+  3. Add `VPS_FORWARDS=on` to `/etc/meshly/meshly.env` and restart `meshly-cp`. The **Ports from the internet** card then shows on each VPS's Networking tab.
 - **The SSH door** on the main server: `ssh -J ssh.meshlycloud.com:2222 root@myvps`. To turn it on:
   1. Add `SSH_DOOR=:2222` and `SSH_DOOR_HOST=ssh.meshlycloud.com:2222` to `/etc/meshly/meshly.env`.
   2. Point `ssh.meshlycloud.com` at the main server, **DNS only** (Cloudflare's proxy doesn't carry SSH).
