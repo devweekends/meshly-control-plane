@@ -126,6 +126,7 @@ Date · Status: Fixed | Open
 | [0072](decisions/0072-a-page-for-each-sandbox.md) | A page for each sandbox in the dashboard, with a countdown, its files and its internet | Accepted |
 | [0073](decisions/0073-off-server-backups.md) | Off-server backups: encrypted on the server, opened only elsewhere, and tested by restoring | Proposed |
 | [0074](decisions/0074-the-dashboard-and-the-agent-go-live-by-themselves.md) | The dashboard and the agent go live by themselves too: a workflow commits meshly-frontend's `main` and meshly-agent's newest release here | Proposed |
+| [0076](decisions/0076-a-pause-outlives-a-restart.md) | A pause outlives a restart: the agent keeps it in `owner.json` until the owner resumes or joins again | Proposed |
 | [0077](decisions/0077-servers-update-themselves-and-leave-for-good.md) | Servers update themselves within an hour of a release, a merge to the agent's `main` is a release, and `meshly leave --everything` takes Meshly off a server and off the platform's lists | Accepted |
 | [0081](decisions/0081-sandboxes-have-the-internet-through-the-gateway.md) | Sandboxes have the internet by default, only through Meshly's gateway: no owner "yes", and a daily limit per person | Accepted |
 
