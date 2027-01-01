@@ -72,6 +72,12 @@ func main() {
 	// Custom domains: people point their own names at -domains-target, prove
 	// them with a TXT record, and the listeners below serve them over HTTPS.
 	flag.StringVar(&c.ClientIPHeader, "client-ip-header", envOr("CLIENT_IP_HEADER", ""), "the header the proxy in front sets to a visitor's address, replacing any the visitor sent, e.g. X-Real-IP (env CLIENT_IP_HEADER; empty = VPS links can't be limited to some addresses, decision 0042)")
+	// The web app's analytics and bot check (site.go): all off when empty.
+	flag.StringVar(&c.GoogleAnalytics, "google-analytics", envOr("GOOGLE_ANALYTICS", ""), "a Google Analytics 4 measurement ID (G-…) the web app reports visits to (env GOOGLE_ANALYTICS; empty = none)")
+	flag.StringVar(&c.PostHogKey, "posthog-key", envOr("POSTHOG_KEY", ""), "a PostHog project key: the web app sends PostHog visits, clicks and session replays, with signed-in pages' text masked (env POSTHOG_KEY; empty = none)")
+	flag.StringVar(&c.PostHogHost, "posthog-host", envOr("POSTHOG_HOST", ""), "where PostHog events go, e.g. https://eu.i.posthog.com (env POSTHOG_HOST; empty = https://us.i.posthog.com)")
+	flag.StringVar(&c.TurnstileSiteKey, "turnstile-site-key", envOr("TURNSTILE_SITE_KEY", ""), "a Cloudflare Turnstile widget's site key, for the bot check on sign-up, password resets and the use case form (env TURNSTILE_SITE_KEY; empty = no bot check)")
+	flag.StringVar(&c.TurnstileSecret, "turnstile-secret", envOr("TURNSTILE_SECRET", ""), "that widget's secret key, which checks its tokens (env TURNSTILE_SECRET; a secret: set it in the env file, not on the command line)")
 	flag.StringVar(&c.VPSLinkURL, "vps-link-url", envOr("VPS_LINK_URL", ""), "a shared VPS port's link, with {port} and {name} in its host, e.g. https://{port}-{name}.meshlycloud.com/ (env VPS_LINK_URL; empty = no links, decision 0036)")
 	flag.StringVar(&c.SandboxEgress, "sandbox-egress", envOr("SANDBOX_EGRESS", "optin"), "whose sandboxes with the internet leave from a gateway's fixed address once one runs: optin (those made with internet.fixed_address), community (every community-cloud sandbox too) or all (env SANDBOX_EGRESS, decision 0064)")
 	flag.StringVar(&c.VPSEgress, "vps-egress", envOr("VPS_EGRESS", "optin"), "whose VPSs send all their internet traffic through a gateway once one is set up: optin (their owners choose), community (every community-cloud VPS too) or all (env VPS_EGRESS, decision 0044)")

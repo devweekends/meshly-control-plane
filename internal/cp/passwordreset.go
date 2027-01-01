@@ -77,7 +77,8 @@ func sixDigits() string {
 // address, whatever happened.
 func (s *Server) handleForgot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email string `json:"email"`
+		Email     string `json:"email"`
+		Turnstile string `json:"turnstile"` // the bot check's token, when the platform has one (site.go)
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -89,6 +90,9 @@ func (s *Server) handleForgot(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.mailer == nil {
 		fail(w, 503, "this server can't send email, so a password can't be reset here: ask the platform's admin")
+		return
+	}
+	if !s.passedBotCheck(w, r, req.Turnstile, "a password reset", "/forgot") {
 		return
 	}
 	now, ip, ek := time.Now(), s.trustedIP(r), s.emailKey(email)
