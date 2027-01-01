@@ -124,6 +124,7 @@ Date · Status: Fixed | Open
 | [0070](decisions/0070-the-live-site-deploys-from-devweekends.md) | The live site deploys from devweekends/meshly-control-plane, `dev` for staging and `main` for production: CI bundles the control plane with a pinned agent release | Proposed |
 | [0071](decisions/0071-shared-doors-instead-of-an-address-each.md) | Shared doors instead of an address each: ports of the gateway's address, an SSH door (`ssh -J`), and no new public addresses by default | Proposed |
 | [0072](decisions/0072-a-page-for-each-sandbox.md) | A page for each sandbox in the dashboard, with a countdown, its files and its internet | Accepted |
+| [0077](decisions/0077-servers-update-themselves-and-leave-for-good.md) | Servers update themselves within an hour of a release, a merge to the agent's `main` is a release, and `meshly leave --everything` takes Meshly off a server and off the platform's lists | Accepted |
 
 ## Incidents
 
