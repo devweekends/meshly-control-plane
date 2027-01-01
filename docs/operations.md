@@ -130,6 +130,56 @@ The control plane emails people who forgot their password, through Resend ([0043
 
 Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
 
+## Analytics and the bot check
+
+The web app can report visits to Google Analytics and PostHog, record sessions in PostHog, and check for bots with Cloudflare Turnstile on sign-up, password resets and the front page's use case form. **All of it is off until the values below are set**, so a self-hosted control plane sends nothing to Google, PostHog or Cloudflare. The web app asks `GET /api/v1/site` what is on, so the same build serves every server. The code is `internal/cp/site.go` and, in the web app, `src/lib/analytics.ts` and `src/components/bot-check.tsx`.
+
+What the web app sends:
+- **Page addresses without their hash or query**, except `utm_` tags. Device codes, sign-in state and reset tokens ride in queries and hashes.
+- **Session recordings with every input masked.** While someone is signed in, and on every page but `/`, `/login`, `/signup`, `/forgot`, `/privacy`, `/terms` and `/download`, all text is masked too. A recording of the dashboard shows the layout and the clicks, not apps, variables, keys or commands.
+
+The privacy page (`src/pages/legal.tsx` in the web app) names all three services. Change it if you turn any of them off for good.
+
+**Google Analytics**
+1. Make a GA4 property and a **web** data stream for `meshlycloud.com`. Its measurement ID starts with `G-`.
+2. In the stream, open **Enhanced measurement**, then **Page views**, **Show advanced settings**, and turn off **Page changes based on browser history events**. The web app sends each page view itself, with the cleaned address. Left on, Google counts every page twice, the second time with its query.
+3. Under **Admin > Data collection and modification**, set **Data retention** to 14 months, as the privacy page says. Leave **Google signals** off, and don't link the property to Google Ads.
+
+**PostHog**
+1. Make a project in the US or EU cloud. Its **project API key** starts with `phc_`. It is public: browsers send it with every event.
+2. In the project's settings: turn **Session replay** on, list `meshlycloud.com` under **Authorized domains** (and any other name the dashboard is served from), and consider **Discard client IP data**. The privacy page says recordings are kept 30 days at most. Check the plan's retention matches (UNVERIFIED as of 2027-01-01: PostHog's free plan keeps recordings 30 days).
+
+**Cloudflare Turnstile**
+1. In the Cloudflare dashboard, **Turnstile > Add widget**: hostnames `meshlycloud.com` and any other name the dashboard is served from, mode **Managed**. It gives a site key, which is public, and a secret key.
+2. The widget is invisible unless Cloudflare wants a click. A token works once, for 5 minutes, and the control plane redeems it with Cloudflare before it makes the account, sends the reset or stores the request.
+
+**Put them on the main server.** The IDs and the site key aren't secret; the Turnstile secret is, so type it without showing it:
+
+```bash
+sudo bash -c 'read -rp "GA measurement ID (G-..., empty = none): " ga; read -rp "PostHog project key (phc_..., empty = none): " ph; read -rp "PostHog host (empty = https://us.i.posthog.com): " phh; read -rp "Turnstile site key (empty = none): " tk; read -rsp "Turnstile secret key: " ts; echo; { [ -n "$ga" ] && echo "GOOGLE_ANALYTICS=$ga"; [ -n "$ph" ] && echo "POSTHOG_KEY=$ph"; [ -n "$phh" ] && echo "POSTHOG_HOST=$phh"; [ -n "$tk" ] && echo "TURNSTILE_SITE_KEY=$tk"; [ -n "$ts" ] && echo "TURNSTILE_SECRET=$ts"; } >> /etc/meshly/meshly.env'
+```
+
+```bash
+sudo systemctl restart meshly-cp
+```
+
+**Check it.**
+- `curl -s https://meshlycloud.com/api/v1/site` lists what is on. It never holds the secret. Browsers keep the answer 5 minutes.
+- The log names any value it left out because it looked wrong, and every refused form, never the secret or the token:
+
+  ```bash
+  sudo journalctl -u meshly-cp -n 500 --no-pager | grep "site:"
+  ```
+
+- Sign up with a new address in a private window. The account appears in **Admin > People**, the visit in GA's **Realtime** report and in PostHog's **Activity**.
+
+**When it goes wrong.**
+- A token Cloudflare refuses: the form says to reload the page and try again (400). A request with no token at all, from a script, a page opened before the check was on, or the desktop app's own sign-up form, is told to reload or use the website's page (400). The desktop app's **Forgot password** already opens the website.
+- Cloudflare unreachable, or a wrong secret: forms answer 503 and nobody can sign up, because a check that lets everything through when it fails protects nothing. The log says `couldn't check for a bot`. To turn the check off, remove `TURNSTILE_SECRET` and `TURNSTILE_SITE_KEY` from the env file and restart.
+- Sign-in asks for no token. It keeps its own limits on guessing ([0043](decisions/0043-reset-a-forgotten-password.md)).
+- **Don't turn on Cloudflare's Bot Fight Mode** for the zone. It challenges every client that isn't a browser, which includes agents, the CLI, the desktop app and API callers. Turnstile is aimed at the forms only.
+- The site sends no Content-Security-Policy today. If one is added, it must allow `www.googletagmanager.com`, `*.google-analytics.com`, the PostHog host and its `-assets` host, and `challenges.cloudflare.com` (scripts and frames).
+
 ## Visitors' addresses and the security log
 
 The control plane believes a visitor's address only from a header nginx writes ([0055](decisions/0055-security-log.md)). Without it:
