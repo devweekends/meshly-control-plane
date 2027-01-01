@@ -1,6 +1,6 @@
 # Chrome could not open meshlycloud.com
 
-2026-11-07 · Status: Open (happened again 2027-01-01; waiting for ECH to be turned off at Cloudflare)
+2026-11-07 · Status: Open (happened again 2027-01-01; ECH is gone from DNS since later that day, waiting for a check in Chrome on a network that failed)
 
 ## What happened
 
@@ -10,7 +10,7 @@ It happened again on 2027-01-01, about 02:02 (Pakistan time): Chrome on Taimoor'
 
 ## How we found it
 
-Other clients working pointed at the browser or the network rather than the server. The domain's DNS HTTPS record has an `ech=` field, so Cloudflare's Encrypted Client Hello is on.
+Other clients working pointed at the browser or the network rather than the server. The domain's DNS HTTPS record had an `ech=` field, so Cloudflare's Encrypted Client Hello was on.
 
 On 2027-01-01 three checks narrowed it down:
 
@@ -26,7 +26,9 @@ The error's name varies: `ERR_CONNECTION_RESET` in November, `ERR_EMPTY_RESPONSE
 
 ## Fix
 
-Not fixed yet. The domain admin needs to turn off ECH for the zone at Cloudflare:
+**Not confirmed yet.** Later on 2027-01-01, two public resolvers (Google's and Cloudflare's) answered without the `ech=` field for `meshlycloud.com`, while `crypto.cloudflare.com` still had one. So the domain no longer offers ECH. We haven't recorded who changed it or how. What is left: open the site in Chrome on a network that failed. If it opens, close this incident.
+
+If `ech=` comes back, the domain admin needs to turn off ECH for the zone at Cloudflare:
 
 - **With the switch:** SSL/TLS > Edge Certificates > Encrypted ClientHello (ECH), off. [Cloudflare's docs](https://developers.cloudflare.com/ssl/edge-certificates/ech/) say ECH is on by default on Free zones, and that the other plans can turn it on or off there.
 - **Without it (Free):** try the zone setting through the API, with a token that can edit zone settings. We haven't confirmed that a Free zone accepts this:
@@ -41,7 +43,7 @@ Keep the DNS records proxied ([why](2026-11-06-cloudflare-dns-only-broke-https.m
 
 **To check it's off:** the answer from `https://dns.google/resolve?name=meshlycloud.com&type=HTTPS` no longer has `ech=`. Then open the site in Chrome on a network that failed.
 
-**Until then, on one computer:**
+**If Chrome still fails on one computer** (it may remember the old DNS answer for a few minutes):
 
 - Use Safari, or another network.
 - Or turn ECH off in Chrome with its `EncryptedClientHelloEnabled` policy. On a Mac, run this, then quit and reopen Chrome, and check that `chrome://policy` lists it. We haven't tested it yet. It applies to every site; `defaults delete com.google.Chrome EncryptedClientHelloEnabled` undoes it.
