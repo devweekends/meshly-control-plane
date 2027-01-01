@@ -807,7 +807,8 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 
 | Setting | What it does | Default |
 |---|---|---|
-| `BILLING_PACKS` | What people can buy: `USD 10=10000, USD 25=26000` (a price, and the credits it buys) | empty: nobody can buy |
+| `BILLING_PACKS` | What people can buy: `USD 5=5000,USD 10=10000` (a price, and the credits it buys) | empty: nobody can buy |
+| `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCTS` | Paying by card, through [Polar](https://polar.sh): written by `polar-setup` (below). The first two are secrets | empty: no cards |
 | `BILLING_BANK` | The account for bank transfers, Raast and wallets, as people should see it, lines between `\|`: `Meezan Bank\|Title: Meshly\|IBAN: PK00 MEZN 0000 0000 0000 0000\|Raast ID: 0300 0000000` | empty: no bank transfers |
 | `BILLING_SELLER` | Who sells, on receipts | Meshly |
 | `BILLING_GRACE` | How long a person may stay at zero before apps pause and VPSs power off; sandboxes end at once | `1h` |
@@ -815,9 +816,29 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 | `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.055` |
 | `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `4` |
 
-**A credit is worth what a pack sells it for.** The rates are set for 1,000 credits to the dollar, so price packs near that: `USD 10=10000`, with a little extra on bigger ones. At that price an app unit costs about 0.9 cents an hour, and a VPS unit 0.2. An address at 4 credits an hour brings in about $2.90 a month; raise `BILLING_IP_RATE` when one costs you more. A rate or a pack set in `meshly.env` wins over the default, so when the defaults change, check that file too.
+**A credit is worth what a pack sells it for.** The rates are set for 1,000 credits to the dollar, so price packs near that: `USD 10=10000`. At that price an app unit costs about 0.9 cents an hour, and a VPS unit 0.2. An address at 4 credits an hour brings in about $2.90 a month; raise `BILLING_IP_RATE` when one costs you more. A rate or a pack set in `meshly.env` wins over the default, so when the defaults change, check that file too.
 
 **Confirming a payment.** Someone picks a pack and pays by transfer with its `MSH-…` reference; when they press **I've sent it**, every platform admin gets an email. Find the money in the bank account, then open **Admin, Payments** and press **Confirm** on the payment with that reference. They get the credits and an emailed receipt (`R-000001` onwards), and anything stopped for want of credits starts again within a minute. Money that came after the payment expired (14 days) or was cancelled can still be confirmed. **Refund** takes the credits back with a note they see; send the money back yourself.
+
+**Paying by card.** Polar is the seller of record: people pay on its page, and it adds the tax, sends its own receipt and pays you out. To switch it on:
+
+1. In Polar, **Settings, Access Tokens**, create a token with the scopes `products:write`, `webhooks:write` and `checkouts:write`. Never paste it into a chat or a file in a repository.
+2. On the main server, run this and paste the token when it asks (it doesn't show):
+
+   ```bash
+   sudo bash -c 'read -rsp "Polar access token: " t; echo; printf "%s\n" "$t" | /opt/meshly/bin/controlplane polar-setup' && sudo systemctl restart meshly-cp
+   ```
+
+   It makes a product for each pack ($5, $10, $25 and $50, at 1,000 credits to the dollar) and the webhook at `PUBLIC_URL/api/v1/payments/webhook/polar`, opens a payment page for each pack to check its price, and writes the settings with `BILLING_PACKS` into `meshly.env` (the old file stays beside it). If something fails it says what, and changes no setting.
+3. In Polar, **Finance, Account**, finish the checklist (identity, payout account, website, support email) and press **Submit for review**. Nobody can pay until it is approved; the first answer usually takes minutes, and a refusal can be appealed.
+4. Open a pack from the Credits page to see Polar's page, and stop there: Polar forbids test purchases with a real card, and may block the account for one. Try a whole purchase in its sandbox instead (below). When the first real one comes, its credits should arrive within seconds. If they don't, look at the webhook's deliveries in Polar, **Settings, Webhooks**: a `403` comes from Cloudflare (its Bot Fight Mode blocks webhooks), a `401` means the secret is an old one, so run the command again. Then press **Redeliver** there.
+5. The server itself only needs `checkouts:write` from then on, so you can take the other two scopes off the token.
+
+To sell other packs, run it again with `-packs "USD 5=5000,USD 100=100000"`, with the other scopes back on. Don't change a product's price in Polar: the page then refuses to open, so nobody pays a price they weren't shown.
+
+**What counts as paid** is only Polar's signed webhook for the whole price. The credits come once, however often it is told. An order for less or in another currency gives none and emails the admins. **Refund in Polar**, not here: when the whole order is refunded, by you or by Polar ahead of a chargeback, the credits go back by themselves. A part refund takes none back. A chargeback someone wins against you without a refund doesn't either: take those back under **Giving credits**.
+
+**Trying it without money.** `-api https://sandbox-api.polar.sh` with a token made in Polar's sandbox takes test cards. Use it on a development server only: the credits it gives are real there.
 
 **Giving credits.** **Admin, People, Credits** gives a person credits or takes some back (a negative number), with a reason they see.
 
