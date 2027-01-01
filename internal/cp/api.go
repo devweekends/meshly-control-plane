@@ -130,11 +130,6 @@ type Config struct {
 	// empty: no door. SSHDoorHost is what people type to reach it, e.g.
 	// ssh.meshlycloud.com:2222 (empty: PublicURL's host and SSHDoor's port).
 	SSHDoor, SSHDoorHost string
-	// SandboxEgress is the same for sandboxes with the internet (decision
-	// 0064): optin (or empty), those made with internet.fixed_address;
-	// community, every community-cloud sandbox as well; all, every sandbox.
-	// It applies once a gateway runs.
-	SandboxEgress string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration

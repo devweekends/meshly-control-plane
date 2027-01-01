@@ -8,12 +8,25 @@ import (
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
 
-// A sandbox's fixed outgoing address (decision 0064): asked for, it needs a
-// gateway running and a machine whose filter can send it there. Its token
+// A sandbox's internet leaves only from its owner's gateway (decisions 0064
+// and 0081), and a sandbox has every website unless it says. With no
+// gateway, or no machine whose filter can send to one, a sandbox that didn't
+// ask starts without the internet, and one that asked is refused. Its token
 // reaches its machine with the gateway's proxy and pin, and the gateway
 // lists it while it lives, by its token's hash. A gateway that says its
-// proxy later reaches the machine at once. Without asking, a sandbox uses
-// its machine's internet, unless SANDBOX_EGRESS says otherwise.
+// proxy later reaches the machine at once.
+// sandboxGateway starts a gateway that carries sandboxes' internet (decision
+// 0081), as the platform's admin adds it: with its key and its proxy.
+func sandboxGateway(t *testing.T, base string, admin *client) string {
+	t.Helper()
+	var added struct{ ID, Token string }
+	if c := admin.do("POST", "/api/v1/admin/gateways", map[string]any{"name": "gw-test", "endpoint": "gw.meshly.example", "egress_ip": "5.161.10.30"}, &added); c != 200 {
+		t.Fatalf("add a gateway: %d", c)
+	}
+	gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: newPub(t), ProxyPort: 443, ProxyPin: "cGluLW9mLXRoZS1nYXRld2F5"})
+	return added.ID
+}
+
 func TestSandboxEgress(t *testing.T) {
 	s, base := newTestServer(t)
 	sandboxRegistry(t, s)
@@ -53,8 +66,15 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		return sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, out)
 	}
 	web := map[string]any{"allow": []string{"example.com"}}
+	if c := create(map[string]any{"internet": web}, &e); c != 409 || e.Code != "not_supported" || e.Field != "internet" {
+		t.Fatalf("internet, no gateway yet: %d %+v", c, e)
+	}
 	if c := create(map[string]any{"internet": web, "fixed_address": true}, &e); c != 409 || e.Code != "not_supported" || e.Field != "fixed_address" {
-		t.Fatalf("no gateway yet: %d %+v", c, e)
+		t.Fatalf("a fixed address, no gateway yet: %d %+v", c, e)
+	}
+	var early sandboxView
+	if c := create(map[string]any{}, &early); c != 201 || early.Internet != nil || early.OutgoingAddress != "" {
+		t.Fatalf("without saying, no gateway yet: %d %+v", c, early)
 	}
 
 	// A gateway runs, an older one that takes no sandboxes' connections.
@@ -68,21 +88,31 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		FixedAddress    bool   `json:"fixed_address"`
 		OutgoingAddress string `json:"outgoing_address"`
 		EgressMachines  int    `json:"egress_machines"`
+		EgressAlways    bool   `json:"egress_always"`
+		InternetDefault bool   `json:"internet_default"`
 	}
-	if alice.do("GET", "/api/v1/sandbox-info", nil, &info); !info.FixedAddress || info.OutgoingAddress != "5.161.10.20" || info.EgressMachines != 0 {
+	if alice.do("GET", "/api/v1/sandbox-info", nil, &info); !info.FixedAddress || info.OutgoingAddress != "5.161.10.20" || info.EgressMachines != 0 || !info.EgressAlways || !info.InternetDefault {
 		t.Fatalf("sandbox info: %+v", info)
 	}
-	if c := create(map[string]any{"internet": web, "fixed_address": true}, &e); c != 503 || e.Code != "no_capacity" || !strings.Contains(e.Error, "gateway") {
+	if c := create(map[string]any{"internet": web}, &e); c != 503 || e.Code != "no_capacity" || !strings.Contains(e.Error, "gateway") {
 		t.Fatalf("no machine sends it through a gateway: %d %+v", c, e)
 	}
+	var stillNone sandboxView
+	if c := create(map[string]any{}, &stillNone); c != 201 || stillNone.Internet != nil {
+		t.Fatalf("without saying, no machine sends it through a gateway: %d %+v", c, stillNone)
+	}
+	s.db.Exec(`UPDATE lab_sessions SET state = 'ended' WHERE id IN (?, ?)`, early.ID, stillNone.ID)
 	checkIn(true, true)
 
-	var sb, plain sandboxView
-	if c := create(map[string]any{"internet": web, "fixed_address": true}, &sb); c != 201 || sb.OutgoingAddress != "5.161.10.20" {
-		t.Fatalf("create with a fixed address: %d %+v", c, sb)
+	var sb, plain, offline sandboxView
+	if c := create(map[string]any{}, &sb); c != 201 || sb.OutgoingAddress != "5.161.10.20" || sb.Internet == nil || !slices.Equal(sb.Internet.Allow, []string{"*"}) {
+		t.Fatalf("create without saying: %d %+v", c, sb)
 	}
-	if c := create(map[string]any{"internet": web}, &plain); c != 201 || plain.OutgoingAddress != "" {
-		t.Fatalf("create without: %d %+v", c, plain)
+	if c := create(map[string]any{"internet": web}, &plain); c != 201 || plain.OutgoingAddress != "5.161.10.20" {
+		t.Fatalf("create with a list: %d %+v", c, plain)
+	}
+	if c := create(map[string]any{"internet": false}, &offline); c != 201 || offline.OutgoingAddress != "" || offline.Internet != nil {
+		t.Fatalf("create without the internet: %d %+v", c, offline)
 	}
 	var token string
 	s.db.QueryRow(`SELECT egress_token FROM lab_sessions WHERE id = ?`, sb.ID).Scan(&token)
@@ -95,9 +125,10 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("its owner's network: %q", owner)
 	}
 
-	// The gateway lists it, by its token's hash; never the other one.
+	// The gateway lists those with the internet, by their tokens' hashes;
+	// never the one without.
 	st, _ := gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1})
-	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != sb.ID || st.Sandboxes[0].TokenHash != hashToken(token) || st.Sandboxes[0].Owner == "" {
+	if len(st.Sandboxes) != 2 || st.Sandboxes[0].Owner == "" || !slices.ContainsFunc(st.Sandboxes, func(x proto.GatewaySandbox) bool { return x.ID == sb.ID && x.TokenHash == hashToken(token) }) {
 		t.Fatalf("the gateway's sandboxes: %+v", st.Sandboxes)
 	}
 
@@ -120,8 +151,8 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 	if l := labOf(sb.ID); l.Egress == nil || l.Egress.Gateway != "" || l.Egress.Token != token || l.Egress.Address != "5.161.10.20" {
 		t.Fatalf("its machine's spec before the proxy: %+v", l.Egress)
 	}
-	if l := labOf(plain.ID); l.Egress != nil {
-		t.Fatalf("a sandbox without a fixed address: %+v", l.Egress)
+	if l := labOf(offline.ID); l.Egress != nil {
+		t.Fatalf("a sandbox without the internet: %+v", l.Egress)
 	}
 	if strings.Contains(labOf(sb.ID).Egress.String(), token) {
 		t.Fatal("the spec prints its token")
@@ -143,23 +174,14 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("end it: %d", c)
 	}
 	st, _ = gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1, ProxyPort: 443, ProxyPin: "cGluLW9mLXRoZS1nYXRld2F5"})
-	if len(st.Sandboxes) != 0 {
+	if slices.ContainsFunc(st.Sandboxes, func(x proto.GatewaySandbox) bool { return x.ID == sb.ID }) {
 		t.Fatalf("an ended sandbox is still listed: %+v", st.Sandboxes)
 	}
 
-	// SANDBOX_EGRESS=all: every sandbox with the internet, asked or not; one
-	// made without gets its token when it gets the internet.
-	s.cfg.SandboxEgress = "all"
-	var forced, offline sandboxView
-	if c := create(map[string]any{"internet": web}, &forced); c != 201 || forced.OutgoingAddress != "5.161.10.20" {
-		t.Fatalf("forced: %d %+v", c, forced)
-	}
-	if c := create(map[string]any{}, &offline); c != 201 || offline.OutgoingAddress != "" {
-		t.Fatalf("forced, without internet: %d %+v", c, offline)
-	}
+	// One made without the internet gets its token when it gets it.
 	var got sandboxView
-	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+offline.ID+"/internet", map[string]any{"allow": []string{"pypi.org"}}, &got); c != 200 || got.OutgoingAddress != "5.161.10.20" {
-		t.Fatalf("forced, given the internet: %d %+v", c, got)
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+offline.ID+"/internet", true, &got); c != 200 || got.OutgoingAddress != "5.161.10.20" || got.Internet == nil || got.Internet.Allow[0] != "*" {
+		t.Fatalf("given the internet: %d %+v", c, got)
 	}
 	st, _ = gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1, ProxyPort: 443, ProxyPin: "cGluLW9mLXRoZS1nYXRld2F5"})
 	var ids []string
@@ -167,9 +189,9 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		ids = append(ids, x.ID)
 	}
 	slices.Sort(ids)
-	want := []string{forced.ID, offline.ID}
+	want := []string{plain.ID, offline.ID}
 	slices.Sort(want)
 	if !slices.Equal(ids, want) {
-		t.Fatalf("the gateway's sandboxes, forced: %v, want %v", ids, want)
+		t.Fatalf("the gateway's sandboxes: %v, want %v", ids, want)
 	}
 }

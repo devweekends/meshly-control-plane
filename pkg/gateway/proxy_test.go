@@ -242,3 +242,41 @@ func TestStateKeyLeavesSandboxesOut(t *testing.T) {
 		t.Error("a new address went unnoticed")
 	}
 }
+
+// One person's sandboxes carry at most DayLimit bytes a UTC day through the
+// gateway (decision 0081): past it, their open connections end and new ones
+// are refused until the next day; other people's still go.
+func TestProxyKeepsOnePersonToADaysData(t *testing.T) {
+	pt := newProxyTest(t)
+	day := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	pt.p.mu.Lock()
+	pt.p.DayLimit, pt.p.now = 40, func() time.Time { return day }
+	pt.p.mu.Unlock()
+	resp, c, br := pt.ask(t, "site.example:443", testToken)
+	if resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %d", resp.StatusCode)
+	}
+	io.WriteString(c, "hello\n") // 6 bytes out, 15 back
+	if got, err := br.ReadString('\n'); err != nil || got != "site got hello\n" {
+		t.Fatalf("within the day's data: %q %v", got, err)
+	}
+	io.WriteString(c, "a longer line, past the limit\n")
+	if _, err := io.ReadAll(br); err != nil && !errors.Is(err, io.EOF) {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("the connection past the limit didn't end")
+		}
+	}
+	if resp, _, _ := pt.ask(t, "site.example:443", testToken); resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Meshly-Reason") != "data" {
+		t.Fatalf("past the day's data: %d %q", resp.StatusCode, resp.Header.Get("Meshly-Reason"))
+	}
+	if !pt.p.spend("u_bob", 10) {
+		t.Error("another person is held to the first one's data")
+	}
+	pt.p.mu.Lock()
+	pt.p.now = func() time.Time { return day.Add(24 * time.Hour) }
+	pt.p.mu.Unlock()
+	if resp, _, _ := pt.ask(t, "site.example:443", testToken); resp.StatusCode != 200 {
+		t.Fatalf("the next day: %d", resp.StatusCode)
+	}
+}

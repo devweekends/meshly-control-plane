@@ -41,6 +41,9 @@ type Config struct {
 	// Proxy is where it takes sandboxes' connections (decision 0064), TCP:
 	// "" = every address, port proto.GatewayProxyPort; "off" = none.
 	Proxy string
+	// DayGB is what one person's sandboxes may carry through the proxy each
+	// day (decision 0081): 0 = ProxyDayGB; below 0 = no limit.
+	DayGB int
 	// Run runs its commands (ip, wg, nft, sysctl); nil runs them here
 	// (tests run them inside a network namespace).
 	Run Runner
@@ -103,6 +106,12 @@ func New(cfg Config) (*Gateway, error) {
 		p, err := LoadProxy(cfg.StateDir)
 		if err != nil {
 			return nil, fmt.Errorf("the proxy for sandboxes: %w", err)
+		}
+		switch {
+		case cfg.DayGB > 0:
+			p.DayLimit = int64(cfg.DayGB) << 30
+		case cfg.DayGB < 0:
+			p.DayLimit = 0
 		}
 		g.proxy = p
 	}
