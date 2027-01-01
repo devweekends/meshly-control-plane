@@ -17,8 +17,13 @@ import (
 // (readImage) and kept in image_platforms. Every image a deploy accepts has an
 // x86 build, so x86 machines take anything, as before. A machine of another
 // CPU type takes an image only when its platforms, as read then, include that
-// type: an image built here (our builders make x86 builds), or one whose
-// registry could not be read, stays on x86 machines.
+// type: one whose registry could not be read stays on x86 machines.
+//
+// An image built here is read from our own registry when its build ends
+// (noteBuiltPlatforms, builds.go). Builders are x86 servers; one that can run
+// ARM programs (QEMU) builds each app for ARM too and pushes an index of both,
+// so the app may run on Macs. If the ARM build fails, the app gets its x86
+// build alone and stays on x86 machines.
 //
 // Lab images are read the same way when a lab session is created
 // (labImageArches, labs.go), and kept here too. A session goes only to lab

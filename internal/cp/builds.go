@@ -175,7 +175,8 @@ func (s *Server) assignBuilds() {
 		var id, wname, machine string
 		if tx.QueryRow(`SELECT b.id, w.name FROM builds b JOIN workloads w ON w.id = b.workload_id
 WHERE b.status = 'queued' ORDER BY b.created_at LIMIT 1 FOR UPDATE OF b SKIP LOCKED`).Scan(&id, &wname) != nil ||
-			// x86 builders only: what they build must run on x86 machines (arch.go).
+			// x86 builders only: every build must run on x86 machines, and an
+			// x86 builder adds an ARM build where it can (arch.go).
 			tx.QueryRow(`SELECT id FROM machines m WHERE role = 'builder' AND status = 'online' AND m.arch IN ('', 'amd64')
 AND NOT EXISTS (SELECT 1 FROM builds b JOIN workloads w ON w.id = b.workload_id WHERE b.machine_id = m.id AND b.status = 'building')
 ORDER BY last_seen DESC LIMIT 1`).Scan(&machine) != nil {
@@ -359,6 +360,7 @@ func (s *Server) rollOutBuilds(built []builtImage) {
 // rollOutBuild moves an app to a finished build, and to the variables and
 // secrets it was built for, if it was built for a change.
 func (s *Server) rollOutBuild(b builtImage) error {
+	s.noteBuiltPlatforms(b) // before the scheduler places the new build
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -386,6 +388,40 @@ func (s *Server) rollOutBuild(b builtImage) error {
 	}
 	s.kickAssigner()
 	return nil
+}
+
+// builtInfoReader reads images in our own registry at registryURL, which
+// listens on this server and checks nobody (imagegate.go stands in front of it
+// for everyone else). nil without a registry.
+func builtInfoReader(registryURL string) func(ctx context.Context, workloadID, digest string) (imageInfo, error) {
+	if registryURL == "" {
+		return nil
+	}
+	rc := newRegistryClient(true) // our own registry, on 127.0.0.1 over plain HTTP
+	base := strings.TrimRight(registryURL, "/") + "/v2/"
+	return func(ctx context.Context, workloadID, digest string) (imageInfo, error) {
+		return rc.imageInfoAt(ctx, base+registryRepo(workloadID), digest)
+	}
+}
+
+// noteBuiltPlatforms keeps what a finished build's image holds builds for, for
+// the scheduler (arch.go). Every build has an x86 build; a builder that can
+// also build for ARM pushes an index of both, and the app may then run on
+// Macs and ARM servers too. An image that can't be read stays on x86 machines,
+// as every build did before.
+func (s *Server) noteBuiltPlatforms(b builtImage) {
+	if s.builtInfoOf == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), imageInfoTimeout)
+	defer cancel()
+	info, err := s.builtInfoOf(ctx, b.workload, b.digest)
+	if err != nil {
+		log.Printf("builds: %s: could not read what its image holds (%v): it runs on x86 machines only", b.build, err)
+		return
+	}
+	s.notePlatforms(s.registryImage(b.workload), b.digest, info.Platforms)
+	log.Printf("builds: %s holds builds for %s", b.build, strings.Join(info.Platforms, ", "))
 }
 
 // requeueBuilds gives a lost builder's builds to another, inside tx.
