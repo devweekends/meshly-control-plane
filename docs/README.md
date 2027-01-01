@@ -123,9 +123,11 @@ Date · Status: Fixed | Open
 | [0069](decisions/0069-vps-fixes-after-move-test-round-2.md) | VPS fixes after round 2 of the move test: no blank disk without the copy key, a dead disk let go, syncs that finish | Accepted |
 | [0070](decisions/0070-the-live-site-deploys-from-devweekends.md) | The live site deploys from devweekends/meshly-control-plane, `dev` for staging and `main` for production: CI bundles the control plane with a pinned agent release | Proposed |
 | [0071](decisions/0071-shared-doors-instead-of-an-address-each.md) | Shared doors instead of an address each: ports of the gateway's address, an SSH door (`ssh -J`), and no new public addresses by default | Proposed |
+| [0072](decisions/0072-a-page-for-each-sandbox.md) | A page for each sandbox in the dashboard, with a countdown, its files and its internet | Accepted |
 | [0073](decisions/0073-off-server-backups.md) | Off-server backups: encrypted on the server, opened only elsewhere, and tested by restoring | Proposed |
 | [0074](decisions/0074-the-dashboard-and-the-agent-go-live-by-themselves.md) | The dashboard and the agent go live by themselves too: a workflow commits meshly-frontend's `main` and meshly-agent's newest release here | Proposed |
 | [0076](decisions/0076-a-pause-outlives-a-restart.md) | A pause outlives a restart: the agent keeps it in `owner.json` until the owner resumes or joins again | Proposed |
+| [0077](decisions/0077-servers-update-themselves-and-leave-for-good.md) | Servers update themselves within an hour of a release, a merge to the agent's `main` is a release, and `meshly leave --everything` takes Meshly off a server and off the platform's lists | Accepted |
 
 ## Incidents
 
