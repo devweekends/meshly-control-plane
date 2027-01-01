@@ -126,6 +126,9 @@ Date · Status: Fixed | Open
 | [0072](decisions/0072-a-page-for-each-sandbox.md) | A page for each sandbox in the dashboard, with a countdown, its files and its internet | Accepted |
 | [0073](decisions/0073-off-server-backups.md) | Off-server backups: encrypted on the server, opened only elsewhere, and tested by restoring | Proposed |
 | [0074](decisions/0074-the-dashboard-and-the-agent-go-live-by-themselves.md) | The dashboard and the agent go live by themselves too: a workflow commits meshly-frontend's `main` and meshly-agent's newest release here | Proposed |
+| [0078](decisions/0078-confirm-an-email-before-the-welcome-credits.md) | Confirm an email before the welcome credits, a limit on sign-ups, and changing your name, email and devices | Accepted |
+| [0079](decisions/0079-suspend-an-account.md) | Suspend an account: signed out, everything it runs stopped, nothing deleted | Accepted |
+| [0080](decisions/0080-delete-your-account.md) | Delete your account, and download your data | Accepted |
 
 ## Incidents
 

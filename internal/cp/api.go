@@ -115,6 +115,10 @@ type Config struct {
 	// then can a VPS link be limited to some addresses (decision 0042);
 	// empty: off.
 	ClientIPHeader string
+	// SignupsPerHour is how many accounts one network (an IPv4 address, an
+	// IPv6 /64) may make in an hour; 0: any number. It needs a visitor
+	// address to go by (ClientIPHeader, behind a proxy).
+	SignupsPerHour int
 	// VPSEgress says whose VPSs send all their internet traffic through a
 	// gateway, leaving from its address instead of the provider's home
 	// (decision 0044): optin (or empty), those whose owners turn it on;

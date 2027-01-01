@@ -256,7 +256,7 @@ func (s *Server) sandboxAuth(w http.ResponseWriter, r *http.Request) (sandboxCal
 	if strings.HasPrefix(k, sandboxKeyPrefix) && len(k) < 200 {
 		var used int64
 		err := s.db.QueryRow(`SELECT k.key_hash, k.prefix, k.user_id, COALESCE(u.org_id, ''), k.last_used_at FROM sandbox_keys k
-JOIN users u ON u.id = k.user_id WHERE k.key_hash = ? AND k.revoked_at = 0`, hashToken(k)).Scan(&c.keyHash, &c.prefix, &c.user, &c.org, &used)
+JOIN users u ON u.id = k.user_id WHERE k.key_hash = ? AND k.revoked_at = 0 AND u.suspended_at = 0`, hashToken(k)).Scan(&c.keyHash, &c.prefix, &c.user, &c.org, &used)
 		if err == nil {
 			if now := nowMS(); now-used > time.Minute.Milliseconds() {
 				s.db.Exec(`UPDATE sandbox_keys SET last_used_at = ? WHERE key_hash = ?`, now, c.keyHash)

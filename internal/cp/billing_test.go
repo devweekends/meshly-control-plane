@@ -233,14 +233,14 @@ func TestStartNeedsAnHourOfCredits(t *testing.T) {
 func TestStopAtZero(t *testing.T) {
 	s, base, mails := withMail(t, nil)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	bob := newDesktop(t, base)
-	signup(t, bob, "bob@example.com", roleProvider, "")
+	welcomed(t, s, bob, "bob@example.com", roleProvider)
 	_, key := promise(t, bob, "bob-laptop")
 	m := enroll(t, base, key, "bob-laptop")
 	m.sync(proto.SyncRequest{})
 	carol := newWeb(t, base)
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
 
 	// An app, a VPS and a job run, all on Bob's machine and paid by Carol.
 	if code := carol.do("POST", "/api/v1/deployments", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80, "size": "medium"}, nil); code != 200 {
@@ -392,9 +392,9 @@ func TestStopAtZero(t *testing.T) {
 func TestOwnMachineIsNotSpending(t *testing.T) {
 	s, base, mails := withMail(t, nil)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	bob := newDesktop(t, base)
-	b := signup(t, bob, "bob@example.com", roleProvider, "")
+	b := welcomed(t, s, bob, "bob@example.com", roleProvider)
 	_, key := promise(t, bob, "bob-laptop")
 	m := enroll(t, base, key, "bob-laptop")
 	m.sync(proto.SyncRequest{})
@@ -451,9 +451,9 @@ func TestSandboxesAtZero(t *testing.T) {
 	s, base, mails := withMail(t, nil)
 	sandboxRegistry(t, s)
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	alice := newWeb(t, base)
-	a := signup(t, alice, "alice@example.com", roleConsumer, "")
+	a := welcomed(t, s, alice, "alice@example.com", roleConsumer)
 	var k sandboxKeyView
 	alice.do("POST", "/api/v1/sandbox-keys", map[string]string{"name": "x"}, &k)
 	if _, err := s.db.Exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, status, last_seen, synced_at, created_at, role, labs, sandboxes, sandbox_trusted)
@@ -511,9 +511,9 @@ func TestStorageIsCharged(t *testing.T) {
 		c.Billing.DiskRate, c.Billing.SnapshotRate, c.Billing.IPRate = 1, 0.5, 140
 	})
 	admin := newWeb(t, base)
-	signup(t, admin, "admin@example.com", roleConsumer, "")
+	welcomed(t, s, admin, "admin@example.com", roleConsumer)
 	amy := newWeb(t, base)
-	a := signup(t, amy, "amy@example.com", roleConsumer, "")
+	a := welcomed(t, s, amy, "amy@example.com", roleConsumer)
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := s.db.Exec(q, args...); err != nil {

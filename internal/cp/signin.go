@@ -529,7 +529,15 @@ func (s *Server) addSignin(userID string, id identity) bool {
 		return false
 	}
 	for _, email := range id.emails {
-		s.db.Exec(`UPDATE users SET email_verified = TRUE WHERE id = ? AND email = ?`, userID, email)
+		res, err := s.db.Exec(`UPDATE users SET email_verified = TRUE WHERE id = ? AND email = ?`, userID, email)
+		if err != nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 1 { // the account's own email: no link needed
+			if _, err := s.grantWelcome(s.db, userID); err != nil {
+				log.Printf("accounts: welcome credits for %s: %v", userID, err)
+			}
+		}
 	}
 	return true
 }
@@ -541,9 +549,14 @@ func (s *Server) signInAs(w http.ResponseWriter, r *http.Request, userID string,
 		signinBack(w, r, signinFlow{}, "failed")
 		return
 	}
+	if u.Suspended > 0 {
+		s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: id.provider, Detail: "suspended"})
+		signinBack(w, r, signinFlow{}, "suspended")
+		return
+	}
 	s.db.Exec(`UPDATE sign_ins SET label = ? WHERE provider = ? AND subject = ?`, id.label, id.provider, id.subject) // a renamed GitHub login
 	s.keepGitHub(u.ID, id)
-	http.SetCookie(w, cookie(r, s.newSession(u.ID, "web"), int(sessionTTL.Seconds())))
+	http.SetCookie(w, cookie(r, s.newSession(r, u.ID, "web"), int(sessionTTL.Seconds())))
 	s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSignin, Method: id.provider})
 	expireOldCookie(w, r)
 	dropCookie(w, r, pendingCookie, securePendingCookie)
@@ -608,12 +621,16 @@ type providerView struct {
 type signinsView struct {
 	Password  bool           `json:"password"`
 	Providers []providerView `json:"providers"`
+	// NewEmail is the address the account changes to once it is confirmed.
+	NewEmail string `json:"new_email,omitempty"`
 }
 
 func (s *Server) signinsOf(userID string) signinsView {
 	var hash string
 	s.db.QueryRow(`SELECT pass_hash FROM users WHERE id = ?`, userID).Scan(&hash)
 	v := signinsView{Password: hash != ""}
+	s.db.QueryRow(`SELECT email FROM email_links WHERE user_id = ? AND kind = ? AND used_at = 0 AND expires_at > ?
+ORDER BY created_at DESC LIMIT 1`, userID, emailChange, nowMS()).Scan(&v.NewEmail)
 	labels := map[string]string{}
 	if rows, err := s.db.Query(`SELECT provider, label FROM sign_ins WHERE user_id = ?`, userID); err == nil {
 		for rows.Next() {
@@ -683,18 +700,8 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 		return
 	}
 	now := time.Now()
-	keys := signinKeys("login", s.emailKey(u.Email), s.trustedIP(r))
-	if old != "" {
-		if wait := s.waitFor(keys, now); wait > 0 {
-			tooMany(w, wait, "too many wrong passwords")
-			return
-		}
-		if !passwordMatches(old, req.Current) {
-			s.failed(keys, now)
-			s.logSecurity(r, secEvent{UserID: u.ID, Kind: evSigninFailed, Method: methodPassword, Detail: "wrong current password, changing it"})
-			fail(w, 403, "your current password is not right")
-			return
-		}
+	if old != "" && !s.provedPassword(w, r, u, old, req.Current, "changing it") {
+		return
 	}
 	if p := s.newPasswordProblem(r.Context(), req.Password, old); p != "" {
 		fail(w, 400, p)
@@ -713,6 +720,7 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request, u acc
 		s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, u.ID, hashToken(sessionToken(r)))
 	}
 	s.db.Exec(`UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at = 0`, now.UnixMilli(), u.ID)
+	s.endEmailChange(s.db, u.ID)
 	s.sendMail(s.changedMail(u.Email, name, old == "", false, r, now))
 	log.Printf("accounts: %s set a password", u.Email)
 	kind := evPasswordChanged

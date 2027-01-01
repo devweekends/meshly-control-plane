@@ -76,7 +76,7 @@ These protect the people already on the platform. The first group was verified o
 | A machine can write metric samples for another machine's copy | Check that the copy belongs to the machine |
 | A forged first `X-Forwarded-For` entry is recorded as the machine's IP | Take the real client IP from the trusted proxy only |
 | A leaked organization server key gets real secrets with no approval | Admin approval for new servers; token rotation with reuse detection |
-| No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys. **Sign-in, reset codes and reset emails built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)); keys and deploys still to do |
+| No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys. **Sign-in, reset codes and reset emails built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)); **sign-ups built 2027-01-01** ([0078](decisions/0078-confirm-an-email-before-the-welcome-credits.md)); keys and deploys still to do |
 | `/v1/*` is public behind one fixed token | Close it |
 | Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
 | All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |

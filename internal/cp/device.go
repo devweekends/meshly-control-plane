@@ -191,7 +191,7 @@ func (s *Server) handleDeviceAnswer(w http.ResponseWriter, r *http.Request, u ac
 	result := map[string]any{"server": s.publicURL(), "email": u.Email}
 	switch d.Purpose {
 	case "login":
-		result["token"] = s.newSession(u.ID, "cli")
+		result["token"] = s.newSessionFrom(u.ID, "cli", d.IP, "")
 		// The CLI's own address and terminal, not the browser that allowed it.
 		allowedFrom := s.trustedIP(r)
 		if allowedFrom == "" {

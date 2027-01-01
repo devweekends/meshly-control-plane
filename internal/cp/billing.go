@@ -91,7 +91,11 @@ func (s *Server) refuseNoCredits(w http.ResponseWriter, userID, what string) boo
 	if !s.outOfCredits(userID) {
 		return false
 	}
-	s.noCredits(w, userID, 0, "your account has no credits left, so "+what+": add credits on the Credits page")
+	why := "your account has no credits left, so " + what + ": add credits on the Credits page"
+	if u, err := s.accountByID(userID); err == nil && u.CreditsHeld {
+		why = "confirm your email to get your " + creditWords(welcomeMC) + " free credits first: until then " + what + ". The link is in the email we sent to " + u.Email + "; your Account page can send it again"
+	}
+	s.noCredits(w, userID, 0, why)
 	return true
 }
 
@@ -142,9 +146,13 @@ func spendOf(spec workloadSpec) int64 {
 
 // refusePaused answers a change to an app the stop at zero paused (409), and
 // makes sure it comes back at once if the person has credits again.
-func (s *Server) refusePaused(w http.ResponseWriter, state string) bool {
-	if state != "paused" {
+func (s *Server) refusePaused(w http.ResponseWriter, rec workloadRec) bool {
+	if rec.state != "paused" {
 		return false
+	}
+	if rec.held == heldSuspended {
+		fail(w, 409, "this app is paused: "+suspendedNote)
+		return true
 	}
 	s.kickBilling()
 	fail(w, 409, "this app is paused because its account ran out of credits: add credits and it starts again by itself within a minute")
@@ -210,6 +218,7 @@ func (s *Server) kickBilling() {
 // credits run out, but nothing of theirs stops: stopping saves them nothing.
 func (s *Server) billingOnce(now int64) error {
 	s.expirePayments(now)
+	s.holdAllSuspended(now) // who is suspended is left out below (suspend.go)
 	if err := s.storageOnce(now); err != nil {
 		log.Printf("billing: storage: %v", err)
 	}
@@ -225,7 +234,7 @@ SELECT p.id, u.email, u.name, COALESCE(b.balance_mc, 0),
   COALESCE((SELECT SUM(` + rate + `) FROM leases l WHERE l.consumer_id = p.id AND l.end_at = 0 AND l.org_id IS NULL
     AND l.provider_id != p.id), 0),
   COALESCE(st.out_since, 0), COALESCE(st.held_at, 0), COALESCE(st.low_mailed_at, 0), COALESCE(st.out_mailed_at, 0)
-FROM payers p JOIN users u ON u.id = p.id LEFT JOIN credit_balances b ON b.user_id = p.id
+FROM payers p JOIN users u ON u.id = p.id AND u.suspended_at = 0 LEFT JOIN credit_balances b ON b.user_id = p.id
   LEFT JOIN billing_status st ON st.user_id = p.id`)
 	if err != nil {
 		return err
@@ -475,35 +484,10 @@ func (s *Server) billingBack(p payer, now int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE workloads SET state = 'active', held = '' WHERE created_by = ? AND held = ? AND state = 'paused'`, p.id, heldCredits)
+	wake, apps, on, err := s.startHeld(tx, p.id, heldCredits, "started again: its owner has credits again", now)
 	if err != nil {
 		return err
 	}
-	apps, _ := res.RowsAffected()
-	rows, err := tx.Query(`UPDATE vps SET power = 'on', held = '', updated_at = ?,
-  state = CASE WHEN machine_id = '' AND state = 'stopped' THEN 'waiting' ELSE state END
-WHERE created_by = ? AND held = ? AND power = 'off' AND state NOT IN (?, ?) RETURNING id, machine_id`,
-		now, p.id, heldCredits, vpsDeleting, vpsLost)
-	if err != nil {
-		return err
-	}
-	type vm struct{ id, machine string }
-	var on []vm
-	for rows.Next() {
-		var v vm
-		rows.Scan(&v.id, &v.machine)
-		on = append(on, v)
-	}
-	rows.Close()
-	var wake []string
-	for _, v := range on {
-		vpsEvent(tx, v.id, "started again: its owner has credits again", now)
-		if v.machine != "" {
-			bumpVersion(tx, v.machine)
-			wake = append(wake, v.machine)
-		}
-	}
-	tx.Exec(`UPDATE vps SET held = '' WHERE created_by = ? AND held = ?`, p.id, heldCredits) // any deleted meanwhile
 	tx.Exec(`UPDATE billing_status SET out_since = 0, held_at = 0 WHERE user_id = ?`, p.id)
 	if err := tx.Commit(); err != nil {
 		return err
@@ -513,10 +497,45 @@ WHERE created_by = ? AND held = ? AND power = 'off' AND state NOT IN (?, ?) RETU
 	}
 	s.kickAssigner()
 	if p.heldAt > 0 {
-		log.Printf("billing: %s has credits again: %d app(s) and %d VPS(s) start again", p.email, apps, len(on))
-		s.sendMail(s.backMail(p, int(apps), len(on)))
+		log.Printf("billing: %s has credits again: %d app(s) and %d VPS(s) start again", p.email, apps, on)
+		s.sendMail(s.backMail(p, apps, on))
 	}
 	return nil
+}
+
+// startHeld starts again, in tx, the apps and VPSs that were stopped for why
+// (workloads.held, vps.held). It returns the machines to wake once tx commits
+// and how many of each.
+func (s *Server) startHeld(tx *sql.Tx, userID, why, event string, now int64) (wake []string, apps, vpss int, err error) {
+	res, err := tx.Exec(`UPDATE workloads SET state = 'active', held = '' WHERE created_by = ? AND held = ? AND state = 'paused'`, userID, why)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	n, _ := res.RowsAffected()
+	rows, err := tx.Query(`UPDATE vps SET power = 'on', held = '', updated_at = ?,
+  state = CASE WHEN machine_id = '' AND state = 'stopped' THEN 'waiting' ELSE state END
+WHERE created_by = ? AND held = ? AND power = 'off' AND state NOT IN (?, ?) RETURNING id, machine_id`,
+		now, userID, why, vpsDeleting, vpsLost)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	type vm struct{ id, machine string }
+	var on []vm
+	for rows.Next() {
+		var v vm
+		rows.Scan(&v.id, &v.machine)
+		on = append(on, v)
+	}
+	rows.Close()
+	for _, v := range on {
+		vpsEvent(tx, v.id, event, now)
+		if v.machine != "" {
+			bumpVersion(tx, v.machine)
+			wake = append(wake, v.machine)
+		}
+	}
+	tx.Exec(`UPDATE vps SET held = '' WHERE created_by = ? AND held = ?`, userID, why) // any deleted meanwhile
+	return wake, int(n), len(on), nil
 }
 
 // idsTx is the first column of a query's rows, in tx.

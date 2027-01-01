@@ -104,7 +104,7 @@ Sign-ins under way use a key made from `PIKO_SECRET`. Changing that secret only 
 
 ## Email and password resets
 
-The control plane emails people who forgot their password, through Resend ([0043](decisions/0043-reset-a-forgotten-password.md)). Without a key, **Forgot password?** is hidden and nothing else changes.
+The control plane emails people who forgot their password or must confirm an address, through Resend ([0043](decisions/0043-reset-a-forgotten-password.md), [0078](decisions/0078-confirm-an-email-before-the-welcome-credits.md)). Without a key, **Forgot password?** is hidden, new accounts get their welcome credits without confirming, and nobody can change their email.
 
 1. **Verify the domain in Resend.** Under **Domains**, add `meshlycloud.com`. Resend lists the DNS records it needs: SPF (TXT and MX on a `send` name) and DKIM (TXT `resend._domainkey`). The Cloudflare admin adds them exactly as listed; TXT and MX records are never proxied. Also add DMARC, which Gmail and Yahoo expect: TXT `_dmarc` = `v=DMARC1; p=none;`, tightened to `p=quarantine` once mail flows well. Then press **Verify** in Resend. Until it says Verified, Resend refuses to send from the domain, and the log says so.
 2. **Make a key that can only send.** Under **API Keys**, create one with **Sending access**, limited to `meshlycloud.com`. Revoke any key that was ever pasted into a chat, a ticket or a file.
@@ -128,12 +128,13 @@ The control plane emails people who forgot their password, through Resend ([0043
 
    Then use **Forgot password?** with your own address. If a reset never arrives, the log has Resend's reason, for example a domain that isn't verified.
 
-Resend's free plan sends 100 emails a day and 3,000 a month; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
+Resend's free plan sends 100 emails a day and 3,000 a month, and every password sign-up sends one; past that the emails fail until the plan is upgraded. The server's own limits are in the decision. Reset codes and the email keys of the limits use a key made from `PIKO_SECRET`: changing it only voids resets under way. **Never set `MAIL_LOG` in production**: it writes reset links to the log, and whoever reads them can take the accounts.
 
 ## Visitors' addresses and the security log
 
 The control plane believes a visitor's address only from a header nginx writes ([0055](decisions/0055-security-log.md)). Without it:
 - the limits on guessing passwords count per email only, never per address ([0043](decisions/0043-reset-a-forgotten-password.md));
+- nothing limits how many accounts one network makes (`SIGNUPS_PER_HOUR`, default 5; raise it for a day when a class or an office signs up together);
 - the security log keeps rows with no address;
 - VPS links can't be limited to some addresses ([0042](decisions/0042-vps-link-allow-lists.md)).
 
@@ -165,6 +166,8 @@ The control plane believes a visitor's address only from a header nginx writes (
   ```bash
   sudo -u postgres psql -d cc -c "SELECT to_timestamp(e.at/1000) AS at, e.kind, e.method, e.ip, e.detail FROM security_events e JOIN users u ON u.id = e.user_id WHERE u.email = 'someone@example.com' ORDER BY e.at"
   ```
+
+**Stop someone.** **Admin > People**, open the person, **Suspend** ([0079](decisions/0079-suspend-an-account.md)). It stops all they run and deletes nothing; **Restore** starts it again. Their machines stay in the pool: remove those on **Machines**.
 
 **How long things are kept:**
 - The security log keeps a year.
