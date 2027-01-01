@@ -103,33 +103,33 @@ func (a *App) sized(size, why string) {
 // --- Node
 
 type nodeFramework struct {
-	id, name, kind, dep, size string
+	id, name, kind, dep string
 }
 
 // nodeFrameworks: the first whose package is a dependency wins, so the ones
 // built on top of others come first.
 var nodeFrameworks = []nodeFramework{
-	{"nextjs", "Next.js", KindFullstack, "next", "medium"},
-	{"nuxt", "Nuxt", KindFullstack, "nuxt", "medium"},
-	{"remix", "Remix", KindFullstack, "@remix-run/node", "medium"},
-	{"react-router", "React Router", KindFullstack, "@react-router/dev", ""},
-	{"tanstack-start", "TanStack Start", KindFullstack, "@tanstack/react-start", ""},
-	{"sveltekit", "SvelteKit", KindFullstack, "@sveltejs/kit", ""},
-	{"astro", "Astro", KindFrontend, "astro", ""},
-	{"gatsby", "Gatsby", KindFrontend, "gatsby", ""},
-	{"docusaurus", "Docusaurus", KindFrontend, "@docusaurus/core", ""},
-	{"angular", "Angular", KindFrontend, "@angular/core", ""},
-	{"nestjs", "NestJS", KindBackend, "@nestjs/core", ""},
-	{"strapi", "Strapi", KindBackend, "@strapi/strapi", "medium"},
-	{"adonis", "AdonisJS", KindBackend, "@adonisjs/core", ""},
-	{"fastify", "Fastify", KindBackend, "fastify", ""},
-	{"hono", "Hono", KindBackend, "hono", ""},
-	{"koa", "Koa", KindBackend, "koa", ""},
-	{"hapi", "hapi", KindBackend, "@hapi/hapi", ""},
-	{"express", "Express", KindBackend, "express", ""},
-	{"vite", "Vite", KindFrontend, "vite", ""},
-	{"cra", "Create React App", KindFrontend, "react-scripts", ""},
-	{"vue-cli", "Vue CLI", KindFrontend, "@vue/cli-service", ""},
+	{"nextjs", "Next.js", KindFullstack, "next"},
+	{"nuxt", "Nuxt", KindFullstack, "nuxt"},
+	{"remix", "Remix", KindFullstack, "@remix-run/node"},
+	{"react-router", "React Router", KindFullstack, "@react-router/dev"},
+	{"tanstack-start", "TanStack Start", KindFullstack, "@tanstack/react-start"},
+	{"sveltekit", "SvelteKit", KindFullstack, "@sveltejs/kit"},
+	{"astro", "Astro", KindFrontend, "astro"},
+	{"gatsby", "Gatsby", KindFrontend, "gatsby"},
+	{"docusaurus", "Docusaurus", KindFrontend, "@docusaurus/core"},
+	{"angular", "Angular", KindFrontend, "@angular/core"},
+	{"nestjs", "NestJS", KindBackend, "@nestjs/core"},
+	{"strapi", "Strapi", KindBackend, "@strapi/strapi"},
+	{"adonis", "AdonisJS", KindBackend, "@adonisjs/core"},
+	{"fastify", "Fastify", KindBackend, "fastify"},
+	{"hono", "Hono", KindBackend, "hono"},
+	{"koa", "Koa", KindBackend, "koa"},
+	{"hapi", "hapi", KindBackend, "@hapi/hapi"},
+	{"express", "Express", KindBackend, "express"},
+	{"vite", "Vite", KindFrontend, "vite"},
+	{"cra", "Create React App", KindFrontend, "react-scripts"},
+	{"vue-cli", "Vue CLI", KindFrontend, "@vue/cli-service"},
 }
 
 type packageJSON struct {
@@ -242,9 +242,6 @@ func (d *detector) node(a *App, f *folder) bool {
 		a.set(frameworkNode, "Node.js", KindBackend, "Node", "`package.json` with a way to start it, and no framework we recognize")
 	} else {
 		a.set(fw.id, fw.name, fw.kind, "Node", "`"+fw.dep+"` is in package.json")
-		if fw.size != "" {
-			a.sized(fw.size, fw.name+" uses more memory than the smallest size has")
-		}
 	}
 	if static {
 		a.Kind = KindFrontend
@@ -513,7 +510,6 @@ func (d *detector) ruby(a *App, f *folder) bool {
 		a.Start = "bundle exec bin/rails server -b 0.0.0.0 -p ${PORT:-3000}"
 		a.why("Start", "Railpack's way of starting Rails")
 		a.why("Port", "Railpack starts it on $PORT")
-		a.sized("medium", "Rails needs more memory than a small app has")
 	case usesDep(text, "sinatra"):
 		a.set("sinatra", "Sinatra", KindBackend, "Ruby", "`sinatra` is in the Gemfile")
 	case f.has("config.ru"):
@@ -580,7 +576,7 @@ func (d *detector) java(a *App, f *folder) bool {
 	} else {
 		a.set("java", "Java", KindBackend, "Java", "a Maven or Gradle build file")
 	}
-	a.sized("large", "a Java server needs more memory than the smaller sizes have")
+	a.sized("medium", "a Java server needs more memory than a small app has")
 	return true
 }
 

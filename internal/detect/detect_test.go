@@ -452,3 +452,18 @@ func TestProjectName(t *testing.T) {
 		}
 	}
 }
+
+// The size named is the smallest with the memory the framework needs: 512 MB
+// for Next.js and Rails, which a small app has, and 1 GB for Java.
+func TestSizes(t *testing.T) {
+	res := run(t, mapRepo{
+		"web/package.json": `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"15"}}`,
+		"shop/Gemfile":     `gem "rails"`,
+		"api/pom.xml":      `<artifactId>spring-boot-starter-web</artifactId>`,
+	})
+	for folder, want := range map[string]string{"web": "small", "shop": "small", "api": "medium"} {
+		if got := app(t, res, folder).Size; got != want {
+			t.Errorf("%s: size %s, want %s", folder, got, want)
+		}
+	}
+}
