@@ -2,7 +2,7 @@
 
 How the live platform is put together, and how to update and recover it. Secret values and the main server's public IP are deliberately not here: get the IP from the AWS console (the instance named `multivendor`).
 
-Only Taimoor deploys to the live server.
+Nobody deploys to the live server by hand: a merge to `main` goes live by itself ([automatic deploys](#automatic-deploys)).
 
 ## What runs where
 
@@ -287,6 +287,37 @@ sudo cat /var/backups/meshly/before-<commit>-<time>.dump | sudo -u postgres pg_r
 sudo install -m 755 /opt/meshly/bin/controlplane.prev /opt/meshly/bin/controlplane
 sudo systemctl start meshly-cp
 ```
+
+## A staging server
+
+**Not running yet: it needs a server.** `dev` goes there by itself, as `main` goes to the live site ([0075](decisions/0075-a-staging-server-from-one-command.md)).
+
+1. **A server:** AWS EC2, Amazon Linux 2023, x86-64, t3.small (2 GB), 20 GB of disk, with an Elastic IP. Its security group: 80 and 443 from everywhere, SSH from your own address. Never the live server.
+2. **DNS** at Cloudflare: two A records with that address, `staging` and `*.staging`, both **DNS only** (grey cloud). Cloudflare's free certificate doesn't cover names two levels down, such as `app.staging.meshlycloud.com`, so the server gets its own from Let's Encrypt.
+3. **A GitHub token** like the live server's ([set it up](#set-it-up), step 1), but a second one, so either can be revoked alone.
+4. **Bring `dev` up to `main`** and wait for its CI: the server needs a bundle from the last 7 days.
+5. From your own computer:
+
+   ```bash
+   bash scripts/ops/staging.sh ec2-user@SERVER staging.meshlycloud.com -i KEY.pem
+   ```
+
+   It installs everything, asks for the token, checks the bundle, and deploys after your `yes`.
+6. **Sign up at once:** the first account becomes the admin, and the address is public as soon as it has a certificate.
+
+After that, a merge to `dev` is on staging about 15 minutes later. The commands in [Day to day](#day-to-day) work there too.
+
+**Settings.** The script writes `/etc/meshly/meshly.env` with the addresses and new secrets. Never copy the live server's. These stay off until you add them there, each with staging's own account or key, and restart `meshly-cp`:
+
+| Setting | For | Staging's address in it |
+|---|---|---|
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Sign in with Google | redirect URI `https://staging.meshlycloud.com/api/v1/auth/google/callback` |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_KEY`, `GITHUB_WEBHOOK_SECRET` | Connect GitHub: a second GitHub App | callback `https://staging.meshlycloud.com/api/v1/github/callback` |
+| `RESEND_API_KEY`, `MAIL_FROM` | Emails and password resets | a sender on a domain Resend has verified |
+| `REGISTRY_URL`, `REGISTRY_HOST` | Apps built from source: also needs a registry and a builder | |
+| `VPS_COPIES` and its keys | VPS copies | a bucket of its own |
+
+**Machines:** a Linux server joins staging with the command from staging's own dashboard. The Windows and Mac apps always join the live site, because its address is built into them: don't test them from staging's download page.
 
 ## Update the control plane and downloads
 
