@@ -121,6 +121,15 @@ type Config struct {
 	// community, every VPS in the community cloud as well; all, every VPS.
 	// It applies once a gateway is set up.
 	VPSEgress string
+	// VPSPublicIPs is how many public addresses of their own one person's
+	// VPSs may hold at once (decision 0044); 0, the default since decision
+	// 0071, gives out no more: VPSs are reached through shared doors instead
+	// (links, the SSH door, forwarded ports). Addresses already given stay.
+	VPSPublicIPs int
+	// SSHDoor is where the SSH door listens (decision 0071), e.g. :2222;
+	// empty: no door. SSHDoorHost is what people type to reach it, e.g.
+	// ssh.meshlycloud.com:2222 (empty: PublicURL's host and SSHDoor's port).
+	SSHDoor, SSHDoorHost string
 	// SandboxEgress is the same for sandboxes with the internet (decision
 	// 0064): optin (or empty), those made with internet.fixed_address;
 	// community, every community-cloud sandbox as well; all, every sandbox.
@@ -171,6 +180,10 @@ type Server struct {
 	labLogSeen sync.Map
 	labKeyUse  sync.Map
 	labTerms   atomic.Int64
+	// labPrefetch is the labs' downloads lab machines get ahead, read at
+	// most once a minute (labprefetch.go).
+	labPrefetch labPrefetchCache
+
 	imageLimit *egressLimiter // the deploy form's image look-ups, per person
 	// commitOf asks GitHub which commit a branch points to (builds.go); tests
 	// put a fake here.

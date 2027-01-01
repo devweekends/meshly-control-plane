@@ -529,7 +529,8 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	for _, m := range machines {
 		mem += m.MemMB
 	}
-	where, ok := s.labMachineWithRoom(mem, key.org, arches, labNeeds{})
+	downloads := labDownloads(machines)
+	where, ok := s.labMachineWithRoom(mem, key.org, arches, labNeeds{downloads: downloads, cluster: labRunsCluster(machines)})
 	if !ok {
 		labFail(w, http.StatusServiceUnavailable, "no_capacity", "no lab machine that may run this lab's images ("+labCPUs(arches)+") has room for it right now")
 		return
@@ -551,9 +552,9 @@ WHERE COALESCE(org_id, '') = ? AND learner = ? AND lab_slug = ? AND state IN ('s
 	}
 	spec, _ := json.Marshal(machines)
 	id := newLabID()
-	_, err = s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, lab_version, payer_id, spec, mem_mb, arches, state, progress,
-  idle_seconds, created_at, expires_at, last_active_at) VALUES (?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?)`,
-		id, nullStr(key.org), req.Learner, req.Lab.Slug, req.Lab.Version, key.payer, string(spec), mem, arches, idle, now, now+int64(limit)*1000, now)
+	_, err = s.db.Exec(`INSERT INTO lab_sessions(id, org_id, learner, lab_slug, lab_version, payer_id, spec, mem_mb, arches, downloads, state, progress,
+  idle_seconds, created_at, expires_at, last_active_at) VALUES (?,?,?,?,?,?,?,?,?,?,'starting','{"step":"queued","percent":0}',?,?,?,?)`,
+		id, nullStr(key.org), req.Learner, req.Lab.Slug, req.Lab.Version, key.payer, string(spec), mem, arches, downloads, idle, now, now+int64(limit)*1000, now)
 	if err != nil {
 		// Two creates raced for the same learner and lab: answer the winner.
 		if l, err2 := scanLab(s.db.QueryRow(`SELECT `+labCols+` FROM lab_sessions
@@ -1164,6 +1165,38 @@ type labNeeds struct {
 	// or one with a volume to make from its copies, needs a machine that
 	// does both (decision 0067).
 	copies bool
+	// downloads: a lab session's downloads (comma-separated
+	// proto.LabDownloadKey, labprefetch.go). Machines that hold them are
+	// tried first: the session's first start there needs no network.
+	downloads string
+	// cluster: a lab session whose setup starts a Kubernetes control plane
+	// (labRunsCluster) goes to a machine that isn't a Mac first, even one
+	// without its downloads.
+	cluster bool
+}
+
+// labClusterRE finds the start of a Kubernetes control plane in a lab
+// machine's build, setup or boot: Edorax's Kubernetes labs run kwokctl; k3s,
+// kind, kubeadm and minikube start one too.
+var labClusterRE = regexp.MustCompile(`\bkwokctl\b|\bk3s\b|\bkind\s+create\s+cluster\b|\bkubeadm\s+init\b|\bminikube\s+start\b`)
+
+// labRunsCluster: one of a lab's machines starts a Kubernetes control plane.
+// On a Mac such a lab's setup takes minutes, or fails: its lab machine runs
+// in a VM inside the Mac's VM (Apple's nested virtualization), where each
+// page of guest memory touched for the first time costs about 75 to 300 us
+// instead of under 1 us, and a control plane (etcd, the API server, the
+// controller manager, the scheduler, kwok) touches hundreds of MB as it
+// starts. Measured on 2027-01-01 on an M5 Mac: one Kubernetes lab's setup
+// took 455 s and failed in its lab machine, and 7 s in a container with one
+// CPU and the same memory on the same Mac. The same labs start in 40 to 130 s
+// on an x86 server under PVM.
+func labRunsCluster(machines []proto.LabMachineSpec) bool {
+	for _, m := range machines {
+		if labClusterRE.MatchString(m.Build) || labClusterRE.MatchString(m.Setup) || labClusterRE.MatchString(m.Boot) {
+			return true
+		}
+	}
+	return false
 }
 
 // labMachineWithRoom is an online lab machine with memory for mem MB more
@@ -1171,8 +1204,7 @@ type labNeeds struct {
 // agent too old to say is amd64): one of the organization's own servers
 // (first: nobody pays there), or a community machine whose owner shares it
 // with labs (org "" gets community machines only). Another organization's
-// never. Then a machine that isn't a Mac goes first: a Mac's lab machines run
-// in a VM inside its VM, and are slower. Then the one with the most room.
+// never. Then the one with the most room, after the preferences below.
 // An agent sandbox (sandboxes.go) goes only to a machine whose guest agent
 // answers the sandbox ops and that the platform's admin trusts with them;
 // one with the internet only to a machine that can give it and whose owner
@@ -1184,8 +1216,22 @@ type labNeeds struct {
 // them, and the one that keeps them once they are kept (decision 0066); one
 // that starts again elsewhere, or whose volume is made from its copies,
 // only to a machine that can (decision 0067).
+//
+// A lab session goes only to a machine that has downloaded the labs, when its
+// agent downloads them ahead (labprefetch.go), and first to one that holds
+// downloads, the session's (comma-separated proto.LabDownloadKey): the
+// session's first start there needs no network. Then first to one whose
+// /dev/kvm is the CPU's own: under PVM's (proto.LabsVMPVM) lab machines
+// start and run slower. Then first to a machine that isn't a Mac: a Mac's lab
+// machines run in a VM inside its VM, and are slower.
+//
+// A session that starts a Kubernetes control plane (needs.cluster) goes to a
+// machine that isn't a Mac before one that holds its downloads: on a Mac its
+// setup takes minutes or fails (labRunsCluster), while a first start
+// elsewhere only downloads. A Mac still takes it when no other machine has
+// room.
 func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds) (string, bool) {
-	only := ""
+	only := " AND (NOT m.labs_prefetch OR m.labs_ready)"
 	args := []any{proto.RoleLabs, org}
 	if needs.sandbox {
 		only = " AND m.sandboxes AND m.sandbox_trusted"
@@ -1215,14 +1261,19 @@ func (s *Server) labMachineWithRoom(mem int, org, arches string, needs labNeeds)
 			args = append(args, needs.machine)
 		}
 	}
+	notMac := ""
+	if needs.cluster {
+		notMac = "m.os = 'mac', "
+	}
 	rows, err := s.db.Query(`SELECT m.id FROM machines m
 WHERE m.role = ? AND m.labs AND m.status = 'online' AND m.synced_at > 0 AND (m.org_id IS NULL OR m.org_id = ?)`+only+`
   AND COALESCE(NULLIF(m.arch, ''), 'amd64') = ANY(string_to_array(?, ','))
   AND m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) >= ?
-ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), m.os = 'mac', m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
+ORDER BY m.org_id IS NULL, NOT (m.id = ANY(string_to_array(?, ','))), `+notMac+`NOT (string_to_array(m.labs_have, ',') @> string_to_array(?, ',')), m.labs_vm = 'pvm', m.os = 'mac',
+  m.mem_mb - COALESCE((SELECT SUM(l.mem_mb) FROM lab_sessions l
     WHERE l.machine_id = m.id AND l.state IN ('starting','ready') AND l.power = 'on'), 0) DESC
-LIMIT 20`, append(args, arches, mem, needs.prefer)...)
+LIMIT 20`, append(args, arches, mem, needs.prefer, needs.downloads)...)
 	if err != nil {
 		return "", false
 	}
@@ -1256,25 +1307,34 @@ func (s *Server) placeLabs() {
   on_timeout = 'pause', secrets != '', egress_token != '',
   template_id != '', COALESCE((SELECT t.machines FROM sandbox_templates t WHERE t.id = lab_sessions.template_id), ''), volumes != '',
   COALESCE((SELECT MIN(v.machine_id) FROM sandbox_volumes v WHERE v.session_id = lab_sessions.id AND v.machine_id <> ''), ''),
-  on_machine_loss = 'restart' OR EXISTS(SELECT 1 FROM sandbox_volumes v WHERE v.session_id = lab_sessions.id AND v.restore AND v.formatted) FROM lab_sessions
+  on_machine_loss = 'restart' OR EXISTS(SELECT 1 FROM sandbox_volumes v WHERE v.session_id = lab_sessions.id AND v.restore AND v.formatted), downloads,
+  CASE WHEN kind = 'lab' THEN spec ELSE '' END FROM lab_sessions
 WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_at`)
 	if err != nil {
 		log.Printf("labs: %v", err)
 		return
 	}
 	type waiting struct {
-		id, org, arches, kind, prefer, keeper              string // keeper: the machine that keeps its volumes
+		id, org, arches, kind, prefer, keeper, downloads   string // keeper: the machine that keeps its volumes
 		mem                                                int
 		created                                            int64 // or when it last started again (decision 0067)
 		restarted                                          bool
 		internet, pause, keys, egress, dockerfile, volumes bool
 		copies                                             bool // it restarts, or a volume is made from its copies (decision 0067)
+		cluster                                            bool // a lab that starts a Kubernetes control plane (labRunsCluster)
 	}
 	var ws []waiting
 	for rows.Next() {
 		var w waiting
+		var spec string
 		rows.Scan(&w.id, &w.org, &w.mem, &w.arches, &w.created, &w.restarted, &w.kind, &w.internet, &w.pause, &w.keys, &w.egress, &w.dockerfile, &w.prefer,
-			&w.volumes, &w.keeper, &w.copies)
+			&w.volumes, &w.keeper, &w.copies, &w.downloads, &spec)
+		if spec != "" {
+			var machines []proto.LabMachineSpec
+			if json.Unmarshal([]byte(spec), &machines) == nil {
+				w.cluster = labRunsCluster(machines)
+			}
+		}
 		ws = append(ws, w)
 	}
 	rows.Close()
@@ -1288,7 +1348,8 @@ WHERE state = 'starting' AND machine_id = '' AND power = 'on' ORDER BY created_a
 		}
 		// A template's build (decision 0065) goes where its sandboxes would.
 		machine, ok := s.labMachineWithRoom(w.mem, w.org, w.arches, labNeeds{sandbox: w.kind == "sandbox" || w.kind == "build", internet: w.internet, pause: w.pause,
-			secrets: w.keys, egress: w.egress, dockerfile: w.dockerfile, prefer: w.prefer, volumes: w.volumes, machine: w.keeper, copies: w.kind == "sandbox" && w.copies})
+			secrets: w.keys, egress: w.egress, dockerfile: w.dockerfile, prefer: w.prefer, volumes: w.volumes, machine: w.keeper, copies: w.kind == "sandbox" && w.copies,
+			downloads: w.downloads, cluster: w.cluster})
 		if !ok {
 			// One that started again waits for its volumes to move as well.
 			wait := labPlaceWait

@@ -447,6 +447,16 @@ CREATE TABLE IF NOT EXISTS vps_address_history(
   ip TEXT NOT NULL, kind TEXT NOT NULL, vps_id TEXT NOT NULL, vps_name TEXT NOT NULL, owner_id TEXT NOT NULL,
   start_at BIGINT NOT NULL, end_at BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS vps_address_history_ip ON vps_address_history(ip, start_at);
+-- Ports of a gateway's own shared address that lead to a VPS's port
+-- (decision 0071): one address for many VPSs instead of one each. A row
+-- stays once closed (vps_id ''), so a port is given again only after
+-- closed_at plus forwardCoolDown: whoever used it before is forgotten by then.
+CREATE TABLE IF NOT EXISTS vps_forwards(
+  gateway_id TEXT NOT NULL, proto TEXT NOT NULL, port INTEGER NOT NULL,
+  vps_id TEXT NOT NULL DEFAULT '', to_port INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+  opened_by TEXT NOT NULL DEFAULT '', opened_at BIGINT NOT NULL DEFAULT 0, closed_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (gateway_id, proto, port));
+CREATE INDEX IF NOT EXISTS vps_forwards_vps ON vps_forwards(vps_id);
 -- A person's SSH public keys: every one of them may log in to their VPSs.
 CREATE TABLE IF NOT EXISTS ssh_keys(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
@@ -529,6 +539,9 @@ CREATE TABLE IF NOT EXISTS vps_tickets(
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT '';
+-- What gives its lab machines /dev/kvm: 'pvm' (PVM's, in software), or ''
+-- for the CPU's own (proto.HostReport.LabsVM).
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_vm TEXT NOT NULL DEFAULT '';
 -- password_resets: a request to reset a forgotten password (passwordreset.go,
 -- decision 0043). email_key stands for the address (keyed hash), so requests
 -- for addresses with no account (kind 'none', no user) hold no address. Only
@@ -750,6 +763,24 @@ ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS on_machine_loss TEXT NOT NULL 
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS restarted_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS sandbox_copies BOOLEAN NOT NULL DEFAULT FALSE;
+-- Labs downloaded ahead (labprefetch.go): labs_prefetch, the machine's agent
+-- downloads the labs before it takes lab sessions; labs_ready, it has tried
+-- each listed download once; labs_have, the downloads it holds
+-- (proto.LabDownloadKey, comma-separated); labs_fetch, its last report (JSON)
+-- for the Labs page. A session's downloads are its machines' keys.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_prefetch BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_ready BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_have TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS labs_fetch TEXT NOT NULL DEFAULT '';
+ALTER TABLE lab_sessions ADD COLUMN IF NOT EXISTS downloads TEXT NOT NULL DEFAULT '';
+-- Use case requests (usecases.go): what someone asked for with the front
+-- page's form, and the address to answer to. state: new or done. user_id is
+-- set when they were signed in with that address.
+CREATE TABLE IF NOT EXISTS use_case_requests(
+  id TEXT PRIMARY KEY, email TEXT NOT NULL, need TEXT NOT NULL,
+  user_id TEXT, state TEXT NOT NULL DEFAULT 'new', created_at BIGINT NOT NULL,
+  done_at BIGINT NOT NULL DEFAULT 0, done_by TEXT);
+CREATE INDEX IF NOT EXISTS use_case_requests_new ON use_case_requests(created_at) WHERE state = 'new';
 `
 
 // active instance states hold capacity and are part of a machine's desired state.

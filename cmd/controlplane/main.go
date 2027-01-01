@@ -75,6 +75,9 @@ func main() {
 	flag.StringVar(&c.VPSLinkURL, "vps-link-url", envOr("VPS_LINK_URL", ""), "a shared VPS port's link, with {port} and {name} in its host, e.g. https://{port}-{name}.meshlycloud.com/ (env VPS_LINK_URL; empty = no links, decision 0036)")
 	flag.StringVar(&c.SandboxEgress, "sandbox-egress", envOr("SANDBOX_EGRESS", "optin"), "whose sandboxes with the internet leave from a gateway's fixed address once one runs: optin (those made with internet.fixed_address), community (every community-cloud sandbox too) or all (env SANDBOX_EGRESS, decision 0064)")
 	flag.StringVar(&c.VPSEgress, "vps-egress", envOr("VPS_EGRESS", "optin"), "whose VPSs send all their internet traffic through a gateway once one is set up: optin (their owners choose), community (every community-cloud VPS too) or all (env VPS_EGRESS, decision 0044)")
+	flag.IntVar(&c.VPSPublicIPs, "vps-public-ips", envInt("VPS_PUBLIC_IPS", 0), "how many public addresses of their own one person's VPSs may hold at once (env VPS_PUBLIC_IPS; 0 = give out none: VPSs are reached through links, the SSH door and forwarded ports, decision 0071)")
+	flag.StringVar(&c.SSHDoor, "ssh-door", envOr("SSH_DOOR", ""), "where the SSH door listens, e.g. :2222: ssh -J reaches any VPS through it with no address of its own (env SSH_DOOR; empty = no door, decision 0071)")
+	flag.StringVar(&c.SSHDoorHost, "ssh-door-host", envOr("SSH_DOOR_HOST", ""), "what people type to reach the SSH door, e.g. ssh.meshlycloud.com:2222, a name not behind Cloudflare's proxy (env SSH_DOOR_HOST; empty = -public-url's host and -ssh-door's port)")
 	flag.StringVar(&c.DomainsTarget, "domains-target", envOr("DOMAINS_TARGET", ""), "the name people point a custom domain's CNAME at, e.g. custom.meshlycloud.com (env DOMAINS_TARGET; empty = custom domains off)")
 	flag.StringVar(&c.DomainsHTTPS, "domains-https", envOr("DOMAINS_HTTPS", ""), "the HTTPS listener for custom domains, e.g. :443 (env DOMAINS_HTTPS; empty = none)")
 	flag.StringVar(&c.DomainsHTTP, "domains-http", envOr("DOMAINS_HTTP", ""), "a plain HTTP listener for custom domains, e.g. :80: answers Let's Encrypt's HTTP-01 challenges and redirects the rest to HTTPS (env DOMAINS_HTTP; empty = none)")
@@ -120,6 +123,15 @@ func main() {
 func envDuration(name string, def time.Duration) time.Duration {
 	if d, err := time.ParseDuration(os.Getenv(name)); err == nil && d > 0 {
 		return d
+	}
+	return def
+}
+
+// envInt is the whole number in the environment variable name, or def when
+// it is unset or not a number.
+func envInt(name string, def int) int {
+	if n, err := strconv.Atoi(os.Getenv(name)); err == nil && n >= 0 {
+		return n
 	}
 	return def
 }

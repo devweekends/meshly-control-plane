@@ -436,6 +436,8 @@ To try S3 locally, [versitygw](https://github.com/versity/versitygw) over a fold
 
 **The Labs page** (2026-12-28). Platform admins see the labs under **Platform > Labs** (`/admin/labs`): sessions running and starting, learners now, today, this week and in all, the lab machines with their owner, memory and whether the control plane reaches them, the service keys with their last call, five health checks, and the labs log. The log (the `lab_events` table) keeps two weeks of what happened to sessions, lab machines and terminals, and what the Labs API refused, with the same refusal at most once a minute. To give someone access, turn on **Platform admin** for them under **People**: that also gives them the rest of the platform. The deploy adds the table; nothing else to set up.
 
+**Labs downloaded ahead** (2026-12-31). A machine shared with labs now downloads what the labs need before it takes lab sessions: the images, packages and build tools of every lab run in the last 30 days, each once, the most used first. The control plane sends the list with each sync and sends a lab session only to a machine that has tried each download, first to one that holds that lab's. One that holds it starts the lab without downloading anything. The agent's builds share a cache of package lists, packages, versioned release files (such as kubectl) and kwok's cluster binaries, so what several labs need comes down once: for Edorax's labs, about 0.8 GB instead of 6 GB on one machine. The machine's owner sees the progress in the app's Edorax labs card and in `meshly status`; admins see it per machine on the Labs page. Agents from before this take sessions as before, after the machines that have downloaded. The deploy adds the columns; nothing else to set up. When no lab has run yet, there is nothing to download and machines take sessions at once.
+
 **Before turning on agent sandboxes** (2026-12-25, [0046](decisions/0046-agent-sandboxes.md)). Nothing runs until the admin trusts a machine, so the deploy itself changes nothing for people. Then:
 
 1. **nginx:** file uploads go up to 100 MiB, and a command's output streams. In the dashboard's `server` block, ahead of the catch-all `location /`:
@@ -627,6 +629,20 @@ Gateways ([0044](decisions/0044-vps-network-through-gateways.md)) carry VPSs' pr
    - starts `meshly-gateway.service`.
 6. **Check it is online.** Within a minute it shows **Online** in **Admin → Gateways**.
 
+### Ports of its address, and the SSH door
+
+Since [0071](decisions/0071-shared-doors-instead-of-an-address-each.md), VPSs need no address of their own. The internet reaches them through shared doors:
+
+- **Ports of the gateway's address.** An owner opens one of their VPS's ports on its **Networking** tab, and Meshly gives it a port of the gateway's own address, from 20000 to 32767. Open that range to the gateway in the provider's firewall (on AWS, its security group): **TCP and UDP 20000-32767 from anywhere**. Leave it out and visits never arrive.
+- **The SSH door** on the main server: `ssh -J ssh.meshlycloud.com:2222 root@myvps`. To turn it on:
+  1. Add `SSH_DOOR=:2222` and `SSH_DOOR_HOST=ssh.meshlycloud.com:2222` to `/etc/meshly/meshly.env`.
+  2. Point `ssh.meshlycloud.com` at the main server, **DNS only** (Cloudflare's proxy doesn't carry SSH).
+  3. Open **TCP 2222** in the main server's security group.
+  4. Restart `meshly-cp`. Its log says `ssh door listening on :2222`.
+
+  The door's host key comes from `SECRETS_KEY`: it stays the same across restarts, and changes only if that key does.
+- **No new public addresses.** `VPS_PUBLIC_IPS` is how many one person may hold; it is 0 unless set. Addresses already given stay until their owners give them back. To offer them again, as a paid extra say, set it (2 was the old number) and restart `meshly-cp`.
+
 ### Public addresses for VPSs
 
 - **Buy them from the gateway's own provider,** and add each one under its gateway in **Admin → Gateways**. Each person can give two of their VPSs one each, and move one between their VPSs. Every port of a VPS with its own address is open to the internet until its owner turns on its firewall (its **Security** tab, [0045](decisions/0045-vps-console-and-firewall.md)); the gateway then lets in only what its rules allow. Mail out on port 25 is never allowed.
@@ -760,7 +776,7 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 
 ## Backups
 
-Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encrypted file to an S3-style bucket: the database, `/etc/meshly`, and nginx's and Let's Encrypt's files ([0071](decisions/0071-off-server-backups.md)). App images aren't in it: build the apps again.
+Every 6 hours, [`meshly-backup`](../scripts/ops/meshly-backup.sh) sends one encrypted file to an S3-style bucket: the database, `/etc/meshly`, and nginx's and Let's Encrypt's files ([0073](decisions/0073-off-server-backups.md)). App images aren't in it: build the apps again.
 
 ### Turn them on
 

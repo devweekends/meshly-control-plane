@@ -1,4 +1,4 @@
-# 0071. Off-server backups: encrypted on the server, opened only elsewhere, and tested by restoring
+# 0073. Off-server backups: encrypted on the server, opened only elsewhere, and tested by restoring
 
 Status: Proposed · 2027-01-01 · Code: `scripts/ops/meshly-backup.sh`, `scripts/ops/backup-setup.sh`, `scripts/ops/restore.sh`
 

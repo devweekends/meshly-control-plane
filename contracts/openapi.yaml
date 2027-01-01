@@ -1269,6 +1269,47 @@ paths:
         "200": { content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
         "404": { description: no such payment }
         "409": { description: "it can't be done in its state (a paid one can't be confirmed again, only a paid one can be refunded)" }
+  /api/v1/use-cases:
+    post:
+      tags: [accounts]
+      summary: Ask for a use case that isn't on the front page's list
+      description: >-
+        Anyone may send one. The platform admin reads it with the email to answer to. 3 an hour per address and
+        10 an hour per visitor, then each further one waits (429 with Retry-After).
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, need]
+              properties:
+                email: { type: string }
+                need: { type: string, minLength: 10, maxLength: 2000 }
+      responses:
+        "201": { description: "{sent: true}" }
+        "400": { description: "not an email address, or what is needed is too short, too long or not plain text" }
+        "429": { description: too many requests; Retry-After says how long to wait }
+        "503": { description: too many are waiting to be read }
+  /api/v1/admin/use-cases:
+    get:
+      tags: [admin]
+      summary: Use case requests, new ones first (platform admin)
+      parameters: [{ name: state, in: query, schema: { type: string, enum: [new, done, all] } }]
+      responses:
+        "200": { content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/UseCaseRequest" } } } } }
+  /api/v1/admin/use-cases/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [admin]
+      summary: Mark a use case request done, or new again (platform admin)
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [state], properties: { state: { type: string, enum: [new, done] } } } } }
+      responses: { "200": { description: Changed }, "404": { description: no such request } }
+    delete:
+      tags: [admin]
+      summary: Delete a use case request and the address in it (platform admin)
+      responses: { "200": { description: Deleted }, "404": { description: no such request } }
   /api/v1/admin/machines/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     delete:
@@ -2175,6 +2216,16 @@ components:
         amount_minor: { type: integer, description: "the price in the currency's smallest unit (paisa, cents)" }
         currency: { type: string, description: "ISO 4217, such as PKR" }
         label: { type: string, description: "the price as people read it: PKR 1,000" }
+    UseCaseRequest:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string }
+        need: { type: string }
+        state: { type: string, enum: [new, done] }
+        member: { type: boolean, description: they were signed in with this address when they asked }
+        created: { type: integer, description: milliseconds }
+        done: { type: integer, description: milliseconds }
     Payment:
       type: object
       properties:
