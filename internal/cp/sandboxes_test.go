@@ -278,7 +278,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE, T
 	}
 	var paid int64
 	s.db.QueryRow(`SELECT COALESCE(-SUM(delta_mc), 0) FROM credit_ledger WHERE user_id = ? AND reason = ?`, aliceAcct.ID, "ran sandbox "+sb.ID+" (lab)").Scan(&paid)
-	if paid < 2*4*rateMC("lab") {
+	if paid < 4*rateMC("lab")*2/60 { // rateMC is an hour's
 		t.Fatalf("two minutes of a 512 MB, 1-core sandbox cost %d mc", paid)
 	}
 

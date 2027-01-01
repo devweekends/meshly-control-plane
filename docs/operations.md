@@ -757,15 +757,15 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
 
 | Setting | What it does | Default |
 |---|---|---|
-| `BILLING_PACKS` | What people can buy: `PKR 1000=40000, PKR 5000=220000` (a price, and the credits it buys) | empty: nobody can buy |
+| `BILLING_PACKS` | What people can buy: `USD 10=10000, USD 25=26000` (a price, and the credits it buys) | empty: nobody can buy |
 | `BILLING_BANK` | The account for bank transfers, Raast and wallets, as people should see it, lines between `\|`: `Meezan Bank\|Title: Meshly\|IBAN: PK00 MEZN 0000 0000 0000 0000\|Raast ID: 0300 0000000` | empty: no bank transfers |
 | `BILLING_SELLER` | Who sells, on receipts | Meshly |
 | `BILLING_GRACE` | How long a person may stay at zero before apps pause and VPSs power off; sandboxes end at once | `1h` |
-| `BILLING_DISK_RATE` | Credits an hour per GB of a VPS's disk, on or off | `1` |
-| `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.5` |
-| `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `60` |
+| `BILLING_DISK_RATE` | Credits an hour per GB of a VPS's disk, on or off | `0.088` |
+| `BILLING_SNAPSHOT_RATE` | Credits an hour per GB a snapshot holds | `0.055` |
+| `BILLING_IP_RATE` | Credits an hour for a public address given to a VPS | `4` |
 
-**Pick the pack price and the address rate together.** A credit is worth what a pack sells it for. At `PKR 1000=40000`, an app unit (60 credits an hour) costs about PKR 1.50 an hour, a 2-CPU, 4 GB sandbox about half of what E2B charges, and an address at 60 credits an hour about what AWS charges for one ($3.65 a month). Sell credits cheaper and raise `BILLING_IP_RATE` with them, or the addresses cost more than they bring in.
+**A credit is worth what a pack sells it for.** The rates are set for 1,000 credits to the dollar, so price packs near that: `USD 10=10000`, with a little extra on bigger ones. At that price an app unit costs about 0.9 cents an hour, and a VPS unit 0.2. An address at 4 credits an hour brings in about $2.90 a month; raise `BILLING_IP_RATE` when one costs you more. A rate or a pack set in `meshly.env` wins over the default, so when the defaults change, check that file too.
 
 **Confirming a payment.** Someone picks a pack and pays by transfer with its `MSH-…` reference; when they press **I've sent it**, every platform admin gets an email. Find the money in the bank account, then open **Admin, Payments** and press **Confirm** on the payment with that reference. They get the credits and an emailed receipt (`R-000001` onwards), and anything stopped for want of credits starts again within a minute. Money that came after the payment expired (14 days) or was cancelled can still be confirmed. **Refund** takes the credits back with a note they see; send the money back yourself.
 

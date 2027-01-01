@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/devweekends/meshly-control-plane/pkg/proto"
 )
@@ -24,19 +25,38 @@ import (
 // Credits are kept as millicredits (1 credit = 1000).
 
 const (
-	// ratePrimary is what one unit costs per minute while it serves.
-	ratePrimaryMC = 1000
+	// ratePrimaryMC is what one unit costs for an hour while it serves: an
+	// app's copy, a job's run, a lab session or a sandbox. Time is still
+	// billed by the minute or finer; an hour keeps the rates whole numbers.
+	ratePrimaryMC = 9000
 	// rateStandbyMC: a warm standby holds capacity but serves nobody.
-	rateStandbyMC = 250
+	rateStandbyMC = ratePrimaryMC / 4
+	// rateVPSMC: a VPS runs for weeks, so an hour of it costs less. Its disk,
+	// snapshots and address are charged apart (storagebill.go).
+	rateVPSMC = 2100
 	// welcomeMC is given to every new account, so a consumer can deploy at once.
-	welcomeMC = 500_000
+	welcomeMC = 1_000_000
+
+	hourMS = int64(time.Hour / time.Millisecond)
 )
 
+// rateMC is what one unit of a lease with this role costs an hour, in
+// millicredits.
 func rateMC(role string) int64 {
-	if role == "standby" {
+	switch role {
+	case "standby":
 		return rateStandbyMC
+	case "vps":
+		return rateVPSMC
 	}
 	return ratePrimaryMC
+}
+
+// leaseRateSQL is rateMC times a lease's units, in SQL: what a lease costs an
+// hour. prefix is the leases table's alias with its dot, or "".
+func leaseRateSQL(prefix string) string {
+	return fmt.Sprintf(`%[1]sunits * CASE %[1]srole WHEN 'standby' THEN %[2]d WHEN 'vps' THEN %[3]d ELSE %[4]d END`,
+		prefix, rateStandbyMC, rateVPSMC, ratePrimaryMC)
 }
 
 // openLease starts billing an instance that has started running (or has just
@@ -144,8 +164,8 @@ func (s *Server) billLease(b leaseBill, now int64) error {
 	}
 	// What the lease owes from its start to `to`, less what it owed at the
 	// last bill: each bill rounds down, but the roundings don't add up, so a
-	// lease's bills always sum to its whole time (3 run-minutes, 3 credits).
-	owed := func(t int64) int64 { return b.units * rateMC(b.role) * (t - b.start) / 60_000 }
+	// lease's bills always sum to its whole time.
+	owed := func(t int64) int64 { return b.units * rateMC(b.role) * (t - b.start) / hourMS }
 	if mc := owed(b.to) - owed(b.from); mc > 0 && !b.inOrg {
 		if b.consumer != "" {
 			if _, err := tx.Exec(`INSERT INTO credit_ledger(user_id, lease_id, delta_mc, reason, kind, at) VALUES(?,?,?,?,'usage',?)`,
@@ -182,23 +202,23 @@ type credits struct {
 }
 
 func (s *Server) creditsOf(userID string) credits {
-	var bal, earned, spent, spendMin, earnMin int64
+	var bal, earned, spent, spendHour, earnHour int64
 	s.db.QueryRow(`SELECT COALESCE(SUM(delta_mc), 0),
   COALESCE(SUM(delta_mc) FILTER (WHERE lease_id != '' AND delta_mc > 0), 0),
   COALESCE(SUM(-delta_mc) FILTER (WHERE lease_id != '' AND delta_mc < 0), 0)
 FROM credit_ledger WHERE user_id = ?`, userID).Scan(&bal, &earned, &spent)
 	// The rates the meter bills (rateMC), for the open leases: an app copy's
 	// or a VPS's. Inside an organization (org_id set) nobody pays.
-	rate := fmt.Sprintf(`units * CASE WHEN role = 'standby' THEN %d ELSE %d END`, rateStandbyMC, ratePrimaryMC)
+	rate := leaseRateSQL("")
 	if err := s.db.QueryRow(`SELECT
   COALESCE(SUM(`+rate+`) FILTER (WHERE consumer_id = ?), 0),
   COALESCE(SUM(`+rate+`) FILTER (WHERE provider_id = ?), 0)
 FROM leases WHERE end_at = 0 AND org_id IS NULL AND (consumer_id = ? OR provider_id = ?)`,
-		userID, userID, userID, userID).Scan(&spendMin, &earnMin); err != nil {
+		userID, userID, userID, userID).Scan(&spendHour, &earnHour); err != nil {
 		log.Printf("credits: rates for %s: %v", userID, err)
 	}
 	return credits{Balance: float64(bal) / 1000, Earned: float64(earned) / 1000, Spent: float64(spent) / 1000,
-		SpendPerHour: float64(spendMin*60) / 1000, EarnPerHour: float64(earnMin*60) / 1000}
+		SpendPerHour: float64(spendHour) / 1000, EarnPerHour: float64(earnHour) / 1000}
 }
 
 type ledgerEntry struct {
@@ -226,7 +246,8 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request, u account
 	}
 	writeJSON(w, 200, map[string]any{"credits": s.creditsOf(u.ID), "ledger": out,
 		"rates": map[string]any{"unit": map[string]int{"cpu_milli": unitCPU, "mem_mb": unitMem},
-			"per_unit_minute": float64(ratePrimaryMC) / 1000, "standby_per_unit_minute": float64(rateStandbyMC) / 1000,
+			"per_unit_hour": float64(ratePrimaryMC) / 1000, "standby_per_unit_hour": float64(rateStandbyMC) / 1000, "vps_per_unit_hour": float64(rateVPSMC) / 1000,
+			"per_unit_minute": float64(ratePrimaryMC) / 60_000, "standby_per_unit_minute": float64(rateStandbyMC) / 60_000, // for an older dashboard
 			"disk_gb_hour": s.cfg.Billing.DiskRate, "snapshot_gb_hour": s.cfg.Billing.SnapshotRate, "public_ip_hour": s.cfg.Billing.IPRate}})
 }
 
