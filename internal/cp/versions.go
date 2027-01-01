@@ -8,6 +8,7 @@ package cp
 // shown to its owner and the admins with the release to update to.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -119,4 +120,28 @@ func olderVersion(a, b []int) bool {
 		}
 	}
 	return false
+}
+
+// minLabAgent is the oldest agent release that lab sessions go to. Before
+// v0.1.1, a lab's first start on a machine could kill its Firecracker while it
+// saved the lab's snapshot (the memory limit of its container had no room for
+// the page cache the memory file goes through), and the learner saw
+// `Put "http://firecracker/snapshot/create": EOF`: on the live site on
+// 2026-12-28 and again on 2027-01-01, from a laptop whose agent was older than
+// v0.1.0. Raise it when a release fixes a fault that breaks labs.
+const minLabAgent = "v0.1.1"
+
+// labAgentTooOld says why a machine whose agent runs release have takes no
+// lab sessions, or "" when it may: it runs minLabAgent or later. A build from
+// no release (dev) is never held back, as updateTo never tells it to update.
+func labAgentTooOld(have string) string {
+	min := semver(minLabAgent)
+	if have == "" {
+		return fmt.Sprintf("Its agent is older than v0.1.0, and labs need %s or later: update it by setting the machine up again.", minLabAgent)
+	}
+	h := semver(have)
+	if h == nil || !olderVersion(h, min) {
+		return ""
+	}
+	return fmt.Sprintf("Its agent is %s, and labs need %s or later: update it (sudo meshly update, or the Meshly app's update).", have, minLabAgent)
 }

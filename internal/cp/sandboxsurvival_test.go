@@ -67,7 +67,7 @@ VALUES (?, ?, ?, 4000, ?, 'online', ?, ?, ?, 'labs', TRUE, TRUE, TRUE)`, m.id, m
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", Sandboxes: true, SandboxVolumes: true, SandboxCopies: copies}}
+		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", AgentVersion: "v0.2.1", Sandboxes: true, SandboxVolumes: true, SandboxCopies: copies}}
 		if _, _, err := recordCheckIn(tx, machine, req, "", nowMS()); err != nil {
 			t.Fatal(err)
 		}
