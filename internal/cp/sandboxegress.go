@@ -54,6 +54,24 @@ func (s *Server) egressGateway(orgID, userID string) (id, address string) {
 	return id, address
 }
 
+// readyGateway is egressGateway's gateway if it takes sandboxes'
+// connections (it reported its proxy's port and pin), else "": a gateway
+// added but not updated to one with the proxy, or with TCP 443 closed,
+// carries no sandbox's internet, so sandboxes mustn't be told they have it.
+func (s *Server) readyGateway(orgID, userID string) (id, address string) {
+	id, address = s.egressGateway(orgID, userID)
+	if id == "" {
+		return "", address
+	}
+	var port int
+	var pin string
+	s.db.QueryRow(`SELECT proxy_port, proxy_pin FROM gateways WHERE id = ?`, id).Scan(&port, &pin)
+	if port <= 0 || pin == "" {
+		return "", address
+	}
+	return id, address
+}
+
 // giveEgress gives sandbox id a token for its owner's gateway (inside tx),
 // making the owner's network if it is their first, and says which gateway to
 // wake once tx commits.
@@ -182,4 +200,4 @@ func (s *Server) egressMachines(org string) int {
 
 // errEgressNotYet: a sandbox asked for the internet on a platform with no
 // gateway running: sandboxes reach the internet only through one.
-var errEgressNotYet = errors.New(`sandboxes reach the internet only through Meshly's gateway, and none runs yet (the platform's admin starts one: Admin, Gateways): start this sandbox with "internet": false`)
+var errEgressNotYet = errors.New(`sandboxes reach the internet only through Meshly's gateway, and none takes their connections yet (the platform's admin runs an up-to-date meshly-gateway with TCP 443 open: Admin, Gateways): start this sandbox with "internet": false`)

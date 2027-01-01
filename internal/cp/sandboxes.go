@@ -802,8 +802,8 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	egress := internet || plan.fixed
 	noNet := ""
 	if egress && plan.netDefault && !keys && !plan.fixed {
-		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
-			noNet = "no internet: no Meshly gateway runs yet"
+		if gw, _ := s.readyGateway(c.org, c.user); gw == "" {
+			noNet = "no internet: no Meshly gateway takes sandboxes' connections yet"
 		} else if s.egressMachines(c.org) == 0 {
 			noNet = "no internet: no machine that runs sandboxes can send it through Meshly's gateway yet (their agents need an update)"
 		}
@@ -812,7 +812,7 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if egress {
-		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
+		if gw, _ := s.readyGateway(c.org, c.user); gw == "" {
 			field := "internet"
 			if plan.fixed {
 				field = "fixed_address"
@@ -1201,7 +1201,7 @@ func (s *Server) sandboxInternet(w http.ResponseWriter, r *http.Request, b sandb
 	// A sandbox's internet leaves only from its gateway (decision 0081): one
 	// made without the internet gets its token now.
 	if allow != nil && b.egress == "" {
-		if gw, _ := s.egressGateway(b.org, b.owner); gw == "" {
+		if gw, _ := s.readyGateway(b.org, b.owner); gw == "" {
 			labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "allow")
 			return
 		}
@@ -1732,7 +1732,7 @@ func (s *Server) sandboxListFiles(w http.ResponseWriter, r *http.Request, b sand
 // handleSandboxInfo: what the Sandboxes page shows: where the API is, the
 // templates and limits, and how many machines may run the person's sandboxes.
 func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u account) {
-	gateway, address := s.egressGateway(u.OrgID, u.ID)
+	gateway, address := s.readyGateway(u.OrgID, u.ID)
 	writeJSON(w, 200, map[string]any{
 		"api_url":                 s.publicURL() + "/sandbox/v1",
 		"templates":               sandboxTemplates,
