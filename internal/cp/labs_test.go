@@ -294,6 +294,7 @@ VALUES ('m-org', 'other-server', 'x2', 'u-pay', 'o-other', 4000, 4096, 'online',
 	sync := func(machine string, req proto.SyncRequest) {
 		t.Helper()
 		req.Host.Labs = true
+		req.Host.AgentVersion = "v0.2.1" // an agent that runs labs (minLabAgent)
 		if err := s.applySync(machine, &req, "127.0.0.1"); err != nil {
 			t.Fatal(err)
 		}

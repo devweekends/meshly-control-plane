@@ -612,7 +612,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", Sandboxes: sandboxes, SandboxInternet: internet}}
+		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", AgentVersion: "v0.2.1", Sandboxes: sandboxes, SandboxInternet: internet}}
 		if _, _, err := recordCheckIn(tx, "m-sb", req, "", nowMS()); err != nil {
 			t.Fatal(err)
 		}

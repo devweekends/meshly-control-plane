@@ -536,6 +536,8 @@ sudo systemctl restart meshly-cp
 
 ## Update an agent
 
+**Labs need an agent of v0.1.1 or later** (`minLabAgent` in `internal/cp/versions.go`). Before v0.1.1, a lab's first start on a machine could kill its Firecracker while it saved the lab's snapshot, and the learner saw `Put "http://firecracker/snapshot/create": EOF` (live, 2026-12-28 and 2027-01-01). The control plane sends no lab sessions to an older agent, or to one that says no version (older than v0.1.0), and the Labs page shows the machine with the reason and what to do. Raise `minLabAgent` when a release fixes another fault that breaks labs. Builds from no release (dev) are never held back.
+
 On a server that joined with `ccloud` (all of ours, before 2026-11-23). One that joined with `meshly join` uses `/usr/local/bin/meshly-agent` and `meshly-agent` instead:
 
 ```bash

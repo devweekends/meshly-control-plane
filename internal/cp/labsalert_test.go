@@ -170,3 +170,60 @@ VALUES ('m-1', 'one', 'x', 4000, 4096, 'online', ?, ?, 'linux')`, nowMS(), nowMS
 		t.Fatalf("after a sync from an agent that says nothing: %q", v)
 	}
 }
+
+// Lab sessions go only to agents of minLabAgent or later (versions.go): an
+// older one's lab machines killed Firecracker while a lab's first start saved
+// its snapshot. Such a machine takes none, and the Labs page says why.
+func TestLabsNeedMinimumAgent(t *testing.T) {
+	for have, held := range map[string]bool{
+		"":                 true, // older than v0.1.0: says nothing
+		"v0.1.0":           true,
+		"v0.0.9-dirty":     true,
+		"v0.1.1":           false,
+		"v0.1.1-3-gabc123": false,
+		"v0.2.1":           false,
+		"v0.2.2-test":      false,
+		"dev (abc123)":     false, // a build from no release
+	} {
+		if why := labAgentTooOld(have); (why != "") != held {
+			t.Errorf("labAgentTooOld(%q) = %q, held back: %v", have, why, held)
+		}
+	}
+
+	s, _ := newTestServer(t)
+	if _, err := s.db.Exec(`INSERT INTO machines(id, name, token_hash, cpu_milli, mem_mb, status, last_seen, created_at, os, role)
+VALUES ('m-1', 'one', 'x', 4000, 4096, 'online', ?, ?, 'linux', ?)`, nowMS(), nowMS(), proto.RoleLabs); err != nil {
+		t.Fatal(err)
+	}
+	labs := func(have, agentErr string) (bool, string) {
+		t.Helper()
+		if err := s.applySync("m-1", &proto.SyncRequest{Host: proto.HostReport{Labs: agentErr == "", LabsError: agentErr, LabsShare: true, Arch: "amd64", AgentVersion: have}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		var why string
+		if err := s.db.QueryRow(`SELECT labs, labs_error FROM machines WHERE id = 'm-1'`).Scan(&ok, &why); err != nil {
+			t.Fatal(err)
+		}
+		return ok, why
+	}
+	if ok, why := labs("", ""); ok || !strings.Contains(why, "older than v0.1.0") {
+		t.Fatalf("an agent from before v0.1.0: labs %v, %q", ok, why)
+	}
+	if ok, why := labs("v0.1.0", ""); ok || !strings.Contains(why, "v0.1.0, and labs need "+minLabAgent) {
+		t.Fatalf("v0.1.0: labs %v, %q", ok, why)
+	}
+	if _, ok := s.labMachineWithRoom(512, "", "amd64", labNeeds{}); ok {
+		t.Fatal("a lab session went to an agent too old for labs")
+	}
+	if ok, why := labs("v0.2.1", ""); !ok || why != "" {
+		t.Fatalf("v0.2.1: labs %v, %q", ok, why)
+	}
+	if id, _ := s.labMachineWithRoom(512, "", "amd64", labNeeds{}); id != "m-1" {
+		t.Fatalf("a lab session should go to the updated agent, went to %q", id)
+	}
+	// The agent's own reason stays when it can't run labs anyway.
+	if ok, why := labs("v0.1.0", "/dev/kvm doesn't open here"); ok || why != "/dev/kvm doesn't open here" {
+		t.Fatalf("v0.1.0 without /dev/kvm: labs %v, %q", ok, why)
+	}
+}
