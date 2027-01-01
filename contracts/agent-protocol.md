@@ -678,7 +678,7 @@ The control plane speaks these calls to the guest through the lab stream above (
 |---|---|
 | `GET /local/status` | machine, offer, the largest allowed offer, measurements, what runs here (VPSs as `kind: vps`, lab sessions as `kind: lab`), and `labs`: `{share, possible, problem?, running, mem_mb, internet?, internet_problem?}` |
 | `POST /local/limits` | `{cpu_milli, mem_mb}`; refused above what the machine has |
-| `POST /local/pause` / `resume` | stop and start sharing |
+| `POST /local/pause` / `resume` | stop and start sharing. A pause lasts until a resume, restarts included: the agent keeps it in `owner.json` and then starts without syncing ([decision 0076](../docs/decisions/0076-a-pause-outlives-a-restart.md)). Joining again ends it |
 | `POST /local/labs` | `{share}`: run lab sessions here and no apps, or stop; `share: true` is refused (409, with why) when the machine can't run labs |
 | `POST /local/labs/internet` | `{internet}`: let agent sandboxes here reach the websites they list, through the filter, or not (`meshly labs internet on\|off`); `internet: true` is refused (409, with why) when the machine can't give it |
 | `POST /local/device` | the whole computer's CPU and memory (Windows, Macs), and the free space on its own disk (`disk_free_mb`, Macs) |
