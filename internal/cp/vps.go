@@ -591,7 +591,7 @@ func listenJSON(ps []proto.ListenPort) string {
 	return string(b)
 }
 
-// openVPSLease starts billing a running VPS, as a primary copy is billed.
+// openVPSLease starts billing a running VPS, at the VPS rate (rateVPSMC).
 func openVPSLease(tx *sql.Tx, id string, now int64) {
 	tx.Exec(`INSERT INTO leases(id, instance_id, workload_id, machine_id, consumer_id, provider_id, org_id, units, role, start_at, billed_until)
 SELECT ?, v.id, v.id, v.machine_id, v.created_by, m.owner_id, v.org_id, v.units, 'vps', ?, ?
@@ -1073,7 +1073,7 @@ func (s *Server) handleCreateVPS(w http.ResponseWriter, r *http.Request, u accou
 		fail(w, 400, err.Error())
 		return
 	}
-	if u.OrgID == "" && s.refuseRunway(w, u.ID, int64(units)*ratePrimaryMC, "this VPS can't start") {
+	if u.OrgID == "" && s.refuseRunway(w, u.ID, int64(units)*rateVPSMC, "this VPS can't start") {
 		return // in the community cloud its creator pays (billing.go)
 	}
 	tx, err := s.db.Begin()
@@ -1142,7 +1142,7 @@ func (s *Server) handleVPSPower(w http.ResponseWriter, r *http.Request, u accoun
 		fail(w, 409, "this VPS can't start: "+suspendedNote)
 		return
 	}
-	if req.Action == "start" && v.orgID == "" && s.refuseRunway(w, v.createdBy, int64(v.units)*ratePrimaryMC, "this VPS can't start") {
+	if req.Action == "start" && v.orgID == "" && s.refuseRunway(w, v.createdBy, int64(v.units)*rateVPSMC, "this VPS can't start") {
 		return
 	}
 	var q, what string

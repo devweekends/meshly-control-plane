@@ -1180,8 +1180,11 @@ paths:
                     type: object
                     properties:
                       unit: { type: object, properties: { cpu_milli: { type: integer }, mem_mb: { type: integer } } }
-                      per_unit_minute: { type: number }
-                      standby_per_unit_minute: { type: number }
+                      per_unit_hour: { type: number, description: "what a unit costs an hour while it serves (an app, a job, a lab, a sandbox)" }
+                      standby_per_unit_hour: { type: number, description: "the same for a warm standby" }
+                      vps_per_unit_hour: { type: number, description: "the same for a VPS" }
+                      per_unit_minute: { type: number, deprecated: true }
+                      standby_per_unit_minute: { type: number, deprecated: true }
                       disk_gb_hour: { type: number, description: "what a VPS's disk costs an hour per GB of its size, on or off (decision 0052; 0 = free)" }
                       snapshot_gb_hour: { type: number, description: "what a VPS snapshot costs an hour per GB it holds" }
                       public_ip_hour: { type: number, description: "what a public address given to a VPS costs an hour" }

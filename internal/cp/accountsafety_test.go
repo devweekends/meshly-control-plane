@@ -135,13 +135,13 @@ func TestWelcomeCreditsOtherWays(t *testing.T) {
 	if code := page.do("POST", "/api/v1/password/reset", map[string]string{"token": token, "password": "another good one"}, nil); code != 200 {
 		t.Fatalf("reset: %d", code)
 	}
-	if u, c, _ := meOf(page); u.CreditsHeld || c.Balance != 500 {
+	if u, c, _ := meOf(page); u.CreditsHeld || c.Balance != float64(welcomeMC)/1000 {
 		t.Errorf("after a reset: %+v, %v", u, c.Balance)
 	}
 	s.mailer = nil
 	bob := newWeb(t, base)
 	signup(t, bob, "bob@example.com", roleConsumer, "")
-	if u, c, _ := meOf(bob); u.CreditsHeld || c.Balance != 500 {
+	if u, c, _ := meOf(bob); u.CreditsHeld || c.Balance != float64(welcomeMC)/1000 {
 		t.Errorf("without email: %+v, %v", u, c.Balance)
 	}
 }
@@ -400,7 +400,7 @@ func TestChangeNameAndEmail(t *testing.T) {
 	if n := m.next(t, "email-notice"); n.To != "ann@example.com" {
 		t.Errorf("the old address wasn't told: %s", n.To)
 	}
-	if u, c, _ := meOf(ann); u.Email != "new@example.com" || c.Balance != 500 {
+	if u, c, _ := meOf(ann); u.Email != "new@example.com" || c.Balance != float64(welcomeMC)/1000 {
 		t.Errorf("after: %+v %v", u, c.Balance)
 	}
 	if _, code, _ := loginAs(t, base, "new@example.com", "a newer password"); code != 200 {

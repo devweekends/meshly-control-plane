@@ -802,8 +802,8 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 	egress := internet || plan.fixed
 	noNet := ""
 	if egress && plan.netDefault && !keys && !plan.fixed {
-		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
-			noNet = "no internet: no Meshly gateway runs yet"
+		if gw, _ := s.readyGateway(c.org, c.user); gw == "" {
+			noNet = "no internet: no Meshly gateway takes sandboxes' connections yet"
 		} else if s.egressMachines(c.org) == 0 {
 			noNet = "no internet: no machine that runs sandboxes can send it through Meshly's gateway yet (their agents need an update)"
 		}
@@ -812,7 +812,7 @@ func (s *Server) handleSandboxCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if egress {
-		if gw, _ := s.egressGateway(c.org, c.user); gw == "" {
+		if gw, _ := s.readyGateway(c.org, c.user); gw == "" {
 			field := "internet"
 			if plan.fixed {
 				field = "fixed_address"
@@ -938,7 +938,7 @@ ON CONFLICT DO NOTHING`, c.keyHash, idem, bodyHash, id, 201, now)
 // quarter core, whichever is more, as its lease will bill it.
 func sandboxCost(mem, cpu, secs int) int64 {
 	units := max(1, (mem+unitMem-1)/unitMem, (cpu+unitCPU-1)/unitCPU)
-	return int64(units) * rateMC("lab") * int64(secs) / 60
+	return int64(units) * rateMC("lab") * int64(secs) / 3600
 }
 
 // sandboxHold checks, in tx, that user's credits cover a sandbox of mem MB and
@@ -981,8 +981,8 @@ WHERE kind = 'sandbox' AND payer_id = ? AND id != ? AND state IN ('starting','re
 	if balance-held >= need {
 		return true
 	}
-	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s a minute), and your account has %s",
-		creditWords(need), roughly(time.Duration(secs)*time.Second), creditWords(need*60/int64(max(secs, 1))), creditWords(max(balance-held, 0)))
+	msg := fmt.Sprintf("this sandbox could cost up to %s credits (%s at %s an hour), and your account has %s",
+		costWords(need), roughly(time.Duration(secs)*time.Second), costWords(need*3600/int64(max(secs, 1))), leftWords(max(balance-held, 0)))
 	if others > 0 {
 		msg += fmt.Sprintf(" once the time left on your %d other sandbox(es) is set aside", others)
 	}
@@ -1201,7 +1201,7 @@ func (s *Server) sandboxInternet(w http.ResponseWriter, r *http.Request, b sandb
 	// A sandbox's internet leaves only from its gateway (decision 0081): one
 	// made without the internet gets its token now.
 	if allow != nil && b.egress == "" {
-		if gw, _ := s.egressGateway(b.org, b.owner); gw == "" {
+		if gw, _ := s.readyGateway(b.org, b.owner); gw == "" {
 			labFailField(w, http.StatusConflict, "not_supported", errEgressNotYet.Error(), "allow")
 			return
 		}
@@ -1732,7 +1732,7 @@ func (s *Server) sandboxListFiles(w http.ResponseWriter, r *http.Request, b sand
 // handleSandboxInfo: what the Sandboxes page shows: where the API is, the
 // templates and limits, and how many machines may run the person's sandboxes.
 func (s *Server) handleSandboxInfo(w http.ResponseWriter, r *http.Request, u account) {
-	gateway, address := s.egressGateway(u.OrgID, u.ID)
+	gateway, address := s.readyGateway(u.OrgID, u.ID)
 	writeJSON(w, 200, map[string]any{
 		"api_url":                 s.publicURL() + "/sandbox/v1",
 		"templates":               sandboxTemplates,

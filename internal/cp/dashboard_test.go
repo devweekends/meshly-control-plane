@@ -148,7 +148,7 @@ func TestPagesMoveToTheDashboard(t *testing.T) {
 
 	// A request that already reached the dashboard's host gets the page, so
 	// a DNS record pointed here by mistake can't loop.
-	if rec := get("GET", "http://app.cc.test/deployments"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "<html") {
+	if rec := get("GET", "http://app.cc.test/deploy"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "<html") {
 		t.Errorf("at the dashboard's host: %d", rec.Code)
 	}
 }
@@ -159,7 +159,7 @@ func TestPagesStayWithoutADashboardElsewhere(t *testing.T) {
 	for _, dash := range []string{"", "https://cc.test/"} {
 		srv, _ := newTestServerWith(t, func(c *Config) { c.DashboardURL = dash })
 		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://cc.test/deployments", nil))
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://cc.test/deploy", nil))
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "<html") {
 			t.Errorf("DASHBOARD_URL %q: %d to %q", dash, rec.Code, rec.Header().Get("Location"))
 		}

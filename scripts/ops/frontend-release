@@ -1,3 +1,3 @@
 # The meshly-frontend commit that internal/cp/ui was built from. The workflow
 # follow.yml changes it, together with the build: don't edit either by hand.
-FRONTEND_COMMIT=2c79b047653056ee9c400d4f3c40b22a1f780862
+FRONTEND_COMMIT=dd1001253d2dda37bbd86a76e11de3b5911d8807

@@ -163,6 +163,8 @@ type credentials struct {
 		Name   string `json:"name"`   // create: the organization's name
 		Invite string `json:"invite"` // invite: the code from an invite link
 	} `json:"org"`
+	// Turnstile: sign-up only, the bot check's token when the platform has one (site.go).
+	Turnstile string `json:"turnstile"`
 }
 
 // sessionReply is what sign-up and log-in answer: the person, and for the
@@ -223,6 +225,9 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 			release()
 		}
 	}()
+	if !s.passedBotCheck(w, r, c.Turnstile, "a sign-up", "/signup") {
+		return
+	}
 	// In an organization everyone deploys (its servers join with their
 	// people's keys), so the role is consumer; credits are for the community
 	// cloud only. The invite link says whether they bring servers.

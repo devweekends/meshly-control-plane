@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,8 +39,8 @@ type BillingConfig struct {
 	// Grace is how long a person may stay at or below zero before their apps
 	// pause and their VPSs power off; 0 = an hour. Sandboxes end at once.
 	Grace time.Duration
-	// Packs are what people can buy (payments.go): "PKR 1000=100000,
-	// PKR 5000=550000", a price and the credits it buys; empty = none.
+	// Packs are what people can buy (payments.go): "USD 10=10000,
+	// USD 25=26000", a price and the credits it buys; empty = none.
 	Packs string
 	// Bank is the platform's account for bank transfers, as people should see
 	// it, lines between | or \n; empty = no bank transfers.
@@ -117,22 +118,22 @@ func (s *Server) noCredits(w http.ResponseWriter, userID string, needMC int64, m
 const startRunway = time.Hour
 
 // refuseRunway answers 402 when a person is about to start something that
-// costs spendMC millicredits a minute (an app or a VPS on community machines)
+// costs spendMC millicredits an hour (an app or a VPS on community machines)
 // with fewer credits than an hour of it. It reports whether it answered.
 func (s *Server) refuseRunway(w http.ResponseWriter, userID string, spendMC int64, what string) bool {
 	if s.refuseNoCredits(w, userID, what) {
 		return true
 	}
-	need := spendMC * int64(startRunway/time.Minute)
+	need := spendMC * int64(startRunway/time.Hour)
 	if have := s.balanceMC(userID); have < need {
 		s.noCredits(w, userID, need, fmt.Sprintf("%s: it costs %s credits an hour and you have %s; you need at least an hour of it in credits to start it: add credits on the Credits page",
-			what, creditWords(spendMC*60), creditWords(have)))
+			what, costWords(spendMC), leftWords(have)))
 		return true
 	}
 	return false
 }
 
-// spendOf is what an app costs a minute, in millicredits, once every copy it
+// spendOf is what an app costs an hour, in millicredits, once every copy it
 // wants runs (scheduler.go's wants): its primaries at the app rate and its
 // warm standby at the standby rate.
 func spendOf(spec workloadSpec) int64 {
@@ -185,13 +186,13 @@ func (s *Server) billingStatusOf(userID string) billingStatus {
 // payer is one person the stop at zero looks at.
 type payer struct {
 	id, email, name                        string
-	balance, spendMin                      int64 // millicredits; spendMin: what their open leases cost a minute
+	balance, spendHour                     int64 // millicredits; spendHour: what their open leases cost an hour
 	storeHour                              int64 // millicredits: what what they keep costs an hour (storagebill.go)
 	outSince, heldAt, lowMailed, outMailed int64
 }
 
 // perHour is what a payer spends an hour, running and keeping things.
-func (p payer) perHour() int64 { return p.spendMin*60 + p.storeHour }
+func (p payer) perHour() int64 { return p.spendHour + p.storeHour }
 
 func (s *Server) billingLoop() {
 	s.loop(s.cfg.MeterEvery, s.billingKick, func() {
@@ -223,7 +224,7 @@ func (s *Server) billingOnce(now int64) error {
 		log.Printf("billing: storage: %v", err)
 	}
 	s.forgetSandboxVolumes() // the rows of volumes deleted long ago (sandboxvolumes.go)
-	rate := fmt.Sprintf(`l.units * CASE WHEN l.role = 'standby' THEN %d ELSE %d END`, rateStandbyMC, ratePrimaryMC)
+	rate := leaseRateSQL("l.")
 	rows, err := s.db.Query(`WITH payers AS (
   SELECT consumer_id AS id FROM leases WHERE end_at = 0 AND org_id IS NULL AND consumer_id != '' AND consumer_id != provider_id
   UNION SELECT user_id FROM billing_status WHERE out_since > 0 OR held_at > 0
@@ -242,7 +243,7 @@ FROM payers p JOIN users u ON u.id = p.id AND u.suspended_at = 0 LEFT JOIN credi
 	var people []payer
 	for rows.Next() {
 		var p payer
-		if err := rows.Scan(&p.id, &p.email, &p.name, &p.balance, &p.spendMin, &p.outSince, &p.heldAt, &p.lowMailed, &p.outMailed); err != nil {
+		if err := rows.Scan(&p.id, &p.email, &p.name, &p.balance, &p.spendHour, &p.outSince, &p.heldAt, &p.lowMailed, &p.outMailed); err != nil {
 			rows.Close()
 			return err
 		}
@@ -268,7 +269,7 @@ FROM payers p JOIN users u ON u.id = p.id AND u.suspended_at = 0 LEFT JOIN credi
 ON CONFLICT (user_id) DO UPDATE SET low_mailed_at = EXCLUDED.low_mailed_at`, p.id, now)
 				s.sendMail(s.lowCreditsMail(p))
 			}
-		case p.spendMin == 0 && p.heldAt == 0:
+		case p.spendHour == 0 && p.heldAt == 0:
 			// Only keeping things: say so once, stop nothing.
 			if p.outSince > 0 || p.storeHour == 0 {
 				break
@@ -559,13 +560,13 @@ func (s *Server) idsTx(tx *sql.Tx, q string, args ...any) []string {
 func (s *Server) lowCreditsMail(p payer) mail {
 	left := time.Duration(float64(p.balance) / float64(max(p.perHour(), 1)) * float64(time.Hour))
 	what := "your apps, VPSs and sandboxes spend"
-	if p.spendMin == 0 {
+	if p.spendHour == 0 {
 		what = "what you keep costs" // only storage
 	}
 	lines := []string{greeting(p.name),
 		fmt.Sprintf("Your Meshly account has %s credits left. At what %s now (%s an hour), they run out in about %s.",
-			creditWords(p.balance), what, creditWords(p.perHour()), roughly(left))}
-	if p.spendMin > 0 {
+			creditWords(p.balance), what, costWords(p.perHour()), roughly(left))}
+	if p.spendHour > 0 {
 		lines = append(lines, "When they run out, sandboxes end at once, and "+roughly(s.billingGrace())+" later apps pause and VPSs power off. Add credits before then and nothing stops.")
 	} else {
 		lines = append(lines, "When they run out, nothing new that costs credits can start until you add some.")
@@ -594,10 +595,7 @@ func (s *Server) keptOutMail(p payer) mail {
 }
 
 func keptLine(p payer) string {
-	cost := creditWords(p.storeHour) + " an hour"
-	if p.storeHour < 1000 {
-		cost = "less than a credit an hour"
-	}
+	cost := costWords(p.storeHour) + " credits an hour"
 	return "What you keep still costs credits while it is kept: VPS disks, snapshots, public addresses and sandbox volumes, " + cost +
 		" now. Your balance goes below zero meanwhile; add credits, or delete what you no longer need."
 }
@@ -652,6 +650,19 @@ func creditWords(mc int64) string {
 	}
 	return b.String()
 }
+
+// costWords is a price in credits, with its part of a credit when it has one:
+// "18", "11.25", "0.8". creditWords leaves that part out, which is right for a
+// balance but would show a small price as 0.
+func costWords(mc int64) string {
+	if mc%1000 == 0 || mc < 0 || mc >= 100_000 {
+		return creditWords(mc)
+	}
+	return strconv.FormatFloat(math.Ceil(float64(mc)/10)/100, 'f', -1, 64)
+}
+
+// leftWords is a balance beside a small price, never more than there is.
+func leftWords(mc int64) string { return costWords(mc / 10 * 10) }
 
 // roughly is a duration as people say it: "3 hours", "45 minutes".
 func roughly(d time.Duration) string {

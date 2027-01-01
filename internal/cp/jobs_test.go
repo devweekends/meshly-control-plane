@@ -274,13 +274,13 @@ func TestRunBilledPerMinute(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := getJob(t, alice, "nightly")
-	if j.Credits != 2 || j.Last.Credits != 2 {
-		t.Fatalf("want 2 credits (2 minutes × 1 unit): job %v, run %v", j.Credits, j.Last.Credits)
+	if j.Credits != 0.3 || j.Last.Credits != 0.3 {
+		t.Fatalf("want 0.3 credits (2 minutes × 1 unit): job %v, run %v", j.Credits, j.Last.Credits)
 	}
 	var earned int64
 	s.db.QueryRow(`SELECT COALESCE(SUM(delta_mc), 0) FROM credit_ledger x JOIN users u ON u.id = x.user_id WHERE u.email = 'bob@example.com' AND x.lease_id <> ''`).Scan(&earned)
-	if earned != 2000 {
-		t.Fatalf("the provider earned %d mc, want 2000", earned)
+	if earned != 300 {
+		t.Fatalf("the provider earned %d mc, want 300", earned)
 	}
 	if wholeMinutes(0, 60_000) != 60_000 || wholeMinutes(0, 60_001) != 120_000 || wholeMinutes(5, 5) != 5 {
 		t.Fatal("wholeMinutes")

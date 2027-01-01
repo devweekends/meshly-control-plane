@@ -64,13 +64,13 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 ## Phase 0: Safe for strangers
 
-These protect the people already on the platform. The first group was verified on 2026-11-03 against the real control plane and a real browser. A re-read of the code on 2026-11-08 found the cookie, header, rate-limit, `/v1/*`, reserved-name and network items still open; the others were not re-checked.
+These protect the people already on the platform. The first group was verified on 2026-11-03 against the real control plane and a real browser. A re-read of the code on 2026-11-08 found the cookie, header, rate-limit, `/v1/*`, reserved-name and network items still open (the header and reserved-name ones are built since); the others were not re-checked.
 
 | Problem | Fix |
 |---|---|
 | Apps share `meshlycloud.com` with the dashboard, so an app can plant cookies that take over a dashboard session | Serve apps from a separate domain (needs a decision, see below). Tested and working |
 | The session cookie can be overwritten from a sibling name | Name it `__Host-…`. Tested and working |
-| A sibling app can frame the signed-in dashboard: no `X-Frame-Options`, CSP or HSTS | `frame-ancestors` and the other headers. Tested and working |
+| A sibling app can frame the signed-in dashboard: no `X-Frame-Options`, CSP or HSTS | `frame-ancestors` and the other headers. **Built 2027-01-01** (`internal/cp/pages.go`): the dashboard and its API send them, people's apps don't |
 | Cross-site requests from sibling apps reach the API | Go's `http.NewCrossOriginProtection`. Tested and working: dashboard, CLI and agents are unaffected |
 | A machine can claim `running` with no tunnel and earn credits | Credit only copies whose tunnel Piko confirms |
 | A machine can write metric samples for another machine's copy | Check that the copy belongs to the machine |
@@ -79,15 +79,17 @@ These protect the people already on the platform. The first group was verified o
 | No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys. **Sign-in, reset codes and reset emails built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)); **sign-ups built 2027-01-01** ([0078](decisions/0078-confirm-an-email-before-the-welcome-credits.md)); keys and deploys still to do |
 | `/v1/*` is public behind one fixed token | Close it |
 | Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
-| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |
+| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet. Since 2027-01-01 (meshly-agent, waiting for a release) apps and jobs can't reach the owner's home network or the machine itself, but neighbours can still reach each other | One isolated network per customer |
+
 
 Found since:
 
 | Problem | Fix |
 |---|---|
 | Nothing caps an app's writable layer, so it can fill a provider's disk | A disk limit per container |
+
 | An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `meshly leave` and a real shutdown say goodbye |
-| The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore. **Scripts written 2027-01-01** ([0073](decisions/0073-off-server-backups.md)); not yet turned on |
+| The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore. **Scripts written 2027-01-01** ([0073](decisions/0073-off-server-backups.md)) and rehearsed on a test machine; not yet turned on |
 | `main` on GitHub has no branch protection (checked 2026-11-08), so one compromised account can rewrite it again ([incident](incidents/2026-10-21-repository-malware.md)) | Require pull requests and disable force-pushes |
 | The main server's SSH rule was seen open to any address on 2026-11-06 (not re-checked since) | Restrict it to known addresses |
 | ~~A sandbox template's build ran on the machine's own network, so its maker could reach the owner's home or office network~~ | **Built 2026-12-30** ([0068](decisions/0068-template-builds-behind-the-filter.md)): builds and their image pulls go through the sandboxes' filter. A build in a throwaway VM would also keep it off the machine's kernel (later) |

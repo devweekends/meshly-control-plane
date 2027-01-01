@@ -91,7 +91,21 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		EgressAlways    bool   `json:"egress_always"`
 		InternetDefault bool   `json:"internet_default"`
 	}
-	if alice.do("GET", "/api/v1/sandbox-info", nil, &info); !info.FixedAddress || info.OutgoingAddress != "5.161.10.20" || info.EgressMachines != 0 || !info.EgressAlways || !info.InternetDefault {
+	// It carries no sandbox's internet: as with no gateway at all.
+	if alice.do("GET", "/api/v1/sandbox-info", nil, &info); info.FixedAddress || !info.EgressAlways || !info.InternetDefault {
+		t.Fatalf("sandbox info, a gateway without its proxy: %+v", info)
+	}
+	if c := create(map[string]any{"internet": web}, &e); c != 409 || e.Code != "not_supported" || !strings.Contains(e.Error, "443") {
+		t.Fatalf("internet, a gateway without its proxy: %d %+v", c, e)
+	}
+	var older sandboxView
+	if c := create(map[string]any{}, &older); c != 201 || older.Internet != nil || older.OutgoingAddress != "" {
+		t.Fatalf("without saying, a gateway without its proxy: %d %+v", c, older)
+	}
+
+	// Updated, it takes sandboxes' connections on 443.
+	gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1, ProxyPort: 443, ProxyPin: "b2xkLXBpbi1vZi10aGUtZ2F0ZXdheQ=="})
+	if alice.do("GET", "/api/v1/sandbox-info", nil, &info); !info.FixedAddress || info.OutgoingAddress != "5.161.10.20" || info.EgressMachines != 0 {
 		t.Fatalf("sandbox info: %+v", info)
 	}
 	if c := create(map[string]any{"internet": web}, &e); c != 503 || e.Code != "no_capacity" || !strings.Contains(e.Error, "gateway") {
@@ -101,7 +115,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 	if c := create(map[string]any{}, &stillNone); c != 201 || stillNone.Internet != nil {
 		t.Fatalf("without saying, no machine sends it through a gateway: %d %+v", c, stillNone)
 	}
-	s.db.Exec(`UPDATE lab_sessions SET state = 'ended' WHERE id IN (?, ?)`, early.ID, stillNone.ID)
+	s.db.Exec(`UPDATE lab_sessions SET state = 'ended' WHERE id IN (?, ?, ?)`, early.ID, older.ID, stillNone.ID)
 	checkIn(true, true)
 
 	var sb, plain, offline sandboxView
@@ -127,7 +141,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 
 	// The gateway lists those with the internet, by their tokens' hashes;
 	// never the one without.
-	st, _ := gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1})
+	st, _ := gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1, ProxyPort: 443, ProxyPin: "b2xkLXBpbi1vZi10aGUtZ2F0ZXdheQ=="})
 	if len(st.Sandboxes) != 2 || st.Sandboxes[0].Owner == "" || !slices.ContainsFunc(st.Sandboxes, func(x proto.GatewaySandbox) bool { return x.ID == sb.ID && x.TokenHash == hashToken(token) }) {
 		t.Fatalf("the gateway's sandboxes: %+v", st.Sandboxes)
 	}
@@ -147,9 +161,9 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("%s isn't among its machine's labs", id)
 		return proto.LabSpec{}
 	}
-	// The gateway hasn't said where its proxy is: the filter gets no way out.
-	if l := labOf(sb.ID); l.Egress == nil || l.Egress.Gateway != "" || l.Egress.Token != token || l.Egress.Address != "5.161.10.20" {
-		t.Fatalf("its machine's spec before the proxy: %+v", l.Egress)
+	// Its machine's spec names the gateway's proxy, its pin and the token.
+	if l := labOf(sb.ID); l.Egress == nil || l.Egress.Gateway != "gw1.meshly.example:443" || l.Egress.Token != token || l.Egress.Address != "5.161.10.20" {
+		t.Fatalf("its machine's spec: %+v", l.Egress)
 	}
 	if l := labOf(offline.ID); l.Egress != nil {
 		t.Fatalf("a sandbox without the internet: %+v", l.Egress)
@@ -158,7 +172,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatal("the spec prints its token")
 	}
 
-	// It says where: the machine hears at once.
+	// A new certificate (its pin changes): the machine hears at once.
 	version := func() (v int64) {
 		s.db.QueryRow(`SELECT version FROM machines WHERE id = 'm-sb'`).Scan(&v)
 		return v
@@ -166,7 +180,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 	before := version()
 	gatewaySync(t, base, added.Token, proto.GatewaySyncRequest{PublicKey: gwKey, HaveVersion: -1, ProxyPort: 443, ProxyPin: "cGluLW9mLXRoZS1nYXRld2F5"})
 	if l := labOf(sb.ID); version() <= before || l.Egress.Gateway != "gw1.meshly.example:443" || l.Egress.Pin != "cGluLW9mLXRoZS1nYXRld2F5" {
-		t.Fatalf("after the proxy: version %d to %d, %+v", before, version(), l.Egress)
+		t.Fatalf("after a new pin: version %d to %d, %+v", before, version(), l.Egress)
 	}
 
 	// Ended: off the gateway's list.
