@@ -115,6 +115,18 @@ type Config struct {
 	// then can a VPS link be limited to some addresses (decision 0042);
 	// empty: off.
 	ClientIPHeader string
+	// The web app's analytics and bot check (site.go); all empty, as a
+	// self-hosted control plane starts: none. GoogleAnalytics is a Google
+	// Analytics 4 measurement ID (G-…); PostHogKey a PostHog project key, its
+	// events sent to PostHogHost (empty: https://us.i.posthog.com).
+	// TurnstileSiteKey and TurnstileSecret are a Cloudflare Turnstile widget's
+	// keys: with both, sign-up, a forgotten password and the use case form
+	// need a token from the widget.
+	GoogleAnalytics  string
+	PostHogKey       string
+	PostHogHost      string
+	TurnstileSiteKey string
+	TurnstileSecret  string
 	// VPSEgress says whose VPSs send all their internet traffic through a
 	// gateway, leaving from its address instead of the provider's home
 	// (decision 0044): optin (or empty), those whose owners turn it on;
@@ -130,11 +142,6 @@ type Config struct {
 	// empty: no door. SSHDoorHost is what people type to reach it, e.g.
 	// ssh.meshlycloud.com:2222 (empty: PublicURL's host and SSHDoor's port).
 	SSHDoor, SSHDoorHost string
-	// SandboxEgress is the same for sandboxes with the internet (decision
-	// 0064): optin (or empty), those made with internet.fixed_address;
-	// community, every community-cloud sandbox as well; all, every sandbox.
-	// It applies once a gateway runs.
-	SandboxEgress string
 	// Drain is how long requests in flight may take to finish when the control
 	// plane stops (shutdown.go); 0 = 10 seconds.
 	Drain time.Duration
@@ -211,6 +218,10 @@ type Server struct {
 	// breached says whether a password is known from data breaches
 	// (throttle.go); tests put a fake here.
 	breached func(ctx context.Context, pw string) bool
+	// site is what GET /api/v1/site answers; botCheck redeems a Turnstile
+	// token, nil when the platform doesn't check for bots (site.go).
+	siteInfo siteInfo
+	botCheck func(ctx context.Context, token, ip string) error
 	// githubLimit keeps one person from asking for their repositories non-stop.
 	githubLimit *egressLimiter
 	// defaultBranchOf and repoOf read a repository before it is built
@@ -341,6 +352,10 @@ func New(cfg Config) (*Server, error) {
 		lookupTXT:   resolver.LookupTXT,
 		lookupIP:    func(ctx context.Context, host string) ([]net.IP, error) { return resolver.LookupIP(ctx, "ip", host) },
 		copies:      copies}
+	s.siteInfo = siteSettings(cfg)
+	if s.siteInfo.Turnstile != "" && strings.TrimSpace(cfg.TurnstileSecret) != "" {
+		s.botCheck = turnstileCheck(&http.Client{Timeout: 10 * time.Second}, strings.TrimSpace(cfg.TurnstileSecret), turnstileVerifyURL)
+	}
 	s.setupDomains()
 	if err := s.setupLinks(); err != nil {
 		return nil, err

@@ -53,8 +53,9 @@ func longText(s string) bool {
 // handleAskUseCase takes a request. POST /api/v1/use-cases {email, need}
 func (s *Server) handleAskUseCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email string `json:"email"`
-		Need  string `json:"need"`
+		Email     string `json:"email"`
+		Need      string `json:"need"`
+		Turnstile string `json:"turnstile"` // the bot check's token, when the platform has one (site.go)
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -70,6 +71,9 @@ func (s *Server) handleAskUseCase(w http.ResponseWriter, r *http.Request) {
 		return
 	case n > maxNeed || !longText(need):
 		fail(w, 400, "keep it to 2,000 characters of plain text")
+		return
+	}
+	if !s.passedBotCheck(w, r, req.Turnstile, "a use case request", "/") {
 		return
 	}
 	now, keys := time.Now(), s.askKeys(email, s.trustedIP(r))

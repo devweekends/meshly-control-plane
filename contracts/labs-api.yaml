@@ -41,7 +41,7 @@ info:
     was kept). An image whose builds can't be read may run on either, and
     the lab machine fails the session with that reason when the image has no
     build for its CPU; edorax-labvm on vm machines runs on both.
-    A community machine's owner earns 1 credit a minute per
+    A community machine's owner earns 9 credits an hour per
     256 MB a ready session holds; the key's payer pays that, or nobody when
     the key has no payer. The owner is root on their machine and could read a
     session or change what its checks return, so labs whose results must be

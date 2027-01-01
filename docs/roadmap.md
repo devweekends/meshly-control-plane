@@ -86,8 +86,9 @@ Found since:
 | Problem | Fix |
 |---|---|
 | Nothing caps an app's writable layer, so it can fill a provider's disk | A disk limit per container |
-| An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `meshly leave` and a real shutdown say goodbye. **Built 2027-01-01** in meshly-agent, waiting for a release |
-| The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore. **Scripts written 2027-01-01** ([0073](decisions/0073-off-server-backups.md)); not yet turned on |
+
+| An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `meshly leave` and a real shutdown say goodbye |
+| The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore. **Scripts written 2027-01-01** ([0073](decisions/0073-off-server-backups.md)) and rehearsed on a test machine; not yet turned on |
 | `main` on GitHub has no branch protection (checked 2026-11-08), so one compromised account can rewrite it again ([incident](incidents/2026-10-21-repository-malware.md)) | Require pull requests and disable force-pushes |
 | The main server's SSH rule was seen open to any address on 2026-11-06 (not re-checked since) | Restrict it to known addresses |
 | ~~A sandbox template's build ran on the machine's own network, so its maker could reach the owner's home or office network~~ | **Built 2026-12-30** ([0068](decisions/0068-template-builds-behind-the-filter.md)): builds and their image pulls go through the sandboxes' filter. A build in a throwaway VM would also keep it off the machine's kernel (later) |

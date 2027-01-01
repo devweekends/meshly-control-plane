@@ -603,7 +603,7 @@ machine's owner needed the memory"). Lab machines run at nice 19 with
 
 A session earns like an app copy: from the report that makes it `ready`
 until it stops, ends or fails, it holds a lease with role `lab`, billed
-every minute at 1 credit per 256 MB of its machines' memory. The machine's
+every minute at 9 credits an hour per 256 MB of its machines' memory. The machine's
 owner earns it; the session's payer (its key's, `payer` on `POST
 /v1/lab-keys`) pays, or nobody when the key has none. On an organization's
 own server the lease carries the organization and nobody pays.

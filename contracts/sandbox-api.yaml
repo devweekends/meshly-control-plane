@@ -26,7 +26,7 @@ info:
     sandboxes (PUT /api/v1/admin/machines/{id}/sandboxes) and whose guest
     agent has the sandbox calls. A person in an organization runs on its own
     trusted servers first (free), then on community ones; never on another
-    organization's. On a community machine a sandbox costs 1 credit a minute
+    organization's. On a community machine a sandbox costs 9 credits an hour
     per 256 MB of its memory or quarter core of its CPUs, whichever is more,
     from the report that it runs until it ends. Creating one holds credits
     for its whole time limit, on top of the time left on the caller's other
@@ -126,16 +126,24 @@ info:
     keys runs only on a machine whose filter can add them (503 no_capacity
     otherwise).
 
+    The internet (decision 0081): a sandbox made without internet reaches
+    every website, always from its gateway's address (outgoing_address),
+    wherever it runs, never its machine's; internet: false means none. With
+    no gateway running, one made without saying starts with no internet, and
+    one that asks for it answers 409 not_supported (field internet). Each
+    person's sandboxes carry at most a set amount a day through a gateway
+    (50 GB by default); past it, their connections are refused until the
+    next UTC day.
+
     A fixed outgoing address: a sandbox made with fixed_address: true reaches
     the internet from its gateway's address (outgoing_address), wherever it
-    runs, so a company's API can allow that one address. Its machine makes
+    runs, so a company's API can allow that one address. Every sandbox's
+    internet does this now (decision 0081). Its machine makes
     none of its connections: its filter asks the gateway for each one, and
     with the gateway out of reach the sandbox has no internet, never its
     machine's instead. The gateway is the one its owner's VPSs use, so their
     address is the same. Only ports 80 and 443, as ever. A platform without a
-    gateway running answers 409 not_supported (field fixed_address). A
-    platform may send every sandbox's internet through a gateway
-    (SANDBOX_EGRESS); then its view shows outgoing_address unasked.
+    gateway running answers 409 not_supported (field fixed_address).
 
     Templates from a Dockerfile (decision 0065): a person keeps templates of
     their own by name (PUT /templates/{name}), each made from a Dockerfile
@@ -663,9 +671,11 @@ paths:
       description: |
         Its machine applies the change within seconds; a sandbox still
         starting gets it as it starts. Connections it has open stay. An empty
-        list takes the internet away. Giving it the internet needs a machine
-        whose owner allows it: one placed on a machine that doesn't answers
-        409 (start a new sandbox with internet instead).
+        list (or false) takes the internet away; true gives every website.
+        Its internet leaves from its gateway (decision 0081): with none
+        running, giving it the internet answers 409 not_supported. One placed
+        on a machine that can't give it answers 409 conflict (start a new
+        sandbox instead).
       requestBody:
         required: true
         content:
@@ -1009,7 +1019,7 @@ components:
           description: Labels of the caller's own; names are 1 to 64 letters, digits, _ . or -.
         internet:
           $ref: "#/components/schemas/Internet"
-          description: "The websites it may reach. Without it, no network at all."
+          description: "The websites it may reach. Without it, every website, through its gateway (decision 0081); false, or an empty list, no internet. true is every website."
         secrets:
           type: array
           maxItems: 20

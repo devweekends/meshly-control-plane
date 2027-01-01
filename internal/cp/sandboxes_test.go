@@ -278,7 +278,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 2048, 'online', ?, ?, ?, 'labs', TRUE, T
 	}
 	var paid int64
 	s.db.QueryRow(`SELECT COALESCE(-SUM(delta_mc), 0) FROM credit_ledger WHERE user_id = ? AND reason = ?`, aliceAcct.ID, "ran sandbox "+sb.ID+" (lab)").Scan(&paid)
-	if paid < 2*4*rateMC("lab") {
+	if paid < 4*rateMC("lab")*2/60 { // rateMC is an hour's
 		t.Fatalf("two minutes of a 512 MB, 1-core sandbox cost %d mc", paid)
 	}
 
@@ -594,9 +594,14 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 			t.Fatalf("internet %q: %d %+v", allow, c, e)
 		}
 	}
-	// Its machine's owner hasn't allowed the internet.
+	// Sandboxes reach the internet only through a gateway (decision 0081).
 	body := map[string]any{"template": "python", "internet": map[string]any{"allow": []string{"PyPI.org", "files.pythonhosted.org", "pypi.org"}}}
-	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 503 || e.Code != "no_capacity" || !strings.Contains(e.Error, "meshly labs internet on") {
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 409 || e.Code != "not_supported" || e.Field != "internet" {
+		t.Fatalf("no gateway: %d %+v", c, e)
+	}
+	sandboxGateway(t, base, admin)
+	// Its machine's agent doesn't give the internet yet.
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 503 || e.Code != "no_capacity" || !strings.Contains(e.Error, "gateway") {
 		t.Fatalf("no machine gives the internet: %d %+v", c, e)
 	}
 	// An empty list is no internet: it goes anywhere.
@@ -605,14 +610,14 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("an empty list: %d %+v", c, off)
 	}
 
-	// The owner allows it (meshly labs internet on): its agent says so.
+	// Its agent gives it, through the gateway: it says so.
 	checkIn := func(sandboxes, internet bool) {
 		t.Helper()
 		tx, err := s.db.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", AgentVersion: "v0.2.1", Sandboxes: sandboxes, SandboxInternet: internet}}
+		req := &proto.SyncRequest{Host: proto.HostReport{Labs: true, Arch: "amd64", AgentVersion: "v0.2.1", Sandboxes: sandboxes, SandboxInternet: internet, SandboxEgress: internet}}
 		if _, _, err := recordCheckIn(tx, "m-sb", req, "", nowMS()); err != nil {
 			t.Fatal(err)
 		}
@@ -726,8 +731,9 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 		t.Fatalf("its machine's spec after off: %+v", l)
 	}
 
-	// The owner stops allowing it: no new sandbox with internet goes there,
-	// and one there can't be given it; taking it away still works.
+	// The owner turns it off (meshly labs internet off): no new sandbox with
+	// internet goes there, and one there can't be given it; taking it away
+	// still works.
 	checkIn(true, false)
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+off.ID+"/internet", map[string]any{"allow": []string{"pypi.org"}}, &e); c != 409 || e.Code != "conflict" {
 		t.Fatalf("internet on a machine that no longer gives it: %d %+v", c, e)
@@ -735,7 +741,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes/"+off.ID+"/internet", map[string]any{"allow": []string{}}, &off); c != 200 {
 		t.Fatalf("taking it away: %d", c)
 	}
-	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 503 || !strings.Contains(e.Error, "meshly labs internet on") {
+	if c := sbCall(t, base, k.Key, "POST", "/sandbox/v1/sandboxes", body, &e); c != 503 || !strings.Contains(e.Error, "gateway") {
 		t.Fatalf("create after the owner said no: %d %+v", c, e)
 	}
 
@@ -755,7 +761,7 @@ VALUES ('m-sb', 'trusted-1', 'x', 4000, 8192, 'online', ?, ?, ?, 'labs', TRUE, T
 	checkIn(true, false)
 	s.db.Exec(`UPDATE lab_sessions SET created_at = 1 WHERE id = ?`, full.ID)
 	s.placeLabs()
-	if sbCall(t, base, k.Key, "GET", "/sandbox/v1/sandboxes/"+full.ID, nil, &full); full.State != "failed" || !strings.Contains(full.Error, "gives sandboxes the internet") {
+	if sbCall(t, base, k.Key, "GET", "/sandbox/v1/sandboxes/"+full.ID, nil, &full); full.State != "failed" || !strings.Contains(full.Error, "through a gateway") {
 		t.Fatalf("waited too long: %+v", full)
 	}
 }
