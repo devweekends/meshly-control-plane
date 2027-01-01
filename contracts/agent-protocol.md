@@ -114,7 +114,9 @@ Request (`SyncRequest`):
 - `offer_cpu_milli`, `offer_mem_mb`: the owner's current offer.
 - `runtime_error`: set after 3 failed checks of Podman (about 9 s): the machine
   becomes unhealthy and its apps move.
-- `leaving`: a goodbye (pause, shutdown): offline at once, apps move at once.
+- `leaving`: a goodbye (pause, `meshly leave`, the service stopped, shutdown): offline at once, apps move at once.
+  An agent that only restarts doesn't send it: its apps keep running and the new
+  agent takes them over (agents from before 2027-01-01 did send it).
 - `samples[]`: metrics every 5 s: device, the platform's share (`*`), each app container (by instance id) and each running VPS (by VPS id).
   A copy that serves a tunnel adds `traffic` when visitors asked it anything since
   the last reading: `{requests, errors, client_errors, ms_sum, timed, buckets}`,

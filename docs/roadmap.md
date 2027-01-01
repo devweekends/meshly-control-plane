@@ -79,14 +79,14 @@ These protect the people already on the platform. The first group was verified o
 | No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys. **Sign-in, reset codes and reset emails built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)); keys and deploys still to do |
 | `/v1/*` is public behind one fixed token | Close it |
 | Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
-| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |
+| All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet. Since 2027-01-01 (meshly-agent, waiting for a release) apps and jobs can't reach the owner's home network or the machine itself, but neighbours can still reach each other | One isolated network per customer |
 
 Found since:
 
 | Problem | Fix |
 |---|---|
 | Nothing caps an app's writable layer, so it can fill a provider's disk | A disk limit per container |
-| An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `meshly leave` and a real shutdown say goodbye |
+| An agent restart counts as leaving the pool ([incident](incidents/2026-11-07-agent-restart-counted-as-leaving.md)) | Only `meshly leave` and a real shutdown say goodbye. **Built 2027-01-01** in meshly-agent, waiting for a release |
 | The main server has no database backups: no `pg_dump` in cron and no backup timer (checked 2026-11-08; AWS-level snapshot schedules not checked) | Scheduled, off-server backups of Postgres and the secrets key, with a tested restore. **Scripts written 2027-01-01** ([0073](decisions/0073-off-server-backups.md)); not yet turned on |
 | `main` on GitHub has no branch protection (checked 2026-11-08), so one compromised account can rewrite it again ([incident](incidents/2026-10-21-repository-malware.md)) | Require pull requests and disable force-pushes |
 | The main server's SSH rule was seen open to any address on 2026-11-06 (not re-checked since) | Restrict it to known addresses |
