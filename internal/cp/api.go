@@ -130,6 +130,11 @@ type Config struct {
 	// empty: no door. SSHDoorHost is what people type to reach it, e.g.
 	// ssh.meshlycloud.com:2222 (empty: PublicURL's host and SSHDoor's port).
 	SSHDoor, SSHDoorHost string
+	// VPSForwards lets people open a VPS's ports at ports of its gateway's
+	// shared address (decision 0071). Off by default: it
+	// needs the gateway's firewall to let 20000-32767 in and a gateway
+	// binary that knows forwards, which an operator sets up first.
+	VPSForwards bool
 	// SandboxEgress is the same for sandboxes with the internet (decision
 	// 0064): optin (or empty), those made with internet.fixed_address;
 	// community, every community-cloud sandbox as well; all, every sandbox.

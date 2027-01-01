@@ -184,6 +184,9 @@ func (s *Server) handleVPSOpenPort(w http.ResponseWriter, r *http.Request, u acc
 		return
 	}
 	switch {
+	case !s.cfg.VPSForwards:
+		fail(w, 409, "ports from the internet aren't switched on on this platform yet: reach it with meshly ssh, the browser terminal or a link")
+		return
 	case v.state == vpsDeleting || v.state == vpsLost:
 		fail(w, 409, "this VPS is "+v.state)
 		return
