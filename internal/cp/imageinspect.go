@@ -205,19 +205,24 @@ func exposedPorts(m map[string]struct{}) []exposedPort {
 // manifest if the first was an index, and that build's config. Everything read
 // is checked against its digest, so a registry can't answer for another image.
 func (rc *registryClient) imageInfo(ctx context.Context, image, digest string) (imageInfo, error) {
-	var info imageInfo
 	r, err := parseImage(image)
 	if err != nil {
-		return info, err
-	}
-	if !digestRe.MatchString(digest) {
-		return info, fmt.Errorf("%q is not a sha256 digest", digest)
+		return imageInfo{}, err
 	}
 	scheme := "https"
 	if rc.private && isLocalHost(r.apiHost()) {
 		scheme = "http"
 	}
-	base := scheme + "://" + r.apiHost() + "/v2/" + r.repo
+	return rc.imageInfoAt(ctx, scheme+"://"+r.apiHost()+"/v2/"+r.repo, digest)
+}
+
+// imageInfoAt reads the image at digest in the repository whose API is at base
+// (https://host/v2/repo), as imageInfo does.
+func (rc *registryClient) imageInfoAt(ctx context.Context, base, digest string) (imageInfo, error) {
+	var info imageInfo
+	if !digestRe.MatchString(digest) {
+		return info, fmt.Errorf("%q is not a sha256 digest", digest)
+	}
 	sess := &registrySession{rc: rc}
 	m, ctype, err := sess.manifest(ctx, base, digest)
 	if err != nil {
@@ -401,8 +406,9 @@ func (c *imageInfoCache) get(ctx context.Context, image, digest string) (imageIn
 
 // --- deploying
 
-// ownImage is an image in this control plane's registry: built here, by a
-// builder that makes linux/amd64 images.
+// ownImage is an image in this control plane's registry: built here. What it
+// was built for is read when its build ends (builtPlatforms, builds.go), so a
+// deploy does not read it again.
 func (s *Server) ownImage(image string) bool {
 	if s.cfg.RegistryHost == "" {
 		return false

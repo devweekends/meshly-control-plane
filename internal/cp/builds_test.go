@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -397,6 +398,57 @@ func TestBuildFromSource(t *testing.T) {
 	alice.do("GET", "/api/v1/deployments/shop/builds", nil, &bs)
 	if len(bs) != 3 || bs[0].ID != third.ID || bs[1].Status != proto.BuildFailed || !bs[2].Current {
 		t.Fatalf("the build history: %+v", bs)
+	}
+}
+
+// A builder that also builds for ARM pushes an index of both builds. The
+// control plane reads it from its own registry when the build ends, so the app
+// may run on a Mac; a build it can't read stays on x86 machines.
+func TestBuildsForARMRunOnMacs(t *testing.T) {
+	s, _, alice, _, b1, m1 := sourceSetup(t)
+	if _, err := s.db.Exec(`UPDATE machines SET arch = 'arm64' WHERE name = 'm1'`); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	s.builtInfoOf = func(ctx context.Context, workloadID, digest string) (imageInfo, error) {
+		asked = append(asked, workloadID+"@"+digest)
+		if digest == build("a") {
+			return imageInfo{Platforms: []string{"linux/amd64", "linux/arm64"}, Amd64: true}, nil
+		}
+		return imageInfo{}, errors.New("manifest unknown")
+	}
+	deploy(t, alice, map[string]any{"name": "shop", "source": map[string]any{"repo": "https://github.com/alice/shop"}})
+	var app string
+	s.db.QueryRow(`SELECT id FROM workloads WHERE name = 'shop'`).Scan(&app)
+	image := "registry.test/apps/" + app
+
+	first := nextBuild(t, s, b1)
+	report(b1, proto.BuildReport{ID: first.ID, State: proto.BuildDone, Digest: build("a")})
+	if len(asked) != 1 || asked[0] != app+"@"+build("a") {
+		t.Fatalf("read from our registry: %v", asked)
+	}
+	if p := imagePlatforms(s.db, image, build("a")); !slices.Equal(p, []string{"linux/amd64", "linux/arm64"}) {
+		t.Fatalf("kept for the scheduler: %v", p)
+	}
+	s.assignOnce()
+	if sp, ok := specOf(m1); !ok || sp.Image != image+"@"+build("a") {
+		t.Fatalf("a build with an ARM build, on the Mac: %+v %v", sp, ok)
+	}
+
+	alice.do("POST", "/api/v1/deployments/shop/redeploy", nil, nil)
+	second := nextBuild(t, s, b1)
+	report(b1, proto.BuildReport{ID: second.ID, State: proto.BuildDone, Digest: build("b")})
+	if p := imagePlatforms(s.db, image, build("b")); p != nil {
+		t.Fatalf("a build that could not be read: %v, want nothing (x86 only)", p)
+	}
+	w := workloadRow{id: app, name: "shop", image: image, digest: build("b"), cpu: 250, mem: 256, mode: "spot"}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if c, ok := s.pick(tx, w, communityStrategy{}, nowMS()); ok {
+		t.Fatalf("an unread build went to %s, the Mac", c.ID)
 	}
 }
 

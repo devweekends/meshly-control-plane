@@ -587,7 +587,7 @@ The scripts are in [`scripts/ops/`](../scripts/ops/). Upload what each needs to 
 | `cd-setup.sh` (with `meshly-deploy.sh`) | [Automatic deploys](#automatic-deploys): `meshly-deploy`, its timer, and the GitHub token |
 | `backup-setup.sh` (with `meshly-backup.sh`) | [Backups](#backups): `meshly-backup`, its timer, and the bucket's login |
 
-The builder also needs Docker, Railpack and a `buildkit` container; `meshly join --builder` checks for them. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
+The builder also needs Docker, Railpack and a `buildkit` container; `meshly join --builder` checks for them. It also registers QEMU (`tonistiigi/binfmt`, pinned by digest), and the agent's service registers it again at each start, since the kernel forgets it at boot: with it, every app is built for x86 and ARM, so apps built from source can run on Macs too. An ARM build takes longer (QEMU runs it) and gets until 20 minutes after the build started; if it fails, the app gets its x86 build alone. Generate `SECRETS_KEY` once with `openssl rand -base64 32` and add it to `meshly.env`.
 
 ## The builder
 

@@ -172,6 +172,9 @@ type Server struct {
 	// imageInfoOf reads what an image at a digest is built for and the ports
 	// it declares, kept by digest (imageinspect.go); tests put a fake here.
 	imageInfoOf func(ctx context.Context, image, digest string) (imageInfo, error)
+	// builtInfoOf reads a finished build's image from our own registry
+	// (RegistryURL): what it holds builds for (builds.go); nil without one.
+	builtInfoOf func(ctx context.Context, workloadID, digest string) (imageInfo, error)
 	// labMiss is when (ms) each lab image's builds last couldn't be read: a
 	// create doesn't wait on its registry again for labMissKeep (labs.go).
 	labMiss sync.Map
@@ -327,7 +330,7 @@ func New(cfg Config) (*Server, error) {
 	rc := newRegistryClient(cfg.PrivateRegistries)
 	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
-		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get,
+		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get, builtInfoOf: builtInfoReader(cfg.RegistryURL),
 		imageLimit: &egressLimiter{rate: imageLookRate, burst: imageLookBurst, buckets: map[string]*bucket{}},
 		commitOf:   gh.commit, buildKey: newBuildKey(cfg.PikoSecret),
 		github: gh, inspect: newInspector(), defaultBranchOf: gh.defaultBranch, repoOf: gh.open, app: app,
