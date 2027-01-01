@@ -33,9 +33,25 @@ var webFiles embed.FS
 // appNameRe is an app's name, and so the first part of its address.
 var appNameRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
 
-// reservedNames are addresses the platform uses itself, or that would confuse visitors.
-var reservedNames = map[string]bool{"tunnel": true, "www": true, "api": true, "admin": true, "meshly": true,
-	"cp": true, "piko": true, "mail": true, "app": true, "apps": true, "status": true, "registry": true}
+// reservedNames are addresses the platform uses itself, or that visitors would
+// take for Meshly's own: login.meshlycloud.com asking for a password must never
+// be someone's app. Only new apps are checked; one that has such a name keeps it.
+var reservedNames = nameSet(
+	"admin api app apps cp mail meshly piko registry status tunnel www",
+	"auth forgot login logout oauth password register reset signin signup sign-in sign-up sso verify",
+	"account accounts billing checkout credits invoice invoices pay payment payments refund refunds wallet",
+	"docs download downloads help legal privacy security support terms",
+	"console dashboard email gateway root staff system webmail")
+
+func nameSet(lists ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, l := range lists {
+		for _, n := range strings.Fields(l) {
+			m[n] = true
+		}
+	}
+	return m
+}
 
 // downloads are the files the control plane hands out from DownloadDir.
 var downloads = map[string]string{
@@ -94,6 +110,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
+			safeHeaders(w, r)
 			h(w, r)
 		})
 	}
@@ -309,11 +326,13 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 }
 
 // spa serves the dashboard: a file if there is one, otherwise index.html, so
-// the React router's paths (/deploy, /admin/capacity, …) load on refresh.
+// the React router's paths (/deploy, /admin/capacity, …) load on refresh. An
+// address that is no page (pages.go) gets the same file, which says so, with 404.
 func (s *Server) spa() http.Handler {
 	ui, _ := fs.Sub(webFiles, "ui")
 	files := http.FileServer(http.FS(ui))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		safeHeaders(w, r)
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if strings.HasPrefix(p, "api/") {
 			fail(w, 404, "no such API")
@@ -328,6 +347,13 @@ func (s *Server) spa() http.Handler {
 				return
 			}
 		}
+		// A script of an older build, asked for by a tab opened before an
+		// update: a page in its place would only confuse the browser.
+		if strings.HasPrefix(p, "assets/") {
+			w.Header().Set("Cache-Control", "no-store")
+			fail(w, 404, "no such file")
+			return
+		}
 		// When the dashboard is served from another host (DASHBOARD_URL, such
 		// as Vercel), its pages open there. The files above (scripts, icons)
 		// still load, for tabs opened before the move.
@@ -337,6 +363,13 @@ func (s *Server) spa() http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")
+		if !isPage(uiPages(), p) {
+			page, _ := fs.ReadFile(ui, "index.html")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			w.Write(page)
+			return
+		}
 		http.ServeFileFS(w, r, ui, "index.html")
 	})
 }
@@ -874,7 +907,7 @@ func (s *Server) appSpec(ctx context.Context, req *appRequest, u account, org st
 	case !appNameRe.MatchString(req.Name):
 		return none, 400, errors.New("the name must be 1 to 30 lowercase letters, digits or dashes, starting with a letter")
 	case reservedNames[req.Name], req.Name == s.targetName():
-		return none, 409, errors.New("that name is taken: pick another")
+		return none, 409, errors.New("that name is reserved: pick another")
 	case appSizes[req.Size] == 0 && req.Size != "custom":
 		return none, 400, errors.New("size must be small, medium, large or custom")
 	case cpu < customMinCPU || cpu > customMaxCPU || mem < customMinMem || mem > customMaxMem:

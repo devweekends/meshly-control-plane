@@ -64,13 +64,13 @@ The GitHub App was made public on 2026-11-21, so strangers can connect private r
 
 ## Phase 0: Safe for strangers
 
-These protect the people already on the platform. The first group was verified on 2026-11-03 against the real control plane and a real browser. A re-read of the code on 2026-11-08 found the cookie, header, rate-limit, `/v1/*`, reserved-name and network items still open; the others were not re-checked.
+These protect the people already on the platform. The first group was verified on 2026-11-03 against the real control plane and a real browser. A re-read of the code on 2026-11-08 found the cookie, header, rate-limit, `/v1/*`, reserved-name and network items still open (the header and reserved-name ones are built since); the others were not re-checked.
 
 | Problem | Fix |
 |---|---|
 | Apps share `meshlycloud.com` with the dashboard, so an app can plant cookies that take over a dashboard session | Serve apps from a separate domain (needs a decision, see below). Tested and working |
 | The session cookie can be overwritten from a sibling name | Name it `__Host-…`. Tested and working |
-| A sibling app can frame the signed-in dashboard: no `X-Frame-Options`, CSP or HSTS | `frame-ancestors` and the other headers. Tested and working |
+| A sibling app can frame the signed-in dashboard: no `X-Frame-Options`, CSP or HSTS | `frame-ancestors` and the other headers. **Built 2027-01-01** (`internal/cp/pages.go`): the dashboard and its API send them, people's apps don't |
 | Cross-site requests from sibling apps reach the API | Go's `http.NewCrossOriginProtection`. Tested and working: dashboard, CLI and agents are unaffected |
 | A machine can claim `running` with no tunnel and earn credits | Credit only copies whose tunnel Piko confirms |
 | A machine can write metric samples for another machine's copy | Check that the copy belongs to the machine |
@@ -78,7 +78,7 @@ These protect the people already on the platform. The first group was verified o
 | A leaked organization server key gets real secrets with no approval | Admin approval for new servers; token rotation with reuse detection |
 | No rate limits outside `/egress` | Rate limits on sign-in, keys and deploys. **Sign-in, reset codes and reset emails built 2026-12-13** ([0043](decisions/0043-reset-a-forgotten-password.md)); keys and deploys still to do |
 | `/v1/*` is public behind one fixed token | Close it |
-| Names like `login` and `dashboard` are not reserved | Add them to `reservedNames` |
+| Names like `login` and `dashboard` are not reserved | Add them to `reservedNames`. **Built 2027-01-01**: new apps only; VPS links start with a port and jobs have no address, so neither can look like a page of ours |
 | All containers on a machine share the `podman` network: a neighbour reaches every port of another app directly, and can fake `X-Forwarded-For` to it. Re-confirmed on 2026-11-08. VPSs get a network of their own (`isolate=true`) since 2026-11-15; apps don't yet | One isolated network per customer |
 
 Found since:
