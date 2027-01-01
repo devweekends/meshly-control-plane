@@ -23,6 +23,12 @@ func envOr(k, d string) string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "polar-setup" {
+		if err := cp.PolarSetup(context.Background(), os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			log.Fatal("polar-setup: ", err)
+		}
+		return
+	}
 	var c cp.Config
 	flag.StringVar(&c.Addr, "addr", ":8080", "listen address")
 	flag.StringVar(&c.DatabaseURL, "database-url", envOr("DATABASE_URL", "postgres://cc:cc@127.0.0.1:5433/cc"), "PostgreSQL URL (env DATABASE_URL)")
@@ -57,8 +63,12 @@ func main() {
 	flag.DurationVar(&c.TokenTTL, "token-ttl", 10*time.Minute, "lifetime of Piko tokens (renewed on every sync)")
 	flag.DurationVar(&c.MeterEvery, "meter-every", time.Minute, "how often leases are billed")
 	flag.DurationVar(&c.Billing.Grace, "billing-grace", envDuration("BILLING_GRACE", time.Hour), "how long a person may stay at zero credits before their apps pause and VPSs power off; sandboxes end at once (env BILLING_GRACE)")
-	flag.StringVar(&c.Billing.Packs, "billing-packs", envOr("BILLING_PACKS", ""), `what people can buy, a price and the credits it buys, e.g. "USD 10=10000,USD 25=26000" (env BILLING_PACKS; empty = nobody can buy credits)`)
+	flag.StringVar(&c.Billing.Packs, "billing-packs", envOr("BILLING_PACKS", ""), `what people can buy, a price and the credits it buys, e.g. "USD 5=5000,USD 10=10000" (env BILLING_PACKS; empty = nobody can buy credits)`)
 	flag.StringVar(&c.Billing.Bank, "billing-bank", envOr("BILLING_BANK", ""), `the account people pay into by bank transfer, as they should see it, lines between |, e.g. "Meezan Bank|Title: Meshly|IBAN: PK00 MEZN 0000 0000 0000 0000|Raast ID: 0300 0000000" (env BILLING_BANK; empty = no bank transfers)`)
+	flag.StringVar(&c.Billing.Polar.Token, "polar-token", envOr("POLAR_ACCESS_TOKEN", ""), "a Polar organization access token: people can then buy the packs by card (env POLAR_ACCESS_TOKEN; empty = no cards). \"controlplane polar-setup\" fills this and the next three in")
+	flag.StringVar(&c.Billing.Polar.WebhookSecret, "polar-webhook-secret", envOr("POLAR_WEBHOOK_SECRET", ""), "what Polar signs its webhooks with (env POLAR_WEBHOOK_SECRET)")
+	flag.StringVar(&c.Billing.Polar.Products, "polar-products", envOr("POLAR_PRODUCTS", ""), `each pack's product on Polar, e.g. "usd-5=<id>,usd-10=<id>" (env POLAR_PRODUCTS)`)
+	flag.StringVar(&c.Billing.Polar.API, "polar-api", envOr("POLAR_API", ""), "Polar's address (env POLAR_API; empty = "+cp.PolarAPI+"). "+cp.PolarSandboxAPI+" takes test cards, which would give real credits: for development only")
 	flag.StringVar(&c.Billing.Seller, "billing-seller", envOr("BILLING_SELLER", ""), "who sells credits, as receipts say it (env BILLING_SELLER; empty = Meshly)")
 	flag.Float64Var(&c.Billing.DiskRate, "billing-disk-rate", envCredits("BILLING_DISK_RATE", 0.088), "credits an hour for each GB of a VPS's disk, while it is kept, on or off (env BILLING_DISK_RATE; 0 = free)")
 	flag.Float64Var(&c.Billing.SnapshotRate, "billing-snapshot-rate", envCredits("BILLING_SNAPSHOT_RATE", 0.055), "credits an hour for each GB a VPS snapshot holds (env BILLING_SNAPSHOT_RATE; 0 = free)")

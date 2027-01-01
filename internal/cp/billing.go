@@ -39,14 +39,16 @@ type BillingConfig struct {
 	// Grace is how long a person may stay at or below zero before their apps
 	// pause and their VPSs power off; 0 = an hour. Sandboxes end at once.
 	Grace time.Duration
-	// Packs are what people can buy (payments.go): "USD 10=10000,
-	// USD 25=26000", a price and the credits it buys; empty = none.
+	// Packs are what people can buy (payments.go): "USD 5=5000,
+	// USD 10=10000", a price and the credits it buys; empty = none.
 	Packs string
 	// Bank is the platform's account for bank transfers, as people should see
 	// it, lines between | or \n; empty = no bank transfers.
 	Bank string
 	// Seller is who sells, on receipts; empty = Meshly.
 	Seller string
+	// Polar is the account cards are paid through (polar.go).
+	Polar PolarConfig
 	// DiskRate, SnapshotRate and IPRate are what keeping things costs, in
 	// credits an hour (storagebill.go): a VPS's disk per GB of its size, on
 	// or off; a snapshot per GB it holds; a public address. 0 = free.

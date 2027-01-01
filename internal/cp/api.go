@@ -166,7 +166,7 @@ type Server struct {
 	// billingKick runs the stop at zero now (billing.go): after a purchase or a gift.
 	billingKick chan struct{}
 	// packs are what people can buy; providers, the card and wallet checkouts set
-	// up (payments.go). None is built in yet.
+	// up (payments.go): polar, with its token.
 	packs     []pack
 	providers map[string]paymentProvider
 	vault     *vault // nil without SECRETS_KEY
@@ -280,6 +280,15 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BILLING_PACKS: %w", err)
 	}
+	providers := map[string]paymentProvider{}
+	if cfg.Billing.Polar.Token != "" {
+		if providers["polar"], err = newPolar(cfg.Billing.Polar, packs); err != nil {
+			return nil, err
+		}
+		if api := cfg.Billing.Polar.API; api != "" && strings.TrimSuffix(api, "/") != PolarAPI {
+			log.Printf("payments: Polar is %s: TEST payments give real credits here", api)
+		}
+	}
 	if cfg.CopyEvery <= 0 {
 		cfg.CopyEvery = time.Minute
 	}
@@ -339,7 +348,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	resolver := newResolver(cfg.DomainsResolver)
 	rc := newRegistryClient(cfg.PrivateRegistries)
-	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, stopping: make(chan struct{}), vault: vault,
+	s := &Server{cfg: cfg, db: db, metrics: ms, logs: logs, registry: registry, waits: newNotifier(), assign: make(chan struct{}, 1), billingKick: make(chan struct{}, 1), packs: packs, providers: providers, stopping: make(chan struct{}), vault: vault,
 		egressTransport: newEgressTransport(), egressLimit: newEgressLimiter(cfg.EgressRate),
 		digestOf: rc.imageDigest, imageInfoOf: newImageInfoCache(rc.imageInfo).get, builtInfoOf: builtInfoReader(cfg.RegistryURL),
 		imageLimit: &egressLimiter{rate: imageLookRate, burst: imageLookBurst, buckets: map[string]*bucket{}},
