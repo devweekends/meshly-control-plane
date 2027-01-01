@@ -830,7 +830,7 @@ Credits, the stop at zero, storage and payments ([0052](decisions/0052-real-bill
    ```
 
    It makes a product for each pack ($5, $10, $25 and $50, at 1,000 credits to the dollar) and the webhook at `PUBLIC_URL/api/v1/payments/webhook/polar`, opens a payment page for each pack to check its price, and writes the settings with `BILLING_PACKS` into `meshly.env` (the old file stays beside it). If something fails it says what, and changes no setting.
-3. Buy the smallest pack yourself. The credits should arrive within seconds. If they don't, look at the webhook's deliveries in Polar, **Settings, Webhooks**: a `403` comes from Cloudflare (its Bot Fight Mode blocks webhooks), a `401` means the secret is an old one, so run the command again.
+3. Open a pack from the Credits page to see Polar's page, and stop there: Polar forbids test purchases with a real card, and may block the account for one. Try a whole purchase in its sandbox instead (below). When the first real one comes, its credits should arrive within seconds. If they don't, look at the webhook's deliveries in Polar, **Settings, Webhooks**: a `403` comes from Cloudflare (its Bot Fight Mode blocks webhooks), a `401` means the secret is an old one, so run the command again. Then press **Redeliver** there.
 4. The server itself only needs `checkouts:write` from then on, so you can take the other two scopes off the token.
 
 To sell other packs, run it again with `-packs "USD 5=5000,USD 100=100000"`, with the other scopes back on. Don't change a product's price in Polar: the page then refuses to open, so nobody pays a price they weren't shown.
