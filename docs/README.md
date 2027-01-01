@@ -124,6 +124,7 @@ Date · Status: Fixed | Open
 | [0070](decisions/0070-the-live-site-deploys-from-devweekends.md) | The live site deploys from devweekends/meshly-control-plane, `dev` for staging and `main` for production: CI bundles the control plane with a pinned agent release | Proposed |
 | [0071](decisions/0071-shared-doors-instead-of-an-address-each.md) | Shared doors instead of an address each: ports of the gateway's address, an SSH door (`ssh -J`), and no new public addresses by default | Proposed |
 | [0073](decisions/0073-off-server-backups.md) | Off-server backups: encrypted on the server, opened only elsewhere, and tested by restoring | Proposed |
+| [0074](decisions/0074-the-dashboard-and-the-agent-go-live-by-themselves.md) | The dashboard and the agent go live by themselves too: a workflow commits meshly-frontend's `main` and meshly-agent's newest release here | Proposed |
 
 ## Incidents
 

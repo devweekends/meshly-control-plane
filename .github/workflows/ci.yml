@@ -77,7 +77,8 @@ jobs:
 
   # What the live server installs. Pull requests build it too, so a wrong pin
   # in scripts/ops/agent-release fails there and not after the merge, but only
-  # a push uploads it, and only once the tests pass. The server looks for the
+  # a push, or a run started by hand or by follow.yml, uploads it, and only
+  # once the tests pass. The server looks for the
   # artifact by its name, "meshly-release".
   release:
     name: Release bundle
@@ -96,7 +97,7 @@ jobs:
       # The server takes a bundle within minutes, and a rollback uses the copy
       # the server keeps. A few days leave time to resume after a pause.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         with:
           name: meshly-release
           path: release/

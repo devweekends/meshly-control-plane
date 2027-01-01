@@ -1,0 +1,110 @@
+# Every few minutes: when meshly-frontend's main has a new commit that passed
+# its CI, or meshly-agent published a newer release, commit it to main here.
+# main's CI then bundles it and the live server installs it (decision 0074).
+#
+# It asks instead of being told: a push from another repository would need a
+# token that can write here, kept as a secret there. GitHub may start a
+# scheduled run some minutes late. To run it at once: Actions > Follow > Run
+# workflow. To stop it: Actions > Follow > Disable workflow.
+name: Follow meshly-frontend and meshly-agent
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: follow
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: Look for something new
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.look.outputs.frontend }}
+      agent: ${{ steps.look.outputs.agent }}
+      sums: ${{ steps.look.outputs.sums }}
+      start: ${{ steps.look.outputs.start }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ops/follow.sh look >>"$GITHUB_OUTPUT"
+
+  # Apart from the commit below, so npm never runs where there is a token that
+  # can write to this repository.
+  dashboard:
+    name: Build the dashboard
+    needs: look
+    if: needs.look.outputs.frontend != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: devweekends/meshly-frontend
+          ref: ${{ needs.look.outputs.frontend }}
+          persist-credentials: false
+      - name: Worm guard
+        run: bash scripts/ci-guard.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashboard
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    name: Commit it to main and start CI
+    needs: [look, dashboard]
+    if: >-
+      !cancelled() && needs.look.result == 'success' &&
+      (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
+      (needs.look.outputs.frontend != '' || needs.look.outputs.agent != '' || needs.look.outputs.start != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the commit
+      actions: write # starting CI
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FRONTEND: ${{ needs.look.outputs.frontend }}
+      AGENT: ${{ needs.look.outputs.agent }}
+      SUMS: ${{ needs.look.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - if: needs.look.outputs.frontend != ''
+        run: gh run download "$GITHUB_RUN_ID" --name dashboard --dir "$RUNNER_TEMP/ui"
+      - name: Commit
+        if: needs.look.outputs.frontend != '' || needs.look.outputs.agent != ''
+        run: |
+          bash scripts/ops/follow.sh apply "$RUNNER_TEMP/ui"
+          git add -- internal/cp/ui scripts/ops/frontend-release scripts/ops/agent-release
+          bash scripts/ci-guard.sh
+          what=
+          [ -z "$FRONTEND" ] || what="dashboard meshly-frontend ${FRONTEND:0:7}"
+          [ -z "$AGENT" ] || what="${what:+$what, }meshly-agent $AGENT"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "Release: $what" -m "By the workflow follow.yml, after CI passed there (decision 0074)."
+          # Refused if main moved meanwhile: the next run tries again.
+          git push origin HEAD:main
+      # A push with this token starts no workflow by itself.
+      - name: Start CI on main
+        run: gh workflow run ci.yml --ref main
