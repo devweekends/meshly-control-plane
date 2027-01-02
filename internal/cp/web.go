@@ -383,8 +383,22 @@ func (s *Server) spa() http.Handler {
 			w.Write(page)
 			return
 		}
-		http.ServeFileFS(w, r, ui, "index.html")
+		http.ServeFileFS(w, r, ui, pageHTML(ui, p))
 	})
+}
+
+// pageHTML is the file for a page of the dashboard. Its build writes one for
+// each public page (guides/deploy-an-app.html, and home.html for /), with that
+// page's title, description and address: search engines and link previews read
+// them without running the app. Every other page gets index.html.
+func pageHTML(ui fs.FS, p string) string {
+	if p == "" {
+		p = "home"
+	}
+	if st, err := fs.Stat(ui, p+".html"); err == nil && !st.IsDir() {
+		return p + ".html"
+	}
+	return "index.html"
 }
 
 // dashboardElsewhere is where this request's page lives when DASHBOARD_URL
