@@ -1,0 +1,26 @@
+# Meshly
+
+> Deploy a container and get a public URL. Meshly runs it on laptops and servers people share, or on your own team's servers. Open source, with free credits to start.
+
+## Pages
+
+- [Download Meshly](https://meshlycloud.com/download): Share your computer's spare CPU and memory and earn credits while apps run on it. For Windows, Macs with Apple chips and Linux servers. Pause at any time.
+- [Guides](https://meshlycloud.com/guides): Set up Meshly one step at a time, with what you should see at each step.
+- [Share a Windows laptop or a Mac](https://meshlycloud.com/guides/share-a-laptop): From the download to the first app that runs on it. You choose how much to share, and you can pause whenever you like.
+- [Share a Linux server](https://meshlycloud.com/guides/share-a-server): One command, two questions and a click in your browser. It runs as a service, so it keeps sharing after a restart.
+- [Deploy your first app](https://meshlycloud.com/guides/deploy-an-app): From a container image or a GitHub repository to an address that anyone can open.
+- [Pause, stop or remove Meshly](https://meshlycloud.com/guides/pause-or-remove): Take a break, stop sharing for good, or take Meshly off your computer: on Windows, a Mac and a Linux server.
+- [Engineering blog](https://meshlycloud.com/blog): How Meshly works inside: the problems we met, what we chose, and what it costs.
+- [What happens when the laptop running your app closes](https://meshlycloud.com/blog/redundant-compute): Every computer on Meshly belongs to someone who can close it at any moment. Here is how a second, warm copy keeps your app up, and what it can't do.
+- [Real virtual machines on servers that don't offer them](https://meshlycloud.com/blog/kvm-and-pvm): Our labs need virtual machines, and many rented servers can't run any. Here is how we pick between KVM and PVM, and what each of them costs.
+- [A fresh Linux machine for everyone who presses Start](https://meshlycloud.com/blog/edorax-labs): Edorax teaches Linux, Docker and Kubernetes in real terminals. Here is what happens between its Start button and a machine on a computer that somebody shares.
+- [How an app on a laptop gets a public address](https://meshlycloud.com/blog/public-address): No open port and no router settings. The laptop calls out, and visitors come back down the same line. The same idea can join your own servers in a private network.
+- [Privacy policy](https://meshlycloud.com/privacy): What Meshly collects, why, how long we keep it and who sees it, in plain words.
+- [Terms and conditions](https://meshlycloud.com/terms): The rules for using Meshly, sharing a computer and buying credits, in plain words.
+
+## Source code
+
+- [Control plane](https://github.com/devweekends/meshly-control-plane)
+- [Agent and desktop app](https://github.com/devweekends/meshly-agent)
+- [Dashboard](https://github.com/devweekends/meshly-frontend)
+- [JavaScript SDK](https://github.com/devweekends/meshly-sdk)
