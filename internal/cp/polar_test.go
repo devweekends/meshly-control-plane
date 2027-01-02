@@ -205,7 +205,7 @@ func TestPayByCard(t *testing.T) {
 	s, base, mails := selling(t, f)
 	admin, carol := newWeb(t, base), newWeb(t, base)
 	signup(t, admin, "admin@example.com", roleConsumer, "")
-	c := signup(t, carol, "carol@example.com", roleConsumer, "")
+	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
 	has := func(more int64, when string) {
 		t.Helper()
 		if kept, sum := balances(t, s, c.ID); kept != sum || kept != welcomeMC+more*1000 {
