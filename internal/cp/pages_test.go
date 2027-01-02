@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // The dashboard's list of pages decides what is a page; without one, as with
@@ -59,6 +60,23 @@ func TestMissingAsset(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://cc.test/assets/index-gone.js", nil))
 	if rec.Code != 404 || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("a missing script: %d, Cache-Control %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+}
+
+// A public page is served from its own file, so search engines see its title;
+// the dashboard's other pages, and a build without such files, get index.html.
+func TestPageHTML(t *testing.T) {
+	ui := fstest.MapFS{"index.html": {}, "home.html": {}, "guides.html": {}, "guides/deploy-an-app.html": {}}
+	for p, want := range map[string]string{
+		"": "home.html", "guides": "guides.html", "guides/deploy-an-app": "guides/deploy-an-app.html",
+		"deploy": "index.html", "deploy/home": "index.html", "guides/none": "index.html",
+	} {
+		if got := pageHTML(ui, p); got != want {
+			t.Errorf("%q: %s, want %s", p, got, want)
+		}
+	}
+	if got := pageHTML(fstest.MapFS{"index.html": {}}, ""); got != "index.html" {
+		t.Errorf("without home.html, / is %s", got)
 	}
 }
 
