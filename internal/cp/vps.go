@@ -1008,7 +1008,7 @@ type vpsRequest struct {
 func (req *vpsRequest) check() (im vpsImage, cpu, mem, units int, err error) {
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Size == "" {
-		req.Size = "medium"
+		req.Size = "small"
 	}
 	if req.Image == "" {
 		req.Image = vpsImages[0].ID
@@ -1054,7 +1054,7 @@ func vpsSize(size string, cpu, mem int) (int, int, int, error) {
 	case cpu < customMinCPU || cpu > customMaxCPU || mem > customMaxMem:
 		return 0, 0, 0, fmt.Errorf("a custom size is %g to %d cores and up to %d GB", float64(customMinCPU)/1000, customMaxCPU/1000, customMaxMem/1024)
 	case mem < vpsMinMemMB:
-		return 0, 0, 0, fmt.Errorf("a VPS needs at least %d MB of memory: pick medium or larger", vpsMinMemMB)
+		return 0, 0, 0, fmt.Errorf("a VPS needs at least %d MB of memory", vpsMinMemMB)
 	}
 	return cpu, mem, max(1, (cpu+unitCPU-1)/unitCPU, (mem+unitMem-1)/unitMem), nil
 }

@@ -3,6 +3,7 @@ package cp
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -30,14 +31,34 @@ const (
 	unitMem = 256 // MB
 )
 
-// appSizes are the sizes a consumer picks from, in units; "custom" takes any
-// CPU and memory within the bounds below.
-var appSizes = map[string]int{"small": 1, "medium": 2, "large": 4}
+// appSizes are the sizes a consumer picks from, in units: half a core and
+// 512 MB, 1 core and 1 GB, 2 cores and 2 GB, as the landing page says. "custom"
+// takes any CPU and memory within the bounds below.
+var appSizes = map[string]int{"small": 2, "medium": 4, "large": 8}
 
 const (
 	customMinCPU, customMaxCPU = 100, 16_000 // millicores
 	customMinMem, customMaxMem = 128, 65_536 // MB
 )
+
+// renameSizes gives every app, job and VPS the name of the size it has. They
+// keep the CPU, memory and price they were created with when appSizes changes:
+// what matches no size any more is "custom". Without this, a job saved again
+// under its old name would get that name's new size and price.
+func renameSizes(db *sql.DB) error {
+	match, names := "", ""
+	for name, u := range appSizes {
+		match += fmt.Sprintf(" WHEN cpu_milli = %d AND mem_mb = %d THEN '%s'", u*unitCPU, u*unitMem, name)
+		names += fmt.Sprintf(", '%s'", name)
+	}
+	is := "CASE" + match + " ELSE 'custom' END"
+	for _, table := range []string{"workloads", "jobs", "vps"} {
+		if _, err := db.Exec(`UPDATE ` + table + ` SET size = ` + is + ` WHERE size IN (` + names[2:] + `) AND size <> ` + is); err != nil {
+			return fmt.Errorf("the sizes in %s: %w", table, err)
+		}
+	}
+	return nil
+}
 
 func unitsOf(cpu, mem int) int { return max(0, min(cpu/unitCPU, mem/unitMem)) }
 

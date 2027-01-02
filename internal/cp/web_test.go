@@ -318,7 +318,7 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 
 	// Each consumer sees and uses only their own cloud, whatever ?org= says.
 	var pool poolView
-	if dave.do("GET", "/api/v1/pool?org=community", nil, &pool); pool.Machines != 1 || pool.MemTotal != 2048 || pool.Fits["large"] != 2 ||
+	if dave.do("GET", "/api/v1/pool?org=community", nil, &pool); pool.Machines != 1 || pool.MemTotal != 2048 || pool.Fits["large"] != 1 || pool.Fits["small"] != 4 ||
 		len(pool.Free) != 1 || pool.Free[0].MemMB != 2048 {
 		t.Fatalf("dave's pool: %+v", pool)
 	}
@@ -331,7 +331,7 @@ func TestCommunityAndOrgClouds(t *testing.T) {
 	}
 	var dep deploymentView
 	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80,
-		"size": "medium", "env": map[string]string{"MONGO_URI": "mongodb+srv://x"}}, &dep); code != 200 || dep.URL != "http://shop.apps.test/" || dep.Units != 2 {
+		"size": "small", "env": map[string]string{"MONGO_URI": "mongodb+srv://x"}}, &dep); code != 200 || dep.URL != "http://shop.apps.test/" || dep.Units != 2 {
 		t.Fatalf("deploy shop: %d %+v", code, dep)
 	}
 	if code := alice.do("POST", "/api/v1/deployments", map[string]any{"name": "bad", "image": "x", "port": 80, "env": map[string]string{"1X": "y"}}, nil); code != 400 {

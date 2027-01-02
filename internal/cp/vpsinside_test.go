@@ -31,7 +31,7 @@ func TestVPSInside(t *testing.T) {
 	signup(t, dave, "dave@example.com", roleConsumer, "")
 
 	var v vpsView
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium",
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small",
 		"setup": "apt-get install -y nginx\r\n", "startup": " nginx -g 'daemon off;' "}, &v); code != 200 ||
 		v.Boot.Setup != "apt-get install -y nginx" || v.Boot.Startup != "nginx -g 'daemon off;'" || v.Boot.SetupState != proto.SetupWaiting {
 		t.Fatalf("create: %d %+v", code, v.Boot)
@@ -49,7 +49,7 @@ func TestVPSInside(t *testing.T) {
 		t.Fatalf("spec: %+v", sp)
 	}
 	var meta vpsMetadata
-	if err := json.Unmarshal(sp.Metadata, &meta); err != nil || meta.ID != id || meta.Name != "box" || meta.Size != "medium" ||
+	if err := json.Unmarshal(sp.Metadata, &meta); err != nil || meta.ID != id || meta.Name != "box" || meta.Size != "small" ||
 		meta.Generation != 1 || meta.MemMB != v.MemMB || meta.Links == nil || len(meta.Links) != 0 || meta.Maintenance != nil {
 		t.Fatalf("metadata: %s %v", sp.Metadata, err)
 	}

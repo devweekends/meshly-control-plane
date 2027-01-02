@@ -193,24 +193,24 @@ func TestStartNeedsAnHourOfCredits(t *testing.T) {
 		return body
 	}
 
-	// 100 credits. Three large copies cost 108 an hour.
+	// 100 credits. Three medium copies cost 108 an hour.
 	give(t, admin, c.ID, -900)
 	var e map[string]string
-	if code := carol.do("POST", "/api/v1/deployments", app("big", "large", map[string]any{"mode": "active", "replicas": 3}), &e); code != 402 ||
+	if code := carol.do("POST", "/api/v1/deployments", app("big", "medium", map[string]any{"mode": "active", "replicas": 3}), &e); code != 402 ||
 		e["code"] != "no_credits" || !strings.Contains(e["error"], "costs 108 credits an hour and you have 100") {
-		t.Fatalf("three large copies: %d %v", code, e)
+		t.Fatalf("three medium copies: %d %v", code, e)
 	}
-	// A large app with a warm standby: 4 units at 9 + 2.25, 45 an hour.
-	if code := carol.do("POST", "/api/v1/deployments", app("big", "large", map[string]any{"mode": "standby"}), nil); code != 200 {
-		t.Fatalf("a large app with a standby: %d", code)
+	// A medium app with a warm standby: 4 units at 9 + 2.25, 45 an hour.
+	if code := carol.do("POST", "/api/v1/deployments", app("big", "medium", map[string]any{"mode": "standby"}), nil); code != 200 {
+		t.Fatalf("a medium app with a standby: %d", code)
 	}
 
-	// 3.5 credits: not an hour of the smallest app (9) or a medium VPS (4.2).
+	// 3.5 credits: not an hour of a small app (18) or a small VPS (4.2).
 	give(t, admin, c.ID, -96.5)
-	if code := carol.do("POST", "/api/v1/deployments", app("small", "small", nil), &e); code != 402 || !strings.Contains(e["error"], "costs 9 credits an hour and you have 3.5") {
+	if code := carol.do("POST", "/api/v1/deployments", app("small", "small", nil), &e); code != 402 || !strings.Contains(e["error"], "costs 18 credits an hour and you have 3.5") {
 		t.Fatalf("a small app with 3.5 credits: %d %v", code, e)
 	}
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, &e); code != 402 ||
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, &e); code != 402 ||
 		!strings.Contains(e["error"], "costs 4.2 credits an hour and you have 3.5") {
 		t.Fatalf("a VPS with 3.5 credits: %d %v", code, e)
 	}
@@ -244,10 +244,10 @@ func TestStopAtZero(t *testing.T) {
 	c := welcomed(t, s, carol, "carol@example.com", roleConsumer)
 
 	// An app, a VPS and a job run, all on Bob's machine and paid by Carol.
-	if code := carol.do("POST", "/api/v1/deployments", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80, "size": "medium"}, nil); code != 200 {
+	if code := carol.do("POST", "/api/v1/deployments", map[string]any{"name": "shop", "image": "docker.io/traefik/whoami", "port": 80, "size": "small"}, nil); code != 200 {
 		t.Fatalf("deploy: %d", code)
 	}
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 		t.Fatalf("vps: %d", code)
 	}
 	if code := carol.do("POST", "/api/v1/jobs", map[string]any{"name": "report", "image": "docker.io/library/alpine"}, nil); code != 200 {
@@ -275,15 +275,15 @@ func TestStopAtZero(t *testing.T) {
 		t.Fatalf("%d open leases, want 3", open)
 	}
 
-	// 50 credits at 31.2 an hour (an app of 2 units at 9, a VPS of 2 at 2.1, a
-	// run of 1 at 9): gone within a day, so a warning, and only one a day.
+	// 50 credits at 40.2 an hour (an app of 2 units at 9, a VPS of 2 at 2.1, a
+	// run of 2 at 9): gone within a day, so a warning, and only one a day.
 	give(t, admin, c.ID, -950)
 	t0 := nowMS()
 	if err := s.billingOnce(t0); err != nil {
 		t.Fatal(err)
 	}
 	low := mails.next(t, "billing-low")
-	if low.To != "carol@example.com" || !strings.Contains(low.Subject, "about an hour") || !strings.Contains(low.Text, "31.2 an hour") {
+	if low.To != "carol@example.com" || !strings.Contains(low.Subject, "about an hour") || !strings.Contains(low.Text, "40.2 an hour") {
 		t.Fatalf("the warning: %s / %s", low.Subject, low.Text)
 	}
 	s.billingOnce(t0 + 60_000)

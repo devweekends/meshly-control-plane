@@ -23,7 +23,7 @@ func TestVPSResize(t *testing.T) {
 	signup(t, carol, "carol@example.com", roleConsumer, "")
 	dave := newDesktop(t, base)
 	signup(t, dave, "dave@example.com", roleConsumer, "")
-	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "medium"}, nil); code != 200 {
+	if code := carol.do("POST", "/api/v1/vps", map[string]any{"name": "box", "image": "ubuntu-24.04", "size": "small"}, nil); code != 200 {
 		t.Fatalf("create: %d", code)
 	}
 	s.assignOnce()
@@ -32,8 +32,8 @@ func TestVPSResize(t *testing.T) {
 	m.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning}}})
 
 	var v vpsView
-	if code := carol.do("POST", "/api/v1/vps/box/resize", map[string]any{"size": "large"}, &v); code != 200 ||
-		v.CPUMilli != 1000 || v.MemMB != 1024 || v.Units != 4 || v.Size != "large" {
+	if code := carol.do("POST", "/api/v1/vps/box/resize", map[string]any{"size": "medium"}, &v); code != 200 ||
+		v.CPUMilli != 1000 || v.MemMB != 1024 || v.Units != 4 || v.Size != "medium" {
 		t.Fatalf("resize: %d %+v", code, v)
 	}
 	d, _ := m.sync(proto.SyncRequest{VPS: []proto.VPSReport{{ID: id, Generation: 1, State: proto.VPSRunning}}})
@@ -55,15 +55,15 @@ func TestVPSResize(t *testing.T) {
 		!strings.Contains(e.Error, "bob-laptop has room for 1 core and 1 GB more now") {
 		t.Fatalf("no room: %d %q", code, e.Error)
 	}
-	for _, bad := range []map[string]any{{"size": "huge"}, {"size": "small"}, {"size": "custom", "cpu_milli": 50, "mem_mb": 1024}} {
+	for _, bad := range []map[string]any{{"size": "huge"}, {"size": "custom", "cpu_milli": 500, "mem_mb": 256}, {"size": "custom", "cpu_milli": 50, "mem_mb": 1024}} {
 		if code := carol.do("POST", "/api/v1/vps/box/resize", bad, nil); code != 400 {
 			t.Fatalf("%v: %d", bad, code)
 		}
 	}
-	if code := carol.do("POST", "/api/v1/vps/box/resize", map[string]any{"size": "large"}, nil); code != 409 {
+	if code := carol.do("POST", "/api/v1/vps/box/resize", map[string]any{"size": "medium"}, nil); code != 409 {
 		t.Fatalf("the size it has: %d", code)
 	}
-	if code := dave.do("POST", "/api/v1/vps/box/resize", map[string]any{"size": "medium"}, nil); code != 404 {
+	if code := dave.do("POST", "/api/v1/vps/box/resize", map[string]any{"size": "small"}, nil); code != 404 {
 		t.Fatalf("someone else's VPS: %d", code)
 	}
 	// Smaller: no room needed.
